@@ -178,6 +178,24 @@ def fetch_record(url, deadline):
         raise SourceError("The USPS publisher record could not be opened.") from exc
 
 
+def carry_postage(previous, query, direction, variant, quantity, freight, as_of):
+    """Keep the dated rate when the same order explicitly uses it as scenario freight."""
+    if (not previous or direction != "US_CN" or previous.get("direction") != direction or not quantity or
+        previous.get("economicInputs", {}).get("quantity") != quantity or freight is None or
+        any(pattern.search(query) for pattern in (PACKAGES, WEIGHT, DIMENSIONS, VALUE, DESTINATION_EXCEPTIONS, UNSUPPORTED, SERVICE_NAME))):
+        return None
+    rows = next((section["items"] for section in previous.get("sections", []) if section.get("title") == "Official USPS parcel rate"), [])
+    rate = next((row for row in rows if row.get("label") == "USPS published base postage" and row.get("variant") == variant), None)
+    if not rate or Decimal(rate["amount"]) != Decimal(str(freight)):
+        return None
+    age = (datetime.fromisoformat(as_of) - datetime.fromisoformat(rate["checkedAt"])).total_seconds()
+    if not 0 <= age < 86400:
+        return None
+    return {"rows": rows, "attempts": [], "reason": (
+        f"This scenario uses the previously checked USPS base postage of {rate['value']} for the same parcel. "
+        "The official rate and original check date are in the evidence.")}
+
+
 def lookup_usps(query, direction, variant=None):
     """Return evidence for base postage only. Leave the all-in freight input pending."""
     if not (POSTAL.search(query) or SERVICE_NAME.search(query)):

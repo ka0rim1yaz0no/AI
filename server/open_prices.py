@@ -41,7 +41,7 @@ PRIVATE_OR_OFF_TOPIC = re.compile(
     r"maker|printer|grinder|machine)\b",
     re.I,
 )
-ERRORS = (SourceError, OSError, ValueError, UnicodeError, http.client.HTTPException)
+READ_ERRORS = (SourceError, OSError, UnicodeError, http.client.HTTPException)
 
 
 def text(value):
@@ -193,7 +193,8 @@ def price_observation(record, item, stamp, first_day, last_day):
         f"Exact barcode {item['code']}, package {pack}.",
     ]
     if quantity is not None:
-        conditions.append(f"Receipt recorded {int(quantity)} package(s) purchased in this one transaction.")
+        unit = "package" if quantity == 1 else "packages"
+        conditions.append(f"Receipt recorded {int(quantity)} {unit} purchased in this one transaction.")
     if record.get("price_is_discounted") is True:
         discount = record.get("discount_type")
         terms = f" ({discount.lower().replace('_', ' ')})" if isinstance(discount, str) and re.fullmatch(r"[A-Z_]+", discount) else ""
@@ -244,6 +245,7 @@ def observations(subject, direction, as_of=None):
         name = name[:given_pack.start()].rstrip(" ,-")
     deadline = time.monotonic() + 10
     stamp = now()
+    rows, proof_ids = [], set()
     try:
         day = datetime.fromisoformat(as_of or stamp).date()
         first_day, last_day = (day - MAX_RECORD_AGE).isoformat(), day.isoformat()
@@ -256,14 +258,15 @@ def observations(subject, direction, as_of=None):
         if not isinstance(items, list):
             return []
         candidates = [entry for entry in items if isinstance(entry, dict)]
-        rows, proof_ids = [], set()
+        unavailable = None
         for entry in candidates:
             candidate = price_observation(entry, item, stamp, first_day, last_day)
             if not candidate or entry["proof"]["id"] in proof_ids:
                 continue
             try:
                 record = open_json(f"/prices/{entry['id']}", deadline)
-            except ERRORS:
+            except READ_ERRORS as exc:
+                unavailable = exc
                 continue
             verified = price_observation(record, item, stamp, first_day, last_day)
             if verified != candidate:
@@ -272,6 +275,12 @@ def observations(subject, direction, as_of=None):
             proof_ids.add(entry["proof"]["id"])
             if len(rows) == 2:
                 break
+        if not rows and unavailable:
+            raise unavailable
         return rows
-    except (TypeError, *ERRORS):
-        return []
+    except READ_ERRORS as exc:
+        if not rows:
+            raise SourceError("Open Prices could not verify the price record. " + str(exc)) from exc
+        return rows
+    except (TypeError, ValueError):
+        return rows

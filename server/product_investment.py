@@ -51,6 +51,7 @@ BUYER_SHIPPING=re.compile(r"\b(?:buyer(?:'s)?(?: pays| paid)?|listing|domestic|o
                           r"\b(?:shipping|delivery)\s+(?:to|for|charged to|paid by)\s+(?:the )?buyer\b|买家运费|境内运费",re.I)
 MARKET_SALES=re.compile(r"\b(?:listing|ebay|amazon|seller|marketplace)\b.{0,30}\b(?:sold|sales count|purchases?|units sold)\b|平台销量|商品销量",re.I)
 ONE_ORDER_PARCEL=re.compile(r"\b(?:entire|whole|full|this) order (?:in|fits in|ships in|is packed in) (?:one|1) parcel\b|\b(?:one|1) parcel for (?:the |this )?(?:entire |whole |full )?order\b",re.I)
+EARLIER_POSTAGE=re.compile(r"\b(?:published|earlier|previous|same|listed) USPS (?:base )?(?:postage|rate)\b",re.I)
 ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
 START_COST=re.compile(r"\b(?:costs?|profits?|profitable|landed|import(?:ing)?|margins?|how much (?:i|we) could make)\b|成本|利润|进口|盈利",re.I)
 ASK_TO_START=re.compile(
@@ -649,10 +650,13 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     cost_only=state["goal"]=="landed-cost"
     channel=state.get("channel")
     route="CN_US" if destination=="USA" else "US_CN"
-    from postal_rates import lookup_usps
+    from postal_rates import carry_postage, lookup_usps
 
     shipment_query=(payload.get("question") if payload.get("_freshSources") else None) or payload.get("query","")
     postage=lookup_usps(shipment_query,route,variant=name)
+    if (postage and not postage["rows"] and EARLIER_POSTAGE.search(shipment_query) and not payload.get("_freshSources")
+        and (prior_postage:=carry_postage(previous,shipment_query,route,name,quantity,inputs.get("freight"),stamp))):
+        postage=prior_postage
     corridor="China → USA" if route=="CN_US" else "USA → China"
     if channel:inputs["channel"]=channel
     peer="美国" if destination=="USA" else "中国"

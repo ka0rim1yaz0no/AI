@@ -601,8 +601,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     for row in grocery[:2]:
         kind="receipt" if row["priceRole"]=="open-prices-receipt" else "shelf tag"
         figure=f"An Open Food Facts Open Prices {kind} from {row['seller']} records {row['value']} per {row['packSize']} package on {row['observationDate']}."
-        if row.get("receiptQuantity") is not None:
-            figure+=f" The receipt records {row['receiptQuantity']} package(s) purchased in that transaction."
+        if (quantity_on_receipt:=row.get("receiptQuantity")) is not None:
+            unit="package" if quantity_on_receipt==1 else "packages"
+            figure+=f" The receipt records {quantity_on_receipt} {unit} purchased in that transaction."
         dossier["summary"].append(figure)
     delivery=[row for row in dossier["facts"] if row["priceRole"]=="merchant-buyer-shipping" and row["status"]=="sourced"]
     sold=[row for row in dossier["facts"] if row["priceRole"]=="merchant-reported-sold-units" and row["status"]=="sourced"]

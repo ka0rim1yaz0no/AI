@@ -110,3 +110,25 @@ class USPSRates(unittest.TestCase):
         with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "1"}), patch.object(postal_rates, "fetch_record") as read:
             self.assertEqual(self.lookup()["rows"], [])
             read.assert_not_called()
+
+    def test_profit_followup_keeps_original_postage_evidence_for_same_order(self):
+        import conversation
+        from evidence import annotate_report
+
+        query = "Analyze product Ceramic cup\nQuantity: 4\nSupplier unit price: USD 5\n" + REQUEST
+        followup = ("Freight: USD 28.75 for the entire order. Use the published USPS postage. "
+                    "All 4 units sell. Selling price USD 20 per unit. Selling fees USD 2 per unit. "
+                    "All other costs are zero. What is the profit on this order?")
+        with patch("product_investment.now", return_value=STAMP), patch("investment_checks.add_cost_checks", side_effect=lambda report, _: report):
+            def ask(text, previous=None):
+                return annotate_report(conversation.respond({"query": text, "direction": "US_CN"}, previous))
+
+            order = ask(query)
+            estimate = ask(followup, order)
+            revised = ask(followup.replace("All 4 units sell.", "Quantity: 5. All 5 units sell."), order)
+        self.assertIn("projected order contribution is USD 23.25", estimate["answer"])
+        self.assertIn("previously checked USPS base postage", estimate["answer"])
+        postal = next(row for section in estimate["sections"] for row in section["items"] if row["label"] == "USPS published base postage")
+        self.assertEqual(postal["checkedAt"], STAMP)
+        self.assertFalse(postal["useForCost"])
+        self.assertNotIn("previously checked USPS base postage", revised["answer"])
