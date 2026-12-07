@@ -1,0 +1,38 @@
+{
+  "notice": "Original synthetic independent QA fixture. All names, documents and amounts here are fictional.",
+  "origin": "https://finch.example.test",
+  "paths": {
+    "category": "/collections/workroom",
+    "variants": "/products/woven-tool-roll",
+    "regular": "/products/lettering-stencil",
+    "accessory": "/products/replacement-stud",
+    "conflict": "/products/reed-shuttle",
+    "login": "/wholesale/members"
+  },
+  "pages": {
+    "/collections/workroom": {
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Finch Workshop · Workroom collection</title></head><body><main><h1>Finch Workshop · Workroom collection</h1><p>Browse our current workroom catalog. A listing tile displays an asking offer. We publish no units-sold statistics here.</p><a href=\"/products/woven-tool-roll\">Weaver tool roll</a><a href=\"/products/lettering-stencil\">Lettering stencil</a><a href=\"/products/reed-shuttle\">Reed shuttle</a><a href=\"/products/replacement-stud\">Tool-roll replacement stud</a><a href=\"/products/woven-tool-roll\">View roll</a><a href=\"/policies/shipping\">Shipping policy</a><a href=\"/account/login\">Member login</a><a href=\"/cart/add?id=wr-in\">Add to cart</a><a href=\"https://outside.example.test/promo\">Partner campaign</a></main></body></html>"
+    },
+    "/products/woven-tool-roll": {
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Weaver tool roll</title><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"ProductGroup\",\"productGroupID\":\"FIN-WR\",\"name\":\"Weaver tool roll\",\"brand\":{\"@type\":\"Organization\",\"name\":\"Finch Workshop\"},\"hasVariant\":[{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"Weaver tool roll – indigo\",\"sku\":\"FIN-WR-IN\",\"url\":\"https://finch.example.test/products/woven-tool-roll?colour=indigo\",\"brand\":{\"@type\":\"Brand\",\"name\":\"Finch Workshop\"},\"color\":\"Indigo\",\"material\":\"waxed cotton\",\"offers\":{\"@type\":\"Offer\",\"url\":\"https://finch.example.test/products/woven-tool-roll?colour=indigo\",\"price\":\"42.75\",\"priceCurrency\":\"USD\",\"seller\":{\"@type\":\"Organization\",\"name\":\"Finch Workshop\"},\"itemCondition\":\"https://schema.org/NewCondition\",\"availability\":\"https://schema.org/InStock\"}},{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"Weaver tool roll – ochre\",\"sku\":\"FIN-WR-OC\",\"url\":\"https://finch.example.test/products/woven-tool-roll?colour=ochre\",\"brand\":{\"@type\":\"Brand\",\"name\":\"Finch Workshop\"},\"color\":\"Ochre\",\"material\":\"waxed cotton\",\"offers\":{\"@type\":\"Offer\",\"url\":\"https://finch.example.test/products/woven-tool-roll?colour=ochre\",\"price\":\"54.25\",\"priceCurrency\":\"USD\",\"seller\":{\"@type\":\"Organization\",\"name\":\"Finch Workshop\"},\"itemCondition\":\"https://schema.org/NewCondition\",\"availability\":\"https://schema.org/OutOfStock\"}}],\"variesBy\":[\"https://schema.org/color\"]}</script></head><body><main><h1>Weaver tool roll</h1><p>A waxed-cotton tool organizer sold by Finch Workshop. Choose a colour to see the matching variant.</p><section>Indigo · SKU FIN-WR-IN · USD 42.75 · In stock</section><section>Ochre · SKU FIN-WR-OC · USD 54.25 · Out of stock</section><a href=\"/products/replacement-stud\">Optional replacement fastening stud</a></main></body></html>"
+    },
+    "/products/lettering-stencil": {
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Lettering stencil</title><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"Lettering stencil\",\"sku\":\"FIN-LS-2\",\"url\":\"https://finch.example.test/products/lettering-stencil\",\"brand\":{\"@type\":\"Brand\",\"name\":\"Finch Workshop\"},\"material\":\"brass\",\"offers\":{\"@type\":\"Offer\",\"url\":\"https://finch.example.test/products/lettering-stencil\",\"price\":\"17.60\",\"priceCurrency\":\"USD\",\"seller\":{\"@type\":\"Organization\",\"name\":\"Finch Workshop\"},\"itemCondition\":\"https://schema.org/NewCondition\"}}</script></head><body><main><h1>Lettering stencil</h1><p>A set of two brass lettering stencils. SKU FIN-LS-2. Price USD 17.60 per set. Stock is not displayed.</p></main></body></html>"
+    },
+    "/products/replacement-stud": {
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Tool-roll replacement stud</title><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"Tool-roll replacement stud\",\"sku\":\"FIN-STUD-1\",\"url\":\"https://finch.example.test/products/replacement-stud\",\"brand\":{\"@type\":\"Brand\",\"name\":\"Finch Workshop\"},\"offers\":{\"@type\":\"Offer\",\"url\":\"https://finch.example.test/products/replacement-stud\",\"price\":\"2.35\",\"priceCurrency\":\"USD\",\"seller\":{\"@type\":\"Organization\",\"name\":\"Finch Workshop\"},\"itemCondition\":\"https://schema.org/NewCondition\"}}</script></head><body><main><h1>Tool-roll replacement stud</h1><p>One replacement stud only. The tool roll is sold separately. SKU FIN-STUD-1. Price USD 2.35.</p></main></body></html>"
+    },
+    "/products/reed-shuttle": {
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Reed shuttle, plain, one piece</title><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"Reed shuttle, plain, one piece\",\"sku\":\"FIN-RS-1\",\"url\":\"https://finch.example.test/products/reed-shuttle\",\"brand\":{\"@type\":\"Brand\",\"name\":\"Finch Workshop\"},\"model\":\"plain\",\"size\":\"one piece\",\"offers\":{\"@type\":\"Offer\",\"url\":\"https://finch.example.test/products/reed-shuttle\",\"price\":\"16.40\",\"priceCurrency\":\"USD\",\"seller\":{\"@type\":\"Organization\",\"name\":\"Finch Workshop\"},\"itemCondition\":\"https://schema.org/NewCondition\"}}</script><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"Reed shuttle, plain, one piece\",\"sku\":\"FIN-RS-1\",\"url\":\"https://finch.example.test/products/reed-shuttle\",\"brand\":{\"@type\":\"Brand\",\"name\":\"Finch Workshop\"},\"model\":\"plain\",\"size\":\"one piece\",\"offers\":{\"@type\":\"Offer\",\"url\":\"https://finch.example.test/products/reed-shuttle\",\"price\":\"18.40\",\"priceCurrency\":\"USD\",\"seller\":{\"@type\":\"Organization\",\"name\":\"Finch Workshop\"},\"itemCondition\":\"https://schema.org/NewCondition\"}}</script></head><body><main><h1>Reed shuttle, plain, one piece</h1><p>Finch Workshop listing for one new plain reed shuttle, model FIN-RS-1. Both displayed offers purport to be the same variant, quantity, seller and validity period.</p><div>Current asking price USD 16.40</div><div>Current asking price USD 18.40</div></main></body></html>"
+    },
+    "/policies/shipping": {
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Shipping policy</title></head><body><main><h1>Shipping policy</h1><p>Parcel costs are quoted at checkout based on destination and packed weight. Free shipping above USD 180 applies only to listed domestic addresses.</p></main></body></html>"
+    },
+    "/wholesale/members": {
+      "status": 403
+    },
+    "/robots.txt": {
+      "body": "User-agent: *\nDisallow: /private/\nDisallow: /account/\nDisallow: /cart/\n"
+    }
+  }
+}

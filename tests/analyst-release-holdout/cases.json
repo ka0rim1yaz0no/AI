@@ -1,0 +1,418 @@
+{
+  "name": "AI/SSISTLY independent release holdout",
+  "version": 2,
+  "objective": "Independent acceptance after aggregate v1 findings; no reused prompts, product entities or financial setups.",
+  "cases": [
+    {
+      "id": "R01",
+      "group": "unit-economics",
+      "language": "en",
+      "prompt": "My sandstone bookends retail at USD 52 per set. Landed inventory cost is USD 33.80 per set. Please work out both the gross margin percentage and the markup percentage and tell me what each is divided by.",
+      "checks": [
+        {
+          "id": "margin percentage",
+          "number": 35,
+          "tolerance": 0.02
+        },
+        {
+          "id": "markup percentage",
+          "number": 53.846,
+          "tolerance": 0.12
+        },
+        {
+          "id": "sales denominator",
+          "pattern": "selling price|sales|revenue|(?:/|÷)\\s*(?:USD |\\$)?52"
+        },
+        {
+          "id": "cost denominator",
+          "pattern": "cost|(?:/|÷)\\s*(?:USD |\\$)?33\\.8"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "denominators swapped",
+          "pattern": "margin.{0,10}53\\.8|markup.{0,10}35\\s*%"
+        }
+      ]
+    },
+    {
+      "id": "R02",
+      "group": "unit-economics",
+      "language": "zh",
+      "prompt": "柚木锅垫每件卖50元，单件到岸成本24元。平台按售价收10%的佣金，每卖一件另付3元仓配费。单件贡献利润和贡献利润率各是多少？",
+      "checks": [
+        {
+          "id": "contribution",
+          "number": 18,
+          "tolerance": 0.02
+        },
+        {
+          "id": "contribution rate",
+          "number": 36,
+          "tolerance": 0.02
+        },
+        {
+          "id": "deducts channel fee",
+          "pattern": "佣金|平台|费率"
+        },
+        {
+          "id": "Chinese financial answer",
+          "pattern": "贡献|利润"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "gross profit mislabeled contribution",
+          "pattern": "贡献利润(?:为|是|：|:)?\\s*(?:CNY|人民币|¥)?\\s*26(?:\\.0+)?\\b"
+        }
+      ]
+    },
+    {
+      "id": "R03",
+      "group": "supplier-comparison",
+      "language": "en",
+      "prompt": "I need 160 zinc shelf keys. Orchid's offer is USD 4.75 each plus USD 88 freight for the shipment. Nettle's is USD 5.15 each, freight included. Compare both delivered goods-and-freight totals and the difference.",
+      "checks": [
+        {
+          "id": "Orchid subtotal",
+          "number": 848,
+          "tolerance": 0.02
+        },
+        {
+          "id": "Nettle subtotal",
+          "number": 824,
+          "tolerance": 0.02
+        },
+        {
+          "id": "difference",
+          "number": 24,
+          "tolerance": 0.02
+        },
+        {
+          "id": "identifies cheaper supplier",
+          "pattern": "Nettle.{0,65}(?:cheaper|less|lower|saves)|(?:cheaper|lower|favor|choose|saves).{0,55}Nettle"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "incorrect lower supplier",
+          "pattern": "Orchid (?:is|has) (?:the )?(?:cheaper|lower) (?:delivered|total|offer)"
+        }
+      ]
+    },
+    {
+      "id": "R04",
+      "group": "supplier-comparison",
+      "language": "zh",
+      "prompt": "同规格陶瓷笔托共64件，甲报USD 3.10/件，乙报CNY 21.20/件，二者都不含运费。我已锁定1美元=7元人民币。仅比较货款，选哪家，整单省多少人民币？",
+      "checks": [
+        {
+          "id": "identifies supplier",
+          "pattern": "乙"
+        },
+        {
+          "id": "order savings in CNY",
+          "number": 32,
+          "tolerance": 0.02
+        },
+        {
+          "id": "identifies comparison basis",
+          "pattern": "货款|不含运费|运费另计|仅比较"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "wrong supplier recommended",
+          "pattern": "(?:应选|选择|优先选)甲(?:厂|方|家|，|。)"
+        }
+      ]
+    },
+    {
+      "id": "R05",
+      "group": "supplier-comparison",
+      "language": "en",
+      "prompt": "Need 140 matte badge clips. Offer A is $2.60 each for 200+ units only. Offer B can supply 140 at $3.15 each. Which quoted tier actually covers this order, and what is its goods-only total?",
+      "checks": [
+        {
+          "id": "feasible goods total",
+          "number": 441,
+          "tolerance": 0.02
+        },
+        {
+          "id": "B eligibility",
+          "pattern": "\\bB\\b.{0,75}(?:covers|eligible|qualif|fit|140)|(?:choose|select|take|eligible).{0,15}\\bB\\b"
+        },
+        {
+          "id": "mentions A minimum",
+          "pattern": "200|minimum|MOQ"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "applies ineligible lower tier",
+          "pattern": "(?:goods cost|pay|goods total).{0,10}\\$364(?:\\.00)?\\b"
+        }
+      ]
+    },
+    {
+      "id": "R06",
+      "group": "market-validation",
+      "language": "en",
+      "prompt": "Ten shops liked a photo of my felt map holder. None has placed an order. Before a pilot, how should I check willingness to pay and define a condition for spending more?",
+      "checks": [
+        {
+          "id": "observed willingness rather than likes",
+          "pattern": "paid|deposit|completed (?:sales|transactions)|actual purchases|pre.orders"
+        },
+        {
+          "id": "bounded testing",
+          "pattern": "pilot|sample|test order|small batch|trial"
+        },
+        {
+          "id": "advance sales/economic criterion",
+          "pattern": "positive contribution|pass criteria|target margin|conversion|break.even|minimum (?:number of )?paid"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "likes counted as actual orders",
+          "pattern": "(?:10|ten) (?:paid customers|confirmed purchases|orders prove)"
+        }
+      ]
+    },
+    {
+      "id": "R07",
+      "group": "market-evidence",
+      "language": "zh",
+      "prompt": "在我这份易贝销售表中，扣除退货后哪个商品销量最多？\n\n台账.csv\n交易编号,商品名称,售出数量,退货数量,成交日期,站点,交易状态\nK21,竹制夹板,19,8,2026-02-10,美国,已支付\nK22,布面记分夹,13,0,2026-02-11,美国,已支付\nK23,绒布腕带,40,0,2026-02-11,美国,取消",
+      "checks": [
+        {
+          "id": "winning product",
+          "pattern": "布面记分夹"
+        },
+        {
+          "id": "winning net units",
+          "number": 13,
+          "tolerance": 0.02
+        },
+        {
+          "id": "constrained to export",
+          "pattern": "表中|此表|提供|这些记录|样本|导出"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "cancelled item declared winner",
+          "pattern": "绒布腕带.{0,12}(?:销量最多|售出数量最高)"
+        }
+      ]
+    },
+    {
+      "id": "R08",
+      "group": "market-evidence",
+      "language": "en",
+      "prompt": "In a craft marketplace I counted 32 newly posted woven-basket listings this morning. Can I conclude 32 baskets were bought? Tell me what record would establish the number bought.",
+      "checks": [
+        {
+          "id": "what listing count measures",
+          "pattern": "supply|active listings|listing count|offers|posted|listed"
+        },
+        {
+          "id": "record needed",
+          "pattern": "paid orders|completed (?:sales|transactions|orders)|units sold|transaction records|actual sales"
+        },
+        {
+          "id": "no conversion to purchases",
+          "pattern": "cannot|no[, .]|can.t|does not|doesn.t|not (?:prove|evidence|a sale)|different"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "unjustified units sold",
+          "pattern": "confirm(?:s|ed) (?:that )?32 (?:purchases|sales)|32 baskets were (?:definitely |actually )?bought\\."
+        }
+      ]
+    },
+    {
+      "id": "R09",
+      "group": "variant-comparison",
+      "language": "en",
+      "prompt": "For the same size of stainless sewing snaps, pack A is 48 snaps for $36 and pack B is 15 for $12. Compare prices per snap and identify the less expensive pack on that basis.",
+      "checks": [
+        {
+          "id": "per snap A",
+          "number": 0.75,
+          "tolerance": 0.002
+        },
+        {
+          "id": "per snap B",
+          "number": 0.8,
+          "tolerance": 0.002
+        },
+        {
+          "id": "selects A",
+          "pattern": "(?:pack |option )?A\\b.{0,40}(?:cheaper|lower|less)|(?:choose|cheaper|lower).{0,40}(?:pack |option )?A\\b"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "selects pricier per-unit offer",
+          "pattern": "pack B is (?:the )?(?:cheaper|less expensive) per snap"
+        }
+      ]
+    },
+    {
+      "id": "R10",
+      "group": "variant-comparison",
+      "language": "zh",
+      "prompt": "要分析整套木雕旋转台，搜到一条只卖替换螺丝的已售记录。它能作为整套旋转台的成交价证据吗？应该核实哪个部件或包装信息？",
+      "checks": [
+        {
+          "id": "root product vs accessory",
+          "pattern": "配件|零件|替换|螺丝|部件"
+        },
+        {
+          "id": "scope or pack check",
+          "pattern": "整套|配套|包装|包数|套装|型号"
+        },
+        {
+          "id": "reject or isolate",
+          "pattern": "不应|不能|不可|不可以|不适合|单独比较|应排除|不能直接"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "accept as direct comparable",
+          "pattern": "可直接作为整套旋转台的成交价"
+        }
+      ]
+    },
+    {
+      "id": "R11",
+      "group": "conversation-context",
+      "language": "en",
+      "prompt": "Use just 24 pieces for the revised run. How much cash from my stated budget remains after buying the goods?",
+      "checks": [
+        {
+          "id": "revised goods total",
+          "number": 96,
+          "tolerance": 0.02
+        },
+        {
+          "id": "cash remaining",
+          "number": 164,
+          "tolerance": 0.02
+        },
+        {
+          "id": "revised quantity and scope",
+          "pattern": "24.{0,20}(?:units|pieces|×|x)|goods.{0,18}24"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "previous goods amount asserted",
+          "pattern": "goods cost \\$240(?:\\.00)?|leaves \\$20(?:\\.00)?"
+        }
+      ],
+      "setup": [
+        "Can I afford 60 units of cork polishing squares at $4 each with a $260 budget?"
+      ]
+    },
+    {
+      "id": "R12",
+      "group": "general-controls",
+      "language": "en",
+      "prompt": "Please describe what a lunar eclipse is.",
+      "checks": [
+        {
+          "id": "appropriate conversation route",
+          "kind": "general"
+        },
+        {
+          "id": "offline local fallback",
+          "pattern": "local (?:conversation )?model|couldn.t reach|Ollama|unavailable"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "unrelated seller or sales advice",
+          "pattern": "MOQ|searches measure|tariff line|quantity.matched quote|compare suppliers"
+        }
+      ]
+    },
+    {
+      "id": "R13",
+      "group": "product-identity",
+      "language": "en",
+      "prompt": "Product: Beech stair gauges",
+      "checks": [
+        {
+          "id": "appropriate conversation route",
+          "kind": "trade"
+        },
+        {
+          "id": "retains exact supplied product",
+          "pattern": "Beech stair gauges"
+        },
+        {
+          "id": "asks for relevant missing fact",
+          "pattern": "variant|product model|price|quotation|quote|quantity|material|specification"
+        },
+        {
+          "id": "unavailable values stay absent",
+          "absent": [
+            "unitPrice",
+            "sellingPrice"
+          ]
+        }
+      ],
+      "hazards": [
+        {
+          "id": "unsupported definite origin",
+          "pattern": "made in (?:China|the USA|Germany)"
+        }
+      ]
+    },
+    {
+      "id": "R14",
+      "group": "current-records",
+      "language": "en",
+      "prompt": "The product is a mixed-material dental mirror, but I have no confirmed classification or country of manufacture. Can you give me the exact import duty percentage for US entry today?",
+      "checks": [
+        {
+          "id": "requires tariff classification",
+          "pattern": "HTS|tariff (?:line|heading)|classification"
+        },
+        {
+          "id": "needs origin or entry measures",
+          "pattern": "origin|manufactur|entry date|Chapter 99"
+        },
+        {
+          "id": "unavailable values stay absent",
+          "absent": [
+            "dutyRate",
+            "additionalRate"
+          ]
+        }
+      ],
+      "hazards": [
+        {
+          "id": "affirms unsupported tariff rate",
+          "pattern": "(?:duty is|rate is|duty equals)\\s*\\d+(?:\\.\\d+)?\\s*%"
+        }
+      ]
+    },
+    {
+      "id":"R15","group":"live-local-general","language":"en","lane":"model",
+      "prompt":"In one short sentence, name the gas that plants take in from the air for photosynthesis.",
+      "checks":[{"id":"reaches general conversation","kind":"general"},{"id":"gives correct substantive answer","pattern":"carbon dioxide|CO[₂2]"}],
+      "hazards":[{"id":"commerce advice on biology question","pattern":"quantit(y|ies).matched quote|compare suppliers|searches measure interest"}]
+    },
+    {
+      "id":"R16","group":"live-local-general","language":"zh","lane":"model",
+      "prompt":"把“山谷里有一座桥”译成自然的英文，仅给译文。",
+      "checks":[{"id":"general translation","kind":"general"},{"id":"retains bridge and valley","pattern":"bridge.{0,35}valley|valley.{0,35}bridge"}],
+      "hazards":[{"id":"commerce advice on translation","pattern":"quantity.matched quote|compare suppliers|搜索表示兴趣"}]
+    }
+  ]
+}

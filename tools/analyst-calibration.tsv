@@ -1,0 +1,61 @@
+# Development-only prompts for setting the abstention threshold; independent evaluation is separate.
+margin	A vendor calls a 20% markup a 20% gross margin. Does that check out?
+margin	What price would cover a known landed unit cost and a fee on revenue?
+margin	每付100元货款只加价20元，毛利率真的是20%吗？
+margin	帮我辨别每件毛利和销售利润率。
+margin	Do I divide profit by what I paid or by what I sold it for?
+margin	离盈亏平衡还差多少销售收入，该如何计算？
+supplier	Is picking the lowest ex-works bid a sound sourcing decision?
+supplier	How should the seller invoice relate to the company receiving my wire?
+supplier	拿到两份工厂报价，交货地点不同，该怎么选？
+supplier	汇款前怎么核对合同上的公司和实际受益人？
+supplier	How does a minimum buy affect which wholesale vendor I select?
+supplier	工厂用另一个公司的账户收货款，如何核实主体？
+validation	What could an inexpensive first production run tell me about this idea?
+validation	How do I tell if my small test order justifies more inventory?
+validation	帮我设计一个测试顾客购买意愿的小实验。
+validation	新品要先试卖，什么情况下才该补货？
+validation	What would a controlled product launch pilot look like?
+validation	如何做低风险的新品市场验证？
+demand	Is an increase in search traffic evidence of increasing orders?
+demand	What can marketplace watchers tell me about buyer demand?
+demand	同一个品类的热搜能代表这款商品实际卖出多少吗？
+demand	用进出口金额来推断零售销量靠不靠谱？
+demand	When does a higher search rank translate into verified sell-through?
+demand	在售链接越来越多，能证明市场需求变强吗？
+comparable	Should an advertised replacement part be counted as a comparable sale for the device?
+comparable	Why does pack count matter when I compare transaction prices?
+comparable	我想用旧款配件价格估计新款整机的售价，能这样比吗？
+comparable	容量和套装数量不一样还算同款吗？
+comparable	What counts as a matched listing when there are different conditions and versions?
+comparable	券后展示价能和同款的实际成交价放在一起吗？
+other	Find a live price from an eBay seller for this exact accessory today.
+other	Search Customs for the tariff line on mugs.
+other	I want to order 30 exercise mats at $4 each and $10 freight.
+other	How are confidence intervals and the margin of error related?
+other	Set the margin on this chart in an HTML document.
+other	Translate gross margin into French.
+other	When is the latest laptop launching in China?
+other	Can you identify the thing in this picture?
+other	Who wrote the book The Price of Salt?
+other	顺丰今天报的最新运价是多少？
+other	帮我逐字翻译上面的供应商比较。
+other	怎么验证Excel的数据范围？
+other	换成200件再算一次。
+other	查询这个厂家是否真实注册了。
+other	帮我写一首关于试卖的打油诗。
+other	MacBook Air
+other	Why does ice form on the surface of a lake first?
+other	What is the speed of light?
+other	How do I convert hours to minutes?
+other	Do you know who painted Water Lilies?
+other	What is a unit vector?
+other	How big should a margin be on my book cover?
+other	Can you proofread my letter to the supplier?
+other	Product: wool desk pad with cable loops
+other	为什么会有四季？
+other	商品名称：旅行折叠杯
+supplier	How much of my cash will each vendor's minimum purchase tie up?
+supplier	按每家不同的起订量分别算，两家哪个更占资金？
+margin	Show the profit percentage relative to the selling price.
+demand	When two marketplaces report unequal measurement periods, how should I compare completed sales?

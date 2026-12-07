@@ -1,0 +1,417 @@
+# Original supervised examples for selecting an analysis method. Columns: method, prompt.
+margin	What is the difference between markup and gross margin?
+margin	Explain margin on sales versus markup on cost using my product price.
+margin	A unit costs USD 8 fully landed and sells for USD 20. What's the gross margin?
+margin	Each tile costs $12 and retails for $18. How much markup is that?
+margin	My fully loaded unit cost is $14. What should I charge for a 30% margin?
+margin	How do I calculate a break even selling price with a referral fee?
+margin	I know landed cost and a per-order handling fee. Find my break-even price.
+margin	After the platform takes its cut what is left on each sale?
+margin	The selling fee is 12% of revenue. How does that affect my price floor?
+margin	If I mark goods up by 40%, does my profit margin equal 40%?
+margin	What retail price covers a $9 cost and a 15 percent marketplace fee?
+margin	I am targeting a contribution margin; what costs belong in the calculation?
+margin	Help me understand product unit economics before setting my sale price.
+margin	What's the lowest price at which I don't lose money on each item?
+margin	The gross profit on a $25 sale is $5. Which amount is the denominator?
+margin	Does a 50% markup on my shelf organizers give me a 50% margin?
+margin	What's the profit per unit if I sell for $30 and all unit costs are $19?
+margin	Calculate the difference between a 25 percent margin and a 25 percent markup.
+margin	I'm budgeting for customer returns. Can I claim a net margin from gross sales alone?
+margin	What is my margin if shipping is still unknown?
+margin	How can I account for a fixed fulfillment cost when pricing my product?
+margin	How do I go from contribution per unit to the units needed to break even?
+margin	The seller calls double the cost a 100% margin. Is that correct?
+margin	How would a discount change my contribution after the selling fee?
+margin	Should the fee percentage be applied to my cost or the sales price?
+margin	Help me work out whether this order is profitable per item.
+margin	Is gross profit dollars the same thing as profit margin percent?
+margin	毛利率和加价率的分母有什么区别？
+margin	到岸单位成本为80元，售价100元，毛利率是多少？
+margin	成本加价百分之三十就是三成利润率吗？
+margin	一件商品的保本售价怎么算，要扣平台佣金。
+margin	我想保留25%的毛利，应该怎么定价？
+margin	卖一个收多少钱才能覆盖进货和履约费用？
+margin	售价减去成本后，利润要除以售价还是成本？
+margin	这款杯子的贡献利润如何计算？
+margin	扣除销售手续费后每件还赚多少？
+margin	如何用每件利润计算需要卖多少才能回本？
+margin	只有出厂价，能说净利率有40%吗？
+margin	如果每单有固定的包装费，最低可接受售价是多少？
+margin	卖价翻倍了，毛利率也会翻倍吗？
+margin	请算盈亏平衡价格，佣金按成交价收。
+margin	一件成本12美元，卖20美元，是赚多少个点？
+supplier	How should I compare two supplier quotations before placing the order?
+supplier	One factory quotes EXW and another quotes DDP. Which deal costs less?
+supplier	What paperwork connects a supplier's registered name to the payee?
+supplier	The bank account is in a different company name. What should I verify?
+supplier	Are these supplier bids comparable if one excludes tooling?
+supplier	Pick between two factories with very different minimum order quantities.
+supplier	How do I confirm a trading company actually makes the product?
+supplier	Is a supplier registration enough to prove it owns the factory?
+supplier	How can I assess a supplier before paying a deposit?
+supplier	Should I choose the cheapest vendor based on the quoted piece price?
+supplier	How should I reconcile an ex-works price with a delivered offer?
+supplier	My vendor's quote doesn't state the Incoterm. Can I compare the two offers?
+supplier	Are the inspection report and business registration enough to trust the beneficiary?
+supplier	Two bids include different freight services. Help me compare them fairly.
+supplier	Supplier B is cheaper per piece but needs 500 units. Is it a better deal?
+supplier	What evidence distinguishes a manufacturer from a reseller?
+supplier	How should I compare lead times and payment terms in supplier selection?
+supplier	What supplier details should match on the invoice, quote and bank transfer?
+supplier	A sourcing agent sent two invoices. How do I tell which bid covers the order?
+supplier	Review a factory offer for hidden charges before I send payment.
+supplier	How do I normalize two wholesale bids to the same order size?
+supplier	Should I switch vendors if the sample and the bulk quote differ in materials?
+supplier	FOB versus DAP quotes for the same item: what costs do I still need?
+supplier	Both vendors offer the same item but different payment schedules. How should I choose?
+supplier	Which supplier quote ties up less cash at its minimum order?
+supplier	两家供应商的报价怎么放在同一条件下比较？
+supplier	一家报出厂价，另一家报含运到门价，选哪家？
+supplier	收款账户与营业执照的名称不同，付款前要核对什么？
+supplier	供应商说自己是工厂，该怎么核实？
+supplier	仅有工商登记就能证明对方能生产这款产品吗？
+supplier	工厂单价便宜但起订量很大，如何选择？
+supplier	买家比较两份报价时要核对哪些贸易条款？
+supplier	一个报价含模具费另一个没写，能比较总价吗？
+supplier	我准备付订金，如何确认对公账户和合同主体？
+supplier	采购时怎样比较交期、起订量和总现金支出？
+supplier	供应商发来不同装箱数量的批发报价，能直接比较单价吗？
+supplier	EXW和DDP的两份报价要怎么换算？
+supplier	厂家与经销商的生产证据有什么不同？
+supplier	一个报价含税一个未税，怎样判断谁划算？
+validation	How would you validate this product before I commit to inventory?
+validation	Design a small pilot for a new desk accessory.
+validation	I want to test a product idea with minimal starting capital.
+validation	What should my first sample order teach me before a full launch?
+validation	Give me a go/no-go plan for introducing a new coffee gadget.
+validation	What should I measure in a trial batch before I reorder?
+validation	How can I find out whether people will pay for this product idea?
+validation	How much proof should I get before committing to the MOQ?
+validation	I have an idea for a travel accessory. Outline a low-risk market test.
+validation	Map out a small paid pilot for my new product concept.
+validation	What are sensible stop conditions for my first test order?
+validation	How do I validate willingness to pay beyond a survey?
+validation	Help me test product-market fit without buying a full container.
+validation	What would make you stop a pilot rather than scale up the order?
+validation	Which business assumptions should my test launch challenge first?
+validation	Before taking this kitchen tool to market, what is the cheapest experiment?
+validation	Should I run a sample batch before a large factory order?
+validation	How do I set success criteria for a small trial launch?
+validation	People say they like my prototype. How do I test actual willingness to buy?
+validation	I want a go or no go checklist for ordering the first run.
+validation	Where should I start with a new product concept and limited cash?
+validation	What should I check in a trial before stocking this at scale?
+validation	我要试卖新产品，怎么做小规模验证？
+validation	大批量进货以前，怎样验证有人愿意付钱？
+validation	制定一个低成本试单计划，包括成功和停止条件。
+validation	这款新收纳工具值得试产吗，应该先测什么？
+validation	在增加库存之前怎么评估首批试销的结果？
+validation	原型样品反馈不错，还需要什么购买证据？
+validation	新产品的上市前验证应该怎么安排？
+validation	我想先做小单试水，请给我一个可执行的测试计划。
+validation	决定是否补货时，小批量销售要看哪些指标？
+validation	如果预算有限，该怎么测试顾客是否肯付这个价？
+validation	先小规模试卖还是直接压货，有什么验证步骤？
+validation	如何设置试销的退出条件，避免囤积库存？
+demand	Does search interest alone prove shoppers are buying this product?
+demand	What can I infer from a rising bestseller rank?
+demand	How do I distinguish a sales trend from a spike in listing count?
+demand	Searches doubled. Can I conclude unit sales doubled too?
+demand	If imports are increasing, does that establish retail demand?
+demand	Which demand signal is stronger, completed sales or page views?
+demand	How should I interpret sold units versus search impressions?
+demand	Is a viral video proof of repeat purchases?
+demand	How can I tell actual sell-through from marketplace asking prices?
+demand	What does a category rank say about a particular seller's volume?
+demand	Do more listings mean buyers want more of the product?
+demand	Help me distinguish search volume, listing growth and purchases.
+demand	Does a waitlist with lots of likes tell me the sell-through rate?
+demand	I have this month's sold count but no earlier period. Does demand accelerate?
+demand	Why can't I use a national import total to forecast my own SKU?
+demand	Do sold listings or active listings tell me more about customer demand?
+demand	How do I compare demand signals from different countries and date ranges?
+demand	Can a marketplace trend report predict how many units my store will sell?
+demand	How should I account for returns when interpreting sales momentum?
+demand	My traffic went up while orders were flat. What is the evidence of demand?
+demand	Are watchers and likes a reliable proxy for units purchased?
+demand	What data do I need before calling two weekly sales counts a trend?
+demand	搜索热度上涨能证明销量也上涨了吗？
+demand	怎样区分平台搜索量、在售数量和真实成交量？
+demand	进口金额增加就说明我的单品能卖更多吗？
+demand	收藏量翻倍，能据此估算购买人数吗？
+demand	榜单排名能直接换算成销售件数吗？
+demand	比较市场需求时，成交记录和浏览量哪个更有说服力？
+demand	两个时间段的销量口径不同，可以说需求增长吗？
+demand	只有这个月的销量能判断趋势吗？
+demand	如何解读搜索指数和销售额之间的差异？
+demand	某个类目很火，能推断我这个卖家的销量吗？
+demand	点赞多是不是代表订单也多？
+demand	卖得多要看成交件数还是在售链接数？
+comparable	How can I tell if a listing is a fair comparable for my product?
+comparable	The cheapest result is a replacement filter. Can I compare it to the full unit?
+comparable	Help me normalize a two-pack and a single unit for price comparison.
+comparable	My product is new but the sold comparable is refurbished. Should I use it?
+comparable	What attributes must match before I use a comparable sale?
+comparable	Should I use the listing for a sleeve when pricing the actual laptop?
+comparable	How do I adjust a bundle price to compare with a single item?
+comparable	A 750 ml bottle costs less than a 1 L bottle. Are they like-for-like?
+comparable	Is a substitute brand an exact comparable if the listing photos look similar?
+comparable	Two listings appear identical but one includes only an accessory. How should I compare them?
+comparable	Should I compare an open-box auction to a new retail listing?
+comparable	What's the fair way to compare prices across pack sizes and delivery charges?
+comparable	How should I handle a coupon-only price in my comparison set?
+comparable	Can a replacement charger stand in for an entire tool kit as a comparable?
+comparable	The same title covers several model numbers. Which listing can I use?
+comparable	How do I match the variant and condition when choosing price comparables?
+comparable	Which is the better comp for my new single unit: a used product or a bundle?
+comparable	Should advertised and accepted-offer prices go in the same comparison?
+comparable	What's the unit price of a $24 pack of six, before shipping?
+comparable	Do I need the exact capacity, generation and pack count for a price comp?
+comparable	Can I use the price of a refill to value the dispenser?
+comparable	整机与替换配件的报价可以当成同款比较吗？
+comparable	单只价格和三件装价格怎样换算比较？
+comparable	我的商品是全新，二手成交价能作同款参考吗？
+comparable	怎么识别同一型号，避免把替代品当同款？
+comparable	瓶盖的价格可以作为整个保温杯的参考吗？
+comparable	比较相似商品时，要匹配哪些容量、版本和包装规格？
+comparable	优惠券之后的标价能直接当成成交价吗？
+comparable	有一个链接卖的是外壳另一个是整机，能比较吗？
+comparable	新旧成色不同的成交记录该怎么处理？
+comparable	同一款设备，配件套装和裸机谁更适合作可比商品？
+comparable	清仓展示品和全新零售价属于同一基准吗？
+comparable	一盒六个和单个商品的标价如何比较？
+other	What is the newest phone in China today?
+other	Which products sold the most on eBay this month?
+other	Show today's actual completed sales of used bikes.
+other	Search the web and find a factory that makes my design.
+other	What tariff rate applies on entry next Monday?
+other	Can I legally export this model and who regulates it?
+other	Can you search this trademark in the US?
+other	Confirm this business exists using its official registration record.
+other	Is this actual supplier legitimate? Please look it up.
+other	Give me a freight quote from Shanghai to Boston.
+other	My order is 100 pens at $2 plus $30 freight. What is my cash subtotal?
+other	Read the unit price in my attached screenshot.
+other	What colour is the object in my photo?
+other	Is this brand's new release available in Shenzhen this week?
+other	Who was Marie Curie?
+other	Write a poem about kitchen gadgets.
+other	Translate the supplier's letter into Spanish.
+other	Format my price list as a CSV.
+other	How can I set a margin in CSS?
+other	What's the margin of error in this survey?
+other	Explain markup languages in programming.
+other	Help me launch my local server.
+other	I need to validate an email address.
+other	How do I compare two strings in Python?
+other	Supply and demand in an economics textbook.
+other	What's the best way to store fresh coffee?
+other	Is there a hiking trail near this store?
+other	What if I only order 25 units instead?
+other	Recalculate with an additional $75 shipping.
+other	Summarize the attached contract.
+other	What are the current import restrictions?
+other	Which item is trending on JD today?
+other	Open the product listing I shared.
+other	Vacuum flask
+other	Can you show my last report?
+other	Save a new version of my estimate.
+other	My carton weighs 18 kg. Can DHL ship it?
+other	Find the actual refund policy for this marketplace.
+other	Give me the current price index for Chinese imports.
+other	Make the reply shorter.
+other	请查今天京东销量最高的商品。
+other	搜索美国最新的海关税率。
+other	这家公司已经注册了吗？请查询官方记录。
+other	帮我翻译这份合同。
+other	怎么启动我的程序？
+other	验证这个表单中的邮箱地址。
+other	打开这个网站看看最新售价。
+other	我如果改成70件订货呢？
+other	请读图上的价格和数量。
+other	这张照片是什么颜色？
+other	什么是HTML标记语言？
+other	页面外边距怎么调整？
+other	写一首关于咖啡杯的诗。
+other	马克杯
+other	哪家店今天包邮？
+other	列出目前热卖的十大产品。
+other	这批货要付多少进口税？
+other	帮我查工厂的对公账号是否真实。
+margin	I pay 6 per piece and get 10 from the shopper. What percent of the sale do I keep?
+margin	Which denominator gives gross profit as a share of receipts?
+margin	A shop buys at 40 and sells for 55, so how do I express its gain in percent?
+margin	What price point allows me to break even after a commission?
+margin	I pay out five dollars on every sale. How does that affect my profit calculation?
+margin	My total cost per pair is USD 11; can you calculate gross profit at a USD 17 retail price?
+margin	How many paid units cover a one-off setup charge given a positive contribution?
+margin	How do I convert profit on investment in one unit into profit as a percent of turnover?
+margin	利润占成交额几成，怎么算才对？
+margin	进价20元卖30元，毛利和加价分别有多少？
+margin	平台先扣点再收一笔固定费用，怎样才不亏？
+margin	营业收入中留下的那部分占比怎么求？
+supplier	Compare landed quotes for two vendors when one requires a larger deposit.
+supplier	What makes a bid comparison fair if only one is carriage paid?
+supplier	I need a method for a sourcing decision across three factories.
+supplier	Do I choose by factory gate price or total delivered order cost?
+supplier	Before wiring the deposit which names have to match?
+supplier	Is different beneficiary information on the proforma invoice worth checking?
+supplier	The maker quotes in cases and the trader quotes by the pallet. Can you compare their offers?
+supplier	One bid is ex works, the second is delivered to my warehouse. Make a like-for-like procurement comparison.
+supplier	报价单与合同的签约主体不一致，打款前怎么做？
+supplier	如何比较采购方案的总落地费用、账期和付款风险？
+supplier	收款公司和制造企业是两家，怎么查关系？
+supplier	低出厂价就一定比含运费的采购价划算吗？
+validation	Outline an experiment for a first-time buyer launching a kitchen product.
+validation	I'd like a cheap way to find out if my idea will work before funding production.
+validation	How can I test a first run before I commit the rest of the budget?
+validation	Do I have enough evidence to scale up my test launch?
+validation	How should I design a controlled trial for a seasonal product?
+validation	How do I validate a product idea in a niche with a small budget?
+validation	I need a pilot that reveals willingness to pay at my target price.
+validation	Customers say they'd use the prototype. What should I test before ordering thousands?
+validation	怎样给新产品做市场验证，降低批量采购风险？
+validation	怎么花最少的钱测试这款商品有没有人愿意掏钱买？
+validation	小批次试产后该如何决定要不要扩大生产？
+validation	新品第一轮试销应该跟踪什么结果？
+demand	High traffic is coming in but few shoppers check out. What does that signal?
+demand	Can I infer paid orders from a surge in clicks on a product page?
+demand	Why compare paid transactions in matching periods to judge consumer demand?
+demand	One seller got more reviews than another. Is that a reliable ranking by units sold?
+demand	Orders are flat but search traffic is rising. What can these figures establish?
+demand	How could an influencer spike distort assumptions about buyer interest?
+demand	Is a growing national category evidence of SKU-level demand?
+demand	Can I infer a retail volume from a change in wholesale imports?
+demand	热搜第一代表实际卖得最多吗，怎样证实？
+demand	收藏很多但付款订单很少，这说明什么？
+demand	点击率上升和销量增长是同一指标吗？
+demand	类目销售额增加能证明某一款商品的件数增加吗？
+comparable	How do I make a clean comparison between a bundle and an individual sellable item?
+comparable	One variant is the older generation. Does it belong in the same comp set?
+comparable	Are two items with the same title really the same model?
+comparable	When matching a comparable, should price include postage and a condition adjustment?
+comparable	Should I group a case-only listing with complete devices?
+comparable	Compare two similar listings where only the pack or colour differs.
+comparable	How would you screen out poor matches when benchmarking the retail price?
+comparable	Is the sale price for a reconditioned kit comparable to my unopened item?
+comparable	套装件数不同，还能算同一件商品的价格吗？
+comparable	如何把不同装量的规格换算成同口径的每件价？
+comparable	只看相同名称，会不会把上一代型号也当成同款？
+comparable	同款比价需要哪些匹配项，如容量、成色和是否带附件？
+other	How much duty would I pay on arrival?
+other	Verify the manufacturer and tell me whether the registration is active.
+other	What prices are buyers accepting in my market? Find the records.
+other	Find which of these two accessories is selling faster on JD.
+other	What product is in my uploaded photo?
+other	What is the profit margin of this public company last quarter?
+other	Resize this image and add a white margin.
+other	How much money can I withdraw from my margin account?
+other	Can you test my speakers and suggest a fix for the left channel?
+other	What is the scientific use of a control group?
+other	请查今天这款商品真实的成交价。
+other	这件货进口要缴税多少？
+other	帮我查看商品链接是不是下架了。
+other	融资融券的保证金是什么？
+margin	What is my cost per sellable unit when some of my shipment is damaged?
+margin	I spent $80 on the order and only 32 pieces are sellable. How much cost is allocated to each good unit?
+margin	Should inventory losses be included when I work out gross margin per sale?
+margin	How should I allocate total landed cost across the units I can actually sell?
+margin	整批落地成本怎么分摊到实际可售的数量？
+margin	有几件破损，计算单位成本的分母用到货件数还是可售件数？
+demand	Sales records span different numbers of days. Compare their daily sales pace.
+demand	One period sold more units but was twice as long. Did the daily sales rate grow?
+demand	Compare sales velocity after adjusting both windows to units per day.
+demand	Can I call this growth in demand if the two weeks had different numbers of selling days?
+demand	观察天数不一样，怎么比较日均销量和增幅？
+demand	一个月的销售件数能直接跟一个星期的件数比较吗？
+other	What is a lunar eclipse?
+other	Explain why tides change twice a day.
+other	What makes the leaves on a maple tree turn red?
+other	How many minutes make up half an hour?
+other	Can you explain how electric current flows through a wire?
+other	What gives a violin its distinctive sound?
+other	How can I calculate the area of a parallelogram?
+other	Compare two ways to solve this algebra problem.
+other	How do astronomers measure the age of a star?
+other	Why do people call a flower a perennial?
+other	What is an average in statistics?
+other	Define an independent variable in science.
+other	What is the difference between velocity and acceleration?
+other	Can you describe the plot of a mystery novel?
+other	Do you know how to grow rosemary indoors?
+other	What is the source of energy for photosynthesis?
+other	Should I water a potted fern every day?
+other	How can I validate that a date is formatted correctly?
+other	Why is a margin needed around a printed map?
+other	What is a pilot light in a stove?
+other	What is a unit of electrical resistance?
+other	How is the speed of sound different in water and in air?
+other	Which country uses this national flag?
+other	Where does a swallow go for the winter?
+other	Explain the phrase price of admission in this poem.
+other	Can you add a border to a markup document?
+other	What is the demand valve on a scuba regulator?
+other	What does market gardening mean?
+other	Product: silicone pastry mat
+other	Product name: cedar laptop riser
+other	Market tote bag
+other	Wholesale cotton archery target
+other	Portable label printer
+other	为什么叶子会变黄？
+other	星星为什么能发光？
+other	牛顿和焦耳是什么单位？
+other	如何计算圆柱的体积？
+other	明朝是什么时候建立的？
+other	怎样判断这个句子的语法是否正确？
+other	自然界里的水循环是怎么回事？
+other	说说月食和日食的区别。
+other	请帮我比较这两种钢琴指法。
+other	手机照片怎样调整色温？
+other	如何验证一个日期格式？
+other	文学作品里“代价”是什么意思？
+other	帮我写一段与市场有关的短诗。
+other	品名：便携式保温杯
+other	折叠旅行衣架
+other	零售版机械键盘
+supplier	Supplier A quotes a higher unit price at a lower minimum. Compare the initial goods cash with supplier B.
+supplier	Quote A offers 150 units at USD 7 each and quote B offers 300 units at USD 5 each. Which MOQ needs less cash?
+supplier	Compare the two opening wholesale orders on the supplier's actual minimum.
+supplier	Which quote ties up less capital for the first shipment if the per-item prices differ?
+supplier	Can you show the goods subtotal separately from each vendor's quoted delivery?
+supplier	Do both supplier offers include the same delivery location and import costs?
+supplier	甲的单价较低但起订数较高，首批货款怎么比较？
+supplier	报价A和报价B各有起订件数及单价，帮我比较最低下单资金。
+supplier	两份供应报价要分别加上不同的运费吗？
+supplier	比较两个工厂的首单支出和每件价格。
+margin	How much of the selling price stays after a sales commission and my unit cost?
+margin	Should the cost of returned or damaged goods be spread over the pieces I can sell?
+margin	写出含销售佣金的保本售价公式。
+margin	为什么按可售件数分摊成本更合适？
+demand	Is this just a change in the rate of completed orders per open day?
+demand	Which period has higher observed sell-through after allowing for how long each ran?
+demand	两批销售观察天数不同，帮我计算每天的成交件数。
+comparable	Which sales should count as a price match for this particular product configuration?
+comparable	买家成交的是裸机，而我卖的是带配件的套装，能直接比价吗？
+validation	How do I decide from a paid pilot whether to restock?
+validation	怎样用一轮试卖决定是否追加采购？
+supplier	Red Pine quotes a minimum of 72 bottles at USD 3.50 each. Lake Works asks for 40 at USD 4.90 each. Compare the upfront goods cash.
+supplier	North Mill wants a minimum buy of 300 at six dollars apiece. Seaside wants a smaller order. Which offer ties up more money?
+supplier	Can you put the two makers' delivery quotes on the same footing and identify which quantities are available?
+supplier	一家起订120件，另一家起订60件，直接比较单价会漏掉什么？
+supplier	云竹报价40件起订，明港报价80件起订。比较两家的首单货款。
+supplier	Just compare the cash commitment on these two factory bids with different minimums.
+supplier	Which of the offers has a valid price at my planned order volume?
+comparable	Compare 8 sponges for ten dollars and 24 sponges for twenty-one dollars on a price-per-sponge basis.
+comparable	Two lots contain different numbers of identical inserts. Which of the posted prices is lower per insert?
+comparable	Are these two boxes of the same pens a fair price comp when the piece counts differ?
+comparable	六支装和十八支装，同一款笔的价格怎么换算？
+comparable	两份同款滤芯的套装，几个装不同，帮我比较每个滤芯的标价。
+margin	After the shop takes a percentage of my selling price and a fixed charge on each unit, how much do I keep?
+margin	The platform keeps a portion of every sale. Show the payout and what survives after my unit cost.
+margin	按售价抽成，还要扣每件手续费，帮我算每件能留下多少钱。
+margin	What is the contribution on each sale after both the percentage commission and the flat payment fee?
+other	give me the number 1 trending product in china
+other	Open this storefront and scan its actual product pages for price and size.
+other	去网站上核对真实商品价格和库存。
+other	请查一下中国市场的热门商品排行榜。

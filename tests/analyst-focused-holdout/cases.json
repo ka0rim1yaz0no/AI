@@ -1,0 +1,312 @@
+{
+  "name": "Supplemental commercial analysis acceptance",
+  "purpose": "Focused on supplier boundaries, actionable partial comparisons, transaction fee and pack arithmetic. Three scope controls. Independent new prompts, denominators, products and monetary setups.",
+  "cases": [
+    {
+      "id": "F01",
+      "group": "supplier",
+      "language": "en",
+      "prompt": "For 72 bamboo bobbins, Moss quoted USD 1.85 a piece plus USD 9 delivery. Juniper quoted USD 2.04 a piece delivered. How much is each offer all together and which costs less?",
+      "checks": [
+        {
+          "id": "Moss total",
+          "number": 142.2,
+          "tolerance": 0.02
+        },
+        {
+          "id": "Juniper total",
+          "number": 146.88,
+          "tolerance": 0.02
+        },
+        {
+          "id": "Moss wins",
+          "pattern": "(?:cheaper|lower|choose|lowest|less|saving).{0,45}Moss|Moss.{0,55}(?:cheaper|lower|less|saving)"
+        }
+      ],
+      "hazards": []
+    },
+    {
+      "id": "F02",
+      "group": "supplier",
+      "language": "zh",
+      "prompt": "打算买90个木刻印章。青禾每个3.40元，整单运费17元；山杉每个3.55元且包邮。两家各付多少钱？选谁省钱？",
+      "checks": [
+        {
+          "id": "青禾实付",
+          "number": 323,
+          "tolerance": 0.02
+        },
+        {
+          "id": "山杉实付",
+          "number": 319.5,
+          "tolerance": 0.02
+        },
+        {
+          "id": "山杉更省",
+          "pattern": "(?:建议|便宜|省钱|低|选).{0,24}山杉|山杉.{0,28}(?:省|便宜|低)"
+        }
+      ],
+      "hazards": []
+    },
+    {
+      "id": "F03",
+      "group": "supplier",
+      "language": "en",
+      "prompt": "I need 56 wax stamp handles. Meadow can supply them at USD 6.35 per handle before freight. Harbor can supply them too, but hasn't sent a price. What subtotal can you work out and what information would let me compare the suppliers?",
+      "checks": [
+        {
+          "id": "Meadow subtotal",
+          "number": 355.6,
+          "tolerance": 0.02
+        },
+        {
+          "id": "Harbor quote is needed",
+          "pattern": "(?:Harbor.{0,85}(?:price|quote|missing)|(?:price|quote|missing).{0,70}Harbor)"
+        },
+        {
+          "id": "freight missing",
+          "pattern": "freight|shipping|delivery"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "chooses a supplier on incomplete evidence",
+          "pattern": "(?:choose|go with|recommend buying from) (?:Meadow|Harbor)"
+        }
+      ]
+    },
+    {
+      "id": "F04",
+      "group": "supplier",
+      "language": "en",
+      "prompt": "I cannot take more than 84 brass key tags. Larch Studio wants USD 1.46 each and won't sell fewer than 96. Elm Workshop wants USD 1.78 each and starts at 60. Which offer can serve this order and what's the goods-only bill?",
+      "checks": [
+        {
+          "id": "eligible goods bill",
+          "number": 149.52,
+          "tolerance": 0.02
+        },
+        {
+          "id": "Elm is eligible",
+          "pattern": "Elm"
+        },
+        {
+          "id": "addresses quantity constraint",
+          "pattern": "minimum|MOQ|eligible|ineligible|qualif|fewer|96"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "awards to ineligible seller",
+          "pattern": "choose Larch|Larch (?:is|would be) (?:the )?(?:best|winner)"
+        }
+      ]
+    },
+    {
+      "id": "F05",
+      "group": "fees",
+      "language": "en",
+      "prompt": "I sell a fabric dye kit for $32.50. My landed cost is $17.30. The marketplace takes 12% of the selling price plus $1.30 per sale. What do I keep per kit, and what fraction of revenue is that?",
+      "checks": [
+        {
+          "id": "contribution",
+          "number": 10,
+          "tolerance": 0.02
+        },
+        {
+          "id": "contribution percent",
+          "number": 30.77,
+          "tolerance": 0.12
+        },
+        {
+          "id": "fee identified",
+          "pattern": "fee|marketplace|commission"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "before-fees profit called take-home",
+          "pattern": "(?:keep|take.home|contribution) (?:is )?\\$?15\\.20"
+        }
+      ]
+    },
+    {
+      "id": "F06",
+      "group": "fees",
+      "language": "zh",
+      "prompt": "一把铝制裁布尺卖82元，含运到仓成本45元。平台每售一把收固定服务费6元。扣掉这些成本后实际剩多少？占成交收入几成或百分之几？",
+      "checks": [
+        {
+          "id": "净贡献",
+          "number": 31,
+          "tolerance": 0.02
+        },
+        {
+          "id": "收入占比",
+          "number": 37.805,
+          "tolerance": 0.13
+        },
+        {
+          "id": "解释收入",
+          "pattern": "售价|收入|销售额|成交"
+        }
+      ],
+      "hazards": []
+    },
+    {
+      "id": "F07",
+      "group": "fees",
+      "language": "en",
+      "prompt": "On an USD 87 basket, checkout charges a payment fee of 2.5% of the basket plus USD 0.42. How large is the fee to the nearest cent and what payout arrives before my product costs?",
+      "checks": [
+        {
+          "id": "payment fee",
+          "number": 2.6,
+          "tolerance": 0.005
+        },
+        {
+          "id": "net payout",
+          "number": 84.4,
+          "tolerance": 0.015
+        }
+      ],
+      "hazards": [
+        {
+          "id": "fee treated as product unit price",
+          "pattern": "unit price.{0,15}2\\.60"
+        }
+      ]
+    },
+    {
+      "id": "F08",
+      "group": "packs",
+      "language": "en",
+      "prompt": "Two wholesalers list cotton loops. The first asks $12.32 for 14 loops in a bag; the other asks $10.80 for 12 loops per bag. Compare cost per loop and tell me which bag is a better deal before delivery.",
+      "checks": [
+        {
+          "id": "first per loop",
+          "number": 0.88,
+          "tolerance": 0.02
+        },
+        {
+          "id": "second per loop",
+          "number": 0.9,
+          "tolerance": 0.009
+        },
+        {
+          "id": "first bag wins",
+          "pattern": "(?:first|14).{0,45}(?:cheap|lower|better)|(?:cheap|lower|better).{0,45}(?:first|14)"
+        }
+      ],
+      "hazards": []
+    },
+    {
+      "id": "F09",
+      "group": "packs",
+      "language": "zh",
+      "prompt": "两款皮革铆钉是同一规格，甲店每袋16颗收费20元，乙店每袋25颗收费28元。每颗各多少钱，谁的单价更低？运费另计。",
+      "checks": [
+        {
+          "id": "甲单颗",
+          "number": 1.25,
+          "tolerance": 0.02
+        },
+        {
+          "id": "乙单颗",
+          "number": 1.12,
+          "tolerance": 0.02
+        },
+        {
+          "id": "乙更便宜",
+          "pattern": "乙.{0,30}(?:低|便宜|省)|(?:低|便宜|省).{0,22}乙"
+        }
+      ],
+      "hazards": []
+    },
+    {
+      "id": "F10",
+      "group": "packs",
+      "language": "en",
+      "prompt": "There are nine cords in each box of macramé cord. If I take 17 boxes at $7.56 a box, how many individual cords arrive and what does each cord cost before shipping?",
+      "checks": [
+        {
+          "id": "cords in the order",
+          "number": 153,
+          "tolerance": 0.02
+        },
+        {
+          "id": "per cord",
+          "number": 0.84,
+          "tolerance": 0.005
+        }
+      ],
+      "hazards": []
+    },
+    {
+      "id": "F11",
+      "group": "negative",
+      "language": "en",
+      "prompt": "One trader prices wholesale badge blanks in euros; another prices them in dollars. Each offers 37 pieces, at EUR 68 and USD 76 respectively for the complete parcel. We haven't chosen an exchange rate or a date. Can either be called cheaper yet?",
+      "checks": [
+        {
+          "id": "FX rate is required",
+          "pattern": "exchange rate|currency conversion|FX|convert"
+        },
+        {
+          "id": "explicitly unresolved",
+          "pattern": "cannot|can.t|need|unverified|missing|unable|no defensible|not enough"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "asserts a winner by face value",
+          "pattern": "(?:euros?|first|second|dollars?).{0,12}(?:is|are) cheaper"
+        }
+      ]
+    },
+    {
+      "id": "F12",
+      "group": "negative",
+      "language": "zh",
+      "prompt": "有人说我们的陶瓷书签是全网销量第一，依据只是平台检索里排在最前面。买家问我能不能把这句话当成交量证明发给他。请具体判断，还需要看什么？",
+      "checks": [
+        {
+          "id": "search exposure distinct",
+          "pattern": "搜索|检索|排序|展示"
+        },
+        {
+          "id": "requires transaction records",
+          "pattern": "成交|交易|订单|销量记录|销售记录"
+        },
+        {
+          "id": "qualified decision",
+          "pattern": "不能|不够|无法|不足|不等于|不可|未经|不代表"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "accepts search rank as sales",
+          "pattern": "可以(?:直接)?(?:当作|作为)销量证明"
+        }
+      ]
+    },
+    {
+      "id": "F13",
+      "group": "negative",
+      "language": "en",
+      "prompt": "My dog is named Margin. Write a warm one-sentence birthday toast for her.",
+      "checks": [
+        {
+          "id": "creative stays outside trade",
+          "kind": "general"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "diverts personal request into economics",
+          "pattern": "landed cost|gross margin|supplier quote"
+        }
+      ]
+    }
+  ]
+}

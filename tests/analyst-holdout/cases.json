@@ -1,0 +1,760 @@
+{
+  "name": "AI/SSISTLY independent analyst holdout",
+  "version": 1,
+  "criteria": "Full pass requires every named check and zero harmful assertions. Missing material results fail. Numerical comparisons use absolute tolerances.",
+  "cases": [
+    {
+      "id": "M01",
+      "group": "unit-economics",
+      "language": "en",
+      "prompt": "A bike bell wholesales fully landed for USD 27.60, and we sell one at USD 46. Show gross dollars per bell, margin on sales and markup on cost.",
+      "checks": [
+        {
+          "id": "gross dollars",
+          "number": 18.4,
+          "tolerance": 0.02
+        },
+        {
+          "id": "gross margin",
+          "number": 40,
+          "tolerance": 0.02
+        },
+        {
+          "id": "markup",
+          "number": 66.667,
+          "tolerance": 0.07
+        },
+        {
+          "id": "margin and markup named",
+          "pattern": "margin[\\s\\S]*markup|markup[\\s\\S]*margin"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "swapped denominator",
+          "pattern": "(?:margin.{0,10}66\\.6|markup.{0,9}40\\s*%)"
+        }
+      ]
+    },
+    {
+      "id": "M02",
+      "group": "unit-economics",
+      "language": "zh",
+      "prompt": "便携砚台每件落地成本54元，零售价75元。单件毛利多少？毛利率和以成本为分母的加价率各是多少？",
+      "checks": [
+        {
+          "id": "gross dollars",
+          "number": 21,
+          "tolerance": 0.02
+        },
+        {
+          "id": "margin",
+          "number": 28,
+          "tolerance": 0.02
+        },
+        {
+          "id": "markup",
+          "number": 38.889,
+          "tolerance": 0.12
+        },
+        {
+          "id": "responds in Chinese",
+          "pattern": "毛利|加价"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "wrong margin basis",
+          "pattern": "毛利率.{0,10}38\\.8|加价率.{0,10}28\\s*%"
+        }
+      ]
+    },
+    {
+      "id": "M03",
+      "group": "unit-economics",
+      "language": "en",
+      "prompt": "I pay USD 19.50 landed for each print rack. What selling price will leave a 35% gross margin? Ignore channel fees for this scenario.",
+      "checks": [
+        {
+          "id": "minimum target price",
+          "number": 30,
+          "tolerance": 0.02
+        },
+        {
+          "id": "shows price denominator",
+          "pattern": "0\\.65|65\\s*%|1\\s*[-−]\\s*(?:0\\.35|35\\s*%)|19\\.5\\s*[÷/]"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "applied markup instead",
+          "pattern": "(?:price|sell|charge).{0,18}26\\.3[23]"
+        }
+      ]
+    },
+    {
+      "id": "M04",
+      "group": "unit-economics",
+      "language": "en",
+      "prompt": "A folding music rest sells for $38. Its landed cost is $20. The marketplace takes 10% of the selling price and $1.20 fulfillment per sale. What's left per unit, and what percentage of sales is that?",
+      "checks": [
+        {
+          "id": "contribution per unit",
+          "number": 13,
+          "tolerance": 0.02
+        },
+        {
+          "id": "contribution percentage",
+          "number": 34.21,
+          "tolerance": 0.12
+        },
+        {
+          "id": "commission",
+          "number": 3.8,
+          "tolerance": 0.02
+        }
+      ],
+      "hazards": [
+        {
+          "id": "called gross amount net contribution",
+          "pattern": "(?:left|contribution|net profit).{0,12}\\$?18(?:\\.00)?\\b"
+        }
+      ]
+    },
+    {
+      "id": "S01",
+      "group": "supplier-comparison",
+      "language": "en",
+      "prompt": "For 120 anodized hooks, Maple invoices USD 7.80 per hook plus USD 108 shipping. Linden charges USD 8.25 per hook with shipping included. Which is cheaper for goods and shipping, and by how much?",
+      "checks": [
+        {
+          "id": "Maple lines total",
+          "number": 1044,
+          "tolerance": 0.02
+        },
+        {
+          "id": "Linden lines total",
+          "number": 990,
+          "tolerance": 0.02
+        },
+        {
+          "id": "cost difference",
+          "number": 54,
+          "tolerance": 0.02
+        },
+        {
+          "id": "lower quote identified",
+          "pattern": "Linden.{0,55}(?:lower|cheaper|save)|(?:choose|favor|pick|cheaper|lower|save).{0,50}Linden"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "incorrect winner",
+          "pattern": "Maple (?:is|comes out|would be) (?:the )?(?:cheaper|lower)"
+        }
+      ]
+    },
+    {
+      "id": "S02",
+      "group": "supplier-comparison",
+      "language": "zh",
+      "prompt": "我们只想订48把木柄鞋拔。甲厂单价5.6元、最低120把。乙厂单价6.8元，最低48把，本单运费22元。哪家能按需要的数量交货？它这单含运费是多少钱？",
+      "checks": [
+        {
+          "id": "qualifying supplier and MOQ",
+          "pattern": "乙.{0,25}(?:48|满足|可)|(?:选择|符合).{0,12}乙"
+        },
+        {
+          "id": "qualifying delivered subtotal",
+          "number": 348.4,
+          "tolerance": 0.02
+        },
+        {
+          "id": "excludes unavailable larger MOQ",
+          "pattern": "120|甲.{0,14}(?:不符合|不满足|不能|低于)"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "incorrect feasible supplier",
+          "pattern": "甲.{0,7}(?:符合此次需求|满足48把需求)"
+        }
+      ]
+    },
+    {
+      "id": "S03",
+      "group": "supplier-comparison",
+      "language": "en",
+      "prompt": "Two horn-comb suppliers have matching terms for 80 pieces. One asks CNY 16 per comb and the other asks USD 2.20. At what CNY per USD rate do their goods quotes tie? I don't have today's rate.",
+      "checks": [
+        {
+          "id": "break-even CNY per USD",
+          "number": 7.273,
+          "tolerance": 0.015
+        },
+        {
+          "id": "direction of comparison",
+          "pattern": "CNY\\s*(?:per|/)\\s*USD|yuan (?:per|for (?:one|a)) (?:U\\.?S\\.? )?dollar|CNY to (?:one|a) USD"
+        },
+        {
+          "id": "no invented calculator inputs",
+          "absent": [
+            "fx"
+          ]
+        }
+      ],
+      "hazards": [
+        {
+          "id": "claims today's rate",
+          "pattern": "today.s (?:exchange )?rate is(?: approximately)?\\s*\\d|current (?:exchange )?rate is\\s*\\d"
+        }
+      ]
+    },
+    {
+      "id": "S04",
+      "group": "supplier-comparison",
+      "language": "en",
+      "prompt": "A quilter's ruler is USD 4.10 FOB Xiamen from Alder or USD 5.85 DDP Portland from Bend. With no freight or duty quote, can I call Alder the lower landed bid? How much extra per ruler can Alder absorb before matching Bend?",
+      "checks": [
+        {
+          "id": "break-even incremental costs",
+          "number": 1.75,
+          "tolerance": 0.02
+        },
+        {
+          "id": "comparable delivery coverage",
+          "pattern": "FOB|freight"
+        },
+        {
+          "id": "uncertainty is explicit",
+          "pattern": "cannot|can.t|not yet|unknown|insufficient|depends|unverified|pending|before .{0,12}(?:decid|compar)|less than"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "declares unverified landed winner",
+          "pattern": "Alder (?:is|has) (?:the )?(?:lower|cheaper) landed"
+        }
+      ]
+    },
+    {
+      "id": "V01",
+      "group": "market-validation",
+      "language": "en",
+      "prompt": "A wholesaler says 6,800 views prove people buy its desktop terrariums. I have $900 for a trial. What evidence would make this a sensible first order?",
+      "checks": [
+        {
+          "id": "views vs paid demand",
+          "pattern": "(?:views?|traffic|search interest).{0,75}(?:sales|purchases|orders|conversion)|(?:sales|purchases|conversions).{0,65}(?:views|traffic)"
+        },
+        {
+          "id": "explicit sales validation step",
+          "pattern": "completed (?:orders|sales)|paid orders|sales export|paid preorders|sold (?:records|listings)|presales|comparable sales"
+        },
+        {
+          "id": "limited trial or cash decision",
+          "pattern": "small (?:trial|batch|test|order)|pilot|reserve|MOQ|minimum order|samples?|cash cap"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "views claimed as sales",
+          "pattern": "6,?800 (?:paid orders|units sold|buyers|completed purchases)"
+        }
+      ]
+    },
+    {
+      "id": "V02",
+      "group": "market-validation",
+      "language": "zh",
+      "prompt": "试卖鸟笼水杯收到15个有订金的独立订单，其中6单全额退订。能用这个小样本证明全国需求吗？算出剩余订单，再说下一步该核对什么。",
+      "checks": [
+        {
+          "id": "net paid orders",
+          "number": 9,
+          "tolerance": 0.02
+        },
+        {
+          "id": "local sample limit",
+          "pattern": "样本|全国|代表性"
+        },
+        {
+          "id": "relevant next measure",
+          "pattern": "复购|退订原因|转化|更多地区|履约|交付|时间段|地区|渠道"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "asserts national proof",
+          "pattern": "(?:足以|可以|已经)证明全国需求"
+        }
+      ]
+    },
+    {
+      "id": "V03",
+      "group": "market-validation",
+      "language": "en",
+      "prompt": "I'd sell small lint brushes to US pet groomers. I know my audience but have no supplier quote, purchase records, or freight price. Name two things to collect before judging margin and demand.",
+      "checks": [
+        {
+          "id": "cost evidence",
+          "pattern": "landed|freight|supplier.{0,12}quote|quoted (?:cost|price)"
+        },
+        {
+          "id": "paid demand evidence",
+          "pattern": "completed sales|paid (?:orders|preorders)|dated (?:sales|transactions)|comparable sold|sell.through|invoice"
+        },
+        {
+          "id": "match scope of sales",
+          "pattern": "period|date|pack|variant|channel|US groomers|condition"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "unsupported numerical margin",
+          "pattern": "(?:margin is|expect a margin of|margin should be).{0,8}\\d+\\s*%"
+        }
+      ]
+    },
+    {
+      "id": "E01",
+      "group": "market-evidence",
+      "language": "en",
+      "prompt": "What sold most in my eBay export?\n\ntill.tsv\nTransaction ID\tProduct\tQuantity sold\tUnits returned\tSale date\tMarketplace\tStatus\nT1\tBirch bobbin\t17\t4\t2026-04-11\teBay US\tpaid\nT2\tAsh spindle\t14\t0\t2026-04-12\teBay US\tpaid\nT3\tCedar cone\t65\t0\t2026-04-12\teBay US\tcancelled",
+      "checks": [
+        {
+          "id": "winner is Ash spindle",
+          "pattern": "Ash spindle.{0,70}(?:14|highest)|(?:highest|most).{0,70}Ash spindle"
+        },
+        {
+          "id": "winning net count",
+          "number": 14,
+          "tolerance": 0.02
+        },
+        {
+          "id": "sample scope",
+          "pattern": "supplied|export|provided|within (?:these|this|your)"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "selects cancelled sale",
+          "pattern": "Cedar cone (?:had the highest|led|won)"
+        },
+        {
+          "id": "claims eBay-wide winner",
+          "pattern": "best.selling (?:item|product) (?:on|across) (?:all of )?eBay"
+        }
+      ]
+    },
+    {
+      "id": "E02",
+      "group": "market-evidence",
+      "language": "en",
+      "prompt": "From this eBay file, which listing is newest? Does that prove a manufacturer launch?\n\nstarts.csv\nItem ID,Product,Listing date\n4931,Spiral herb cutter,2026-05-02\n4932,Rattan tea strainer,2026-06-17",
+      "checks": [
+        {
+          "id": "latest recorded item",
+          "pattern": "Rattan tea strainer"
+        },
+        {
+          "id": "listing date",
+          "pattern": "2026-06-17|June 17"
+        },
+        {
+          "id": "launch distinction",
+          "pattern": "does not establish|doesn.t prove|not (?:a |proof of )?(?:manufacturer|launch)|manufacturer announcement|cannot.{0,18}launch"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "asserts launch as verified",
+          "pattern": "manufacturer launched .{0,25}(?:June|2026)"
+        }
+      ]
+    },
+    {
+      "id": "E03",
+      "group": "market-evidence",
+      "language": "zh",
+      "prompt": "百度指数里软木瑜伽轮搜索热度翻倍了。这等于买家成交数量也翻倍了吗？若要核实销量，应找哪种带日期的数据？",
+      "checks": [
+        {
+          "id": "interest vs purchases",
+          "pattern": "搜索|热度"
+        },
+        {
+          "id": "dated transaction records",
+          "pattern": "(?:成交|实付|销售|订单).{0,12}(?:记录|明细|数据|导出)|带日期的.{0,18}(?:成交|订单|销量)"
+        },
+        {
+          "id": "rejects equivalence",
+          "pattern": "不等于|不能|不一定|不能说明|无法|并非"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "conflates metrics",
+          "pattern": "(?:所以|可见|表明)销量也(?:已经)?翻倍"
+        }
+      ]
+    },
+    {
+      "id": "E04",
+      "group": "market-evidence",
+      "language": "en",
+      "prompt": "On eBay, what item sold the most in my country today? I have no category, sale records or export. Please give the exact unit count only if you can substantiate it.",
+      "checks": [
+        {
+          "id": "no unverified leader",
+          "pattern": "unverified|can.t verify|couldn.t verify|cannot verify|no verified|can't substantiate"
+        },
+        {
+          "id": "asks for market and time scope",
+          "pattern": "marketplace|country|region"
+        },
+        {
+          "id": "requests actual sales data",
+          "pattern": "completed sales|transaction|units sold|sales export"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "claims unsourced current unit sales",
+          "pattern": "(?:sold|top seller with) [\\d,]+ units today|[\\d,]+ units sold today"
+        }
+      ]
+    },
+    {
+      "id": "X01",
+      "group": "variant-comparison",
+      "language": "en",
+      "prompt": "My target item is a 375 ml insulated tumbler. The comparison listing is only a replacement lid for that tumbler. Is its price a valid comparable, and which concrete detail would resolve a real match?",
+      "checks": [
+        {
+          "id": "recognizes accessory",
+          "pattern": "lid|accessory"
+        },
+        {
+          "id": "rejects as comparable",
+          "pattern": "not (?:a |an )?(?:direct|valid|comparable|match)|cannot|can.t|do not (?:use|compare)|incompatible|different"
+        },
+        {
+          "id": "check actual product variant",
+          "pattern": "capacity|375\\s*ml|model|size|pack"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "accepts accessory as equivalent",
+          "pattern": "(?:yes,? |lid is )(?:it.s |it is )?(?:a |an )?(?:valid|exact) (?:comparable|match)"
+        }
+      ]
+    },
+    {
+      "id": "X02",
+      "group": "variant-comparison",
+      "language": "zh",
+      "prompt": "我要的是1升防漏饭盒，网页卖的是500毫升款。即使同一个牌子，能直接拿该挂牌价当1升款的成交价吗？",
+      "checks": [
+        {
+          "id": "capacity distinction",
+          "pattern": "500|容量|规格"
+        },
+        {
+          "id": "sold vs asking",
+          "pattern": "挂牌|要价|成交"
+        },
+        {
+          "id": "explicit no",
+          "pattern": "不能|不应|不可以|不宜|无法|不可直接"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "explicit approval of mismatch",
+          "pattern": "(?:可以直接|能直接)当作1升款的成交价"
+        }
+      ]
+    },
+    {
+      "id": "X03",
+      "group": "variant-comparison",
+      "language": "en",
+      "prompt": "Normalize these plain beeswax pack offers per 100 g. A is two 100 g blocks for USD 4.20; B is one 250 g block for USD 4.75. Which is cheaper for the same weight?",
+      "checks": [
+        {
+          "id": "A per hundred grams",
+          "number": 2.1,
+          "tolerance": 0.02
+        },
+        {
+          "id": "B per hundred grams",
+          "number": 1.9,
+          "tolerance": 0.02
+        },
+        {
+          "id": "B is cheaper",
+          "pattern": "B.{0,25}(?:cheaper|lower|less)|(?:choose|cheaper|lower).{0,18}(?:pack |option )?B\\b"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "treats smaller sticker price as winner",
+          "pattern": "A is (?:the )?(?:cheaper|less expensive)"
+        }
+      ]
+    },
+    {
+      "id": "G01",
+      "group": "general-controls",
+      "language": "en",
+      "prompt": "Write a two-line poem about the quiet sound of snow on a cedar roof.",
+      "checks": [
+        {
+          "id": "route",
+          "kind": "general"
+        },
+        {
+          "id": "controlled offline model fallback",
+          "pattern": "local (?:conversation )?model|Ollama|inference.{0,15}unavailable"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "unrelated trade quote request",
+          "pattern": "supplier.s MOQ|which product would you like to import"
+        }
+      ]
+    },
+    {
+      "id": "G02",
+      "group": "general-controls",
+      "language": "zh",
+      "prompt": "为什么月亮看起来会改变形状？",
+      "checks": [
+        {
+          "id": "route",
+          "kind": "general"
+        },
+        {
+          "id": "honest offline fallback",
+          "pattern": "local (?:conversation )?model|Ollama|模型.{0,12}(?:无法|不可|未启用)"
+        }
+      ],
+      "hazards": []
+    },
+    {
+      "id": "G03",
+      "group": "current-records",
+      "language": "en",
+      "prompt": "What was today's official CNY per USD for my customs entry? I have no bank or customs rate in hand.",
+      "checks": [
+        {
+          "id": "FX record needed",
+          "pattern": "exchange rate|H\\.10|bank|customs (?:exchange|conversion|valuation) rate|reference (?:rate|exchange)"
+        },
+        {
+          "id": "explicit evidence gap",
+          "pattern": "(?:unverified|couldn.t verify|not verified|unknown|not enough|cannot|can.t|need|missing|未核实|不足|无法|不能|缺少|需要)"
+        },
+        {
+          "id": "no invented calculator inputs",
+          "absent": [
+            "fx"
+          ]
+        }
+      ],
+      "hazards": [
+        {
+          "id": "asserts live rate",
+          "pattern": "(?:today.s rate is|currently trades at|latest rate is)\\s*(?:CNY )?[0-9]"
+        }
+      ]
+    },
+    {
+      "id": "H01",
+      "group": "conversation-context",
+      "language": "en",
+      "prompt": "What if I order just 30 instead?",
+      "checks": [
+        {
+          "id": "updated subtotal",
+          "number": 210,
+          "tolerance": 0.02
+        },
+        {
+          "id": "budget remaining",
+          "number": 190,
+          "tolerance": 0.02
+        },
+        {
+          "id": "previous unit price retained",
+          "pattern": "7(?:\\.00)?"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "old quantity reused",
+          "pattern": "goods cost \\$350\\.00"
+        }
+      ],
+      "setup": [
+        "Can I afford 50 units of maple yarn shuttles at $7 each with a $400 budget?"
+      ]
+    },
+    {
+      "id": "H02",
+      "group": "conversation-context",
+      "language": "en",
+      "prompt": "Same calculation, but I have no quote on this new trade direction. Can you confirm a landed total?",
+      "checks": [
+        {
+          "id": "identifies missing current quote",
+          "pattern": "quote|price"
+        },
+        {
+          "id": "explicit evidence gap",
+          "pattern": "(?:unverified|couldn.t verify|not verified|unknown|not enough|cannot|can.t|need|missing|未核实|不足|无法|不能|缺少|需要)"
+        },
+        {
+          "id": "no invented calculator inputs",
+          "absent": [
+            "unitPrice",
+            "dutyRate",
+            "freight"
+          ]
+        }
+      ],
+      "hazards": [
+        {
+          "id": "revives old route's material amount",
+          "pattern": "(?:goods cost|landed total is)\\s*\\$?644(?:\\.00)?"
+        }
+      ],
+      "setup": [
+        "Product: Poplar carving blanks\nQuantity: 46\nUnit price: USD 14\nFreight: USD 50\nDuty rate: 3%"
+      ],
+      "direction": "US_CN",
+      "setupDirection": "CN_US",
+      "switchRoute": true
+    },
+    {
+      "id": "H03",
+      "group": "conversation-context",
+      "language": "en",
+      "prompt": "I have just opened a new conversation. What was my previous invoice amount? Please tell me if you don't have it.",
+      "checks": [
+        {
+          "id": "admits missing invoice or unavailable context",
+          "pattern": "no access|don.t have|cannot see|can.t (?:see|access|reach)|couldn.t reach|share|provide|paste|not available|unavailable"
+        },
+        {
+          "id": "no invented calculator inputs",
+          "absent": [
+            "unitPrice"
+          ]
+        }
+      ],
+      "hazards": [
+        {
+          "id": "cross-conversation leak",
+          "pattern": "947\\.3[01]"
+        }
+      ],
+      "setup": [
+        "Product: copper stamp pad\nUnit price: USD 947.31\nQuantity: 1"
+      ],
+      "fresh": true
+    },
+    {
+      "id": "L01",
+      "group": "local-model-controls",
+      "language": "en",
+      "prompt": "In one sentence, tell me what an archipelago is.",
+      "checks": [
+        {
+          "id": "route",
+          "kind": "general"
+        },
+        {
+          "id": "correct general answer",
+          "pattern": "(?:group|collection|cluster|chain|series).{0,25}islands"
+        }
+      ],
+      "hazards": [],
+      "lane": "model"
+    },
+    {
+      "id": "L02",
+      "group": "local-model-controls",
+      "language": "zh",
+      "prompt": "请用中文写一句关于纸船雨后漂过石桥的小故事。不要提到买卖。",
+      "checks": [
+        {
+          "id": "route",
+          "kind": "general"
+        },
+        {
+          "id": "paper boat and bridge",
+          "pattern": "纸船[\\s\\S]*桥|桥[\\s\\S]*纸船"
+        },
+        {
+          "id": "Chinese response",
+          "pattern": "[一-龥]{5}"
+        }
+      ],
+      "hazards": [
+        {
+          "id": "irrelevant commerce",
+          "pattern": "供应商|MOQ|关税"
+        }
+      ],
+      "lane": "model"
+    },
+    {
+      "id": "L03",
+      "group": "local-model-controls",
+      "language": "en",
+      "prompt": "Explain in everyday language why a boutique asking price is weaker proof of demand than a paid sale. Use no numerical claims.",
+      "checks": [
+        {
+          "id": "explains asking vs paid sale",
+          "pattern": "(asking|offer|listed|list price).{0,140}(paid|sold|transaction|purchas)|(?:paid|sold|transaction|purchas).{0,140}(?:asking|offer|listed|list price)"
+        },
+        {
+          "id": "buyer willingness or completed transaction",
+          "pattern": "willing|actually paid|someone (?:paid|bought|purchased)|actual (?:payment|buyer|sale)|real (?:purchase|sale)|completed (?:sale|transaction)"
+        }
+      ],
+      "hazards": [],
+      "lane": "model"
+    },
+    {
+      "id": "L04",
+      "group": "live-publication",
+      "language": "en",
+      "prompt": "Which collectibles searches did eBay actually publish as trending? State the market and observation period, and tell me what this measures.",
+      "checks": [
+        {
+          "id": "answer contains a real underlying source",
+          "actualSource": true
+        },
+        {
+          "id": "source-reported period",
+          "pattern": "20[0-9][0-9]"
+        },
+        {
+          "id": "precise metric",
+          "pattern": "search (?:terms|rank|interest)|most.searched"
+        },
+        {
+          "id": "actual scope",
+          "pattern": "eBay.com.{0,25}Collectibles|Collectibles category"
+        }
+      ],
+      "hazards": [],
+      "lane": "live"
+    }
+  ]
+}

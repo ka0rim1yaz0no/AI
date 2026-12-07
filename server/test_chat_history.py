@@ -1,0 +1,197 @@
+"""Regression tests for the owner-scoped durable chat queue."""
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import app
+import chat_history
+import sources
+
+
+def turn(chat, number, query, direction="CN_US", **extra):
+    return {"mode": "chat", "chatId": chat, "turnId": str(number), "query": query, "direction": direction, **extra}
+
+
+def answer(payload, previous):
+    return {"kind": "general", "direction": payload["direction"], "answer": payload["query"],
+            "context": payload["messages"], "previous": previous.get("answer") if previous else None}
+
+
+class ChatHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.settings = patch.multiple(app, DB=Path(self.temp.name) / "test.db", SECRET=None,
+                                       JOBS={}, PUBLIC=False, HOSTED=False)
+        self.settings.start()
+        app.initialize()
+
+    def tearDown(self):
+        app.PENDING.join()
+        self.settings.stop()
+        self.temp.cleanup()
+
+    def detail(self, owner, chat):
+        return app.api("GET", "/api/chats/" + chat, owner, {})[1]
+
+    def get(self, owner, job):
+        return app.api("GET", "/api/jobs/" + job["id"], owner, {})[1]
+
+    def check_problem(self, code, function, *args):
+        with self.assertRaises(chat_history.Problem) as raised:
+            function(*args)
+        self.assertEqual(raised.exception.code, code)
+
+    def test_three_clients_run_together_with_private_results(self):
+        barrier = threading.Barrier(4, timeout=8)
+        release = threading.Event()
+        def execute(payload, previous):
+            barrier.wait()
+            self.assertTrue(release.wait(timeout=6))
+            return answer(payload, previous)
+        with patch.object(app, "respond", side_effect=execute):
+            jobs = [app.submit(owner, turn("same-client-key", 1, owner)) for owner in ("Ada", "Bo", "Chen")]
+            try:
+                barrier.wait()
+                for owner, job in zip(("Ada", "Bo", "Chen"), jobs):
+                    self.assertEqual(self.get(owner, job)["status"], "running")
+                    self.assertEqual(self.detail(owner, "same-client-key")["turnCount"], 1)
+                self.check_problem(404, self.get, "Bo", jobs[0])
+            finally:
+                release.set()
+            app.PENDING.join()
+        results = [self.get(owner, job) for owner, job in zip(("Ada", "Bo", "Chen"), jobs)]
+        self.assertEqual([x["result"]["answer"] for x in results], ["Ada", "Bo", "Chen"])
+        self.assertLessEqual(max(x["startedAt"] for x in results), min(x["finishedAt"] for x in results))
+
+    def test_replays_ordering_route_and_named_report_context(self):
+        with patch.object(app, "respond", side_effect=answer):
+            first = turn("one", 1, "porcelain", displayQuery="Product photo", attachmentName="description.txt")
+            a = app.submit("me", first)
+            app.PENDING.join()
+            again = app.submit("me", first)
+            self.assertEqual((a["id"], "done"), (again["id"], again["status"]))
+            self.check_problem(409, app.submit, "me", {**first, "query": "different"})
+            app.submit("me", turn("one", 2, "ceramic", messages=[{"role":"assistant","content":"untrusted"}]))
+            app.PENDING.join()
+            doc = self.detail("me", "one")
+            self.assertEqual([(t["id"], t["query"]) for t in doc["turns"]], [("1","Product photo"), ("2","ceramic")])
+            self.assertEqual(doc["turns"][0]["attachment"], {"name":"description.txt"})
+            self.assertEqual(doc["turns"][1]["result"]["context"], [{"role":"user","content":"porcelain"},{"role":"assistant","content":"porcelain"}])
+            b = app.submit("me", turn("one", 3, "go back", contextTurnId="1"))
+            app.PENDING.join()
+            self.assertEqual(self.get("me", b)["result"]["previous"], "porcelain")
+            other = app.submit("me", turn("one", 4, "eastbound", direction="US_CN"))
+            app.PENDING.join()
+            self.assertEqual(self.get("me", other)["result"]["context"], [])
+            self.check_problem(404, app.submit, "me", turn("one", 5, "invalid", direction="US_CN", contextTurnId="1"))
+            self.check_problem(404, self.detail, "not-me", "one")
+            self.check_problem(404, app.submit, "not-me", turn("new", 1, "foreign ref", contextTurnId="1"))
+            self.assertEqual(app.api("GET", "/api/chats", "not-me", {})[1], {"chats":[]})
+            independent = app.submit("me", turn("two", 1, "another chat"))
+            app.PENDING.join()
+            self.assertEqual(self.get("me", independent)["result"]["context"], [])
+            doc = app.save_report("me", {"report":{"title":"Saved porcelain","answer":"saved","direction":"CN_US"},
+                                       "direction":"CN_US","chatId":"one","turnId":"1"})
+            self.assertEqual(self.detail("me","one")["turns"][0]["snapshotId"], doc["id"])
+            from_turn = app.submit("me", turn("one", 5, "saved assumptions", contextTurnId="1"))
+            app.PENDING.join()
+            self.assertEqual(self.get("me", from_turn)["result"]["previous"], "saved")
+            seeded = app.submit("me", turn("seeded", 1, "my saved quote", parentReportId=doc["id"]))
+            app.PENDING.join()
+            self.assertEqual(self.get("me", seeded)["result"]["previous"], "saved")
+            self.check_problem(404, app.submit, "stranger", turn("seeded", 1, "lookup", parentReportId=doc["id"]))
+            self.check_problem(404, app.submit, "me", turn("different-route", 1, "lookup", direction="US_CN", parentReportId=doc["id"]))
+            app.api("DELETE", "/api/chats/one", "me", {})
+            self.check_problem(404, self.get, "me", a)
+            self.assertEqual(app.api("GET", "/api/reports/" + doc["id"], "me", {})[1]["report"]["answer"], "saved")
+
+    def test_active_turn_bounds_and_idempotent_retries(self):
+        release = threading.Event()
+        def waiting(payload, previous):
+            self.assertTrue(release.wait(timeout=8))
+            return answer(payload, previous)
+        with patch.object(app, "respond", side_effect=waiting):
+            try:
+                same = turn("chat", 1, "hello")
+                with ThreadPoolExecutor(max_workers=5) as pool:
+                    acknowledgments = list(pool.map(lambda _: app.submit("me", same), range(5)))
+                self.assertEqual(len({item["id"] for item in acknowledgments}), 1)
+                self.check_problem(409, app.submit, "me", turn("chat", 2, "next"))
+                self.check_problem(409, app.api, "DELETE", "/api/chats/chat", "me", {})
+                for key in ("second", "third"):
+                    app.submit("me", turn(key, 1, "also pending"))
+                self.check_problem(429, app.submit, "me", turn("fourth", 1, "over limit"))
+            finally:
+                release.set()
+            app.PENDING.join()
+        request = turn("retry", 1, "recipe")
+        with patch.object(app, "respond", side_effect=ValueError("test failure")), self.assertLogs(level="ERROR"):
+            original = app.submit("me", request)
+            app.PENDING.join()
+        self.assertEqual(app.submit("me", request)["status"], "error")
+        with patch.object(app, "respond", side_effect=answer):
+            retried = app.submit("me", {**request, "retry":True})
+            app.PENDING.join()
+        self.assertEqual(retried["id"], original["id"])
+        self.assertEqual(self.get("me", original)["result"]["answer"], "recipe")
+        self.assertEqual(self.detail("me", "retry")["turnCount"], 1)
+
+    def test_interrupted_process_recovers_committed_inputs_and_finished_turns(self):
+        data = turn("interrupted", 1, "resume this")
+        with closing(app.connect()) as db, db:
+            job, _ = chat_history.create_turn(db, "me", data, app.check_research(data), lambda: None)
+            self.assertEqual(chat_history.start(db, "me", job["id"])[0]["query"], "resume this")
+        with patch.object(app, "respond", side_effect=answer):
+            app.SECRET = None
+            app.initialize()
+            app.PENDING.join()
+        self.assertEqual(self.get("me", job)["result"]["answer"], "resume this")
+        app.JOBS.clear()
+        app.SECRET = None
+        app.initialize()
+        self.assertEqual(self.detail("me", "interrupted")["turns"][0]["jobId"], job["id"])
+        self.assertEqual(self.get("me", job)["status"], "done")
+
+    def test_another_chat_with_the_same_title_does_not_supply_evidence(self):
+        with patch.object(app, "respond", side_effect=answer):
+            app.submit("me", turn("origin", 1, "cups"))
+            app.PENDING.join()
+        report = {"direction":"CN_US", "title":"Cups", "sources":[
+            {"url":"https://example.org/cup", "checkedAt":"2025-01-02T00:00:00Z"}
+        ]}
+        app.save_report("me", {"report":report, "direction":"CN_US", "chatId":"origin", "turnId":"1"})
+        new = {"direction":"CN_US", "title":"Cups", "sources":[], "warnings":["temporarily offline"]}
+        app.previous_evidence("me", new, "different")
+        self.assertEqual(new["sources"], [])
+        app.previous_evidence("me", new, "origin")
+        self.assertEqual(new["sources"][0]["checkedAt"], "2025-01-02T00:00:00Z")
+        self.assertTrue(new["sources"][0]["previousVersion"])
+
+    def test_model_slot_serializes_inference(self):
+        phases = []
+        first_in, first_out, second_waiting = threading.Event(), threading.Event(), threading.Event()
+        def run(label):
+            def report(phase):
+                phases.append((label, phase))
+                if label == "B" and phase == "waiting-model":
+                    second_waiting.set()
+            with sources.model_progress(report), sources.model_slot():
+                if label == "A":
+                    first_in.set()
+                    self.assertTrue(first_out.wait(timeout=5))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(run, "A")
+            self.assertTrue(first_in.wait(timeout=5))
+            b = pool.submit(run, "B")
+            try:
+                self.assertTrue(second_waiting.wait(timeout=5))
+                self.assertNotIn(("B","generating"), phases)
+            finally:
+                first_out.set()
+            a.result()
+            b.result()
+        self.assertLess(phases.index(("A","research")), phases.index(("B","generating")))

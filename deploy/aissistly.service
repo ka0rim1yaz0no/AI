@@ -1,0 +1,24 @@
+[Unit]
+Description=AI/SSISTLY trade analyst
+After=network-online.target
+
+[Service]
+User=aissistly
+Group=aissistly
+WorkingDirectory=/opt/aissistly/current/server
+EnvironmentFile=/etc/aissistly/app.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/aissistly/runtime/app/bin/gunicorn --bind 127.0.0.1:8786 --workers 1 --threads 6 --timeout 90 --access-logfile /dev/null app:application
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/aissistly
+MemoryMax=512M
+TasksMax=40
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,291 @@
+import io
+import json
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import app
+import conversation
+import evidence
+
+
+ASK = "what can be the cost and profit if i invest to that product to US"
+NAMED = "what can be the cost and profit if i invest Huawei Mate 60 Pro  product to US"
+COST_ONLY = "What would it cost to import that product?"
+ORDER = "Product: Glass garden markers\nQuantity: 40\nSupplier unit price: USD 2.50\nFreight: USD 20"
+FULL = ("For these same glass garden markers, all 40 units sell. Supplier unit price USD 2.50, freight USD 20 total, "
+        "duty USD 8 total, US selling price USD 6 per unit, selling fees USD 0.50 per unit. "
+        "All other costs are zero. What is the profit on this order?")
+
+
+def ask(q, previous=None, **kwargs):
+    # Both production chat history and the generated report receive the evidence-annotated result.
+    got=conversation.respond({"query":q,"direction":"CN_US",**kwargs},previous)
+    return evidence.annotate_report(got)
+
+
+def quoted():
+    return ask(ASK,ask(ORDER))
+
+
+class ProductInvestment(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}))
+
+    def test_actual_chat_seller_named_model_proof_investment_and_recheck(self):
+        seller=ask("whats the top 1 seller in china based on ebay")
+        again=ask("check it",seller)
+        named=ask("is the Huawei Mate 60 Pro the best seller today?",again)
+        self.assertEqual(named["marketplace"]["candidate"],"Huawei Mate 60 Pro")
+        self.assertEqual(named["marketplace"]["geography"],"seller-location")
+        self.assertIn("eBay",named["answer"])
+        self.assertEqual(named["marketplace"]["status"],"pending")
+        for prev in (named,ask("check it",named),ask("Show me the evidence.",named)):
+            estimate=ask(ASK,prev)
+            self.assertIn("Huawei Mate 60 Pro",estimate["title"])
+            self.assertEqual(estimate["direction"],"CN_US")
+            self.assertIn("quantity",estimate["answer"])
+            self.assertNotIn("unitPrice",estimate["economicInputs"])
+            self.assertNotIn("sellingPrice",estimate["economicInputs"])
+
+    def test_full_natural_cash_quote_same_answer_and_calculator_after_annotation(self):
+        partial=quoted()
+        self.assertIn("USD 120.00",partial["answer"])
+        self.assertNotIn("projected order contribution",partial["answer"].lower())
+        report=ask(FULL,partial)
+        for money in ("240.00","128.00","20.00","92.00","3.70"):
+            self.assertIn("USD "+money,report["answer"])
+        self.assertIn("explicitly sets all other",report["answer"])
+        self.assertEqual(report["economicInputs"]["entryChargeQuantity"],40)
+        self.assertEqual(report["economicInputs"]["entryChargeTotal"],8)
+        self.assertEqual(report["economicInputs"]["fulfillment"],.5)
+        self.assertFalse(report["sourceQuality"]["excludedInputs"])
+        self.assertEqual(report["decision"]["verdict"],"Pending verification")
+        self.assertTrue(any("40 × USD 5.50" in r.get("formula","") for s in report["sections"] for r in s["items"]))
+
+    def test_missing_costs_or_disputed_fee_do_not_generate_net_profit(self):
+        partial=quoted()
+        for phrase in ("", "Not all other costs are zero.", "Are all other costs zero?"):
+            text=FULL.replace("All other costs are zero.",phrase)
+            report=ask(text,partial)
+            self.assertNotIn("projected order contribution is",report["answer"])
+            self.assertIn("before break-even",report["answer"])
+            self.assertNotIn("insurance",report["economicInputs"])
+        for extra in ("Selling fees USD 1 per unit, selling fees USD 2 per unit",
+                      "Freight USD 30, freight USD 40",
+                      "All entry charges USD 5, duty USD 8",
+                      "Supplier unit price USD 18 per box"):
+            with self.subTest(extra=extra):
+                report=ask(FULL+"; "+extra,partial)
+                self.assertNotIn("projected order contribution is",report["answer"])
+                self.assertRegex(report["answer"],r"consistent|conflict")
+
+    def test_percent_plus_fixed_fee_and_explicit_duty_base(self):
+        text=FULL.replace("duty USD 8 total","duty 8% on goods value").replace("selling fees USD 0.50 per unit","selling fee 10% plus USD 0.50 per unit")
+        report=ask(text,quoted())
+        self.assertIn("USD 68.00",report["answer"])
+        self.assertEqual(report["economicInputs"]["sellingFee"],10)
+        self.assertEqual(report["economicInputs"]["fulfillment"],.5)
+        uncertain=ask(text.replace(" on goods value",""),quoted())
+        self.assertIn("customs value",uncertain["answer"])
+        self.assertNotIn("projected order contribution is",uncertain["answer"])
+
+    def test_shortlist_choice_by_number_by_name_and_destination_with_linked_row(self):
+        records=[{"product":name,"chartUrl":"https://shop.example/rank/"+str(n),"recordLocator":f"Row {n}","checkedAt":"2026-12-07T00:00:00Z"}
+                 for n,name in enumerate(("Citrus mug","Glass garden markers"),1)]
+        prior={"kind":"trade","direction":"CN_US","trendRoundup":{"records":records}}
+        pending=ask(ASK,prior)
+        self.assertIn("1. Citrus mug\n2. Glass garden markers",pending["answer"])
+        for query,prev in (("the second one",pending),("Glass garden markers",pending),
+                           ("Estimate import cost and profit for item 2 from the shortlist to the US.",prior)):
+            selected=ask(query,prev)
+            self.assertTrue(selected["title"].startswith("Glass garden markers"))
+            self.assertEqual(selected["sources"][0]["recordLocator"],"Row 2")
+            self.assertEqual(selected["sources"][0]["url"],records[1]["chartUrl"])
+            self.assertNotIn("unitPrice",selected["economicInputs"])
+        cn=ask("Estimate import cost and profit for item 1 from the shortlist to China.",prior)
+        self.assertEqual(cn["direction"],"US_CN")
+        self.assertIn("Citrus mug",ask("Quantity: 40",cn)["title"])
+        self.assertEqual(ask("Quantity: 40",cn)["economicInputs"]["quantity"],40)
+        self.assertIn("Which product",ask("Estimate import cost and profit for item 3 from the shortlist to the US.",prior)["answer"])
+
+    def test_no_subject_does_not_inherit_unverified_assistant_name(self):
+        generic={"kind":"general","title":"Archived reply","direction":"CN_US","answer":"Huawei Gen 72 is currently #1."}
+        no_subject=ask(ASK,generic,messages=[{"role":"assistant","content":"Huawei Gen 72 is the #1 product today."}])
+        self.assertNotIn("Huawei",no_subject["answer"])
+        chosen=ask("Product: Blue desk lamp",no_subject)
+        self.assertIn("Blue desk lamp",chosen["title"])
+        user_named=ask(ASK,generic,messages=[{"role":"user","content":"Is the Huawei Mate 60 Pro the best seller today?"}])
+        self.assertIn("Huawei Mate 60 Pro",user_named["title"])
+
+    def test_asking_price_stays_separate_and_expired_or_disputed_input_withheld(self):
+        source={"label":"Observed merchant asking price","value":"USD 64.00","status":"sourced","source":"https://shop.example/item/72",
+                "recordUrl":"https://shop.example/item/72","recordLocator":"Offer #72","useForCost":False}
+        first=ask(ORDER)
+        first["inputSources"]["unitPrice"]["expiresAt"]="2020-01-01"
+        with patch("evidence_prices.product_evidence",return_value={"observations":[source],"facts":[],"summary":[],"attempts":[]}):
+            gotten=ask(ASK,first)
+        self.assertNotIn("unitPrice",gotten["economicInputs"])
+        self.assertNotIn("sellingPrice",gotten["economicInputs"])
+        self.assertTrue(any("comparison only" in g["title"] for g in gotten["sections"]))
+        self.assertEqual(gotten["sources"][0]["recordLocator"],"Offer #72")
+
+    def test_completed_cotton_sales_still_offer_evidence_reference_action(self):
+        report=ask("What did completed sales of cotton towels on eBay sell for?")
+        self.assertIn("selling-price",report["referenceTopics"])
+        self.assertTrue(report["referenceChecks"])
+
+    def test_target_margin_uses_indicative_cny_quote_without_reasking_its_price(self):
+        query=("If I invest in linen tool rolls from China to the US, what could my profit be?\nQuantity: 120\n"
+               "Supplier unit price: CNY 26.50\nFreight: USD 38\nUS selling price: USD 8 per unit\nTarget margin: 20%")
+        def checked(report,payload):
+            report["sections"].append({"title":"Indicative quote conversion","items":[{"label":"Supplier quote at the published reference rate",
+                "value":"USD 3.98","rawRate":"6.6542","observationDate":"2026-11-27","status":"calculated","formula":"26.50 / 6.6542"}]})
+            return report
+        with patch("investment_checks.add_cost_checks",side_effect=checked):
+            r=ask(query)
+        self.assertEqual(r["economicInputs"]["target"],20)
+        self.assertNotIn("fx",r["economicInputs"])
+        self.assertIn("booked USD-per-CNY",r["answer"])
+        self.assertNotIn("provide applicable price",r["answer"])
+        for figure in ("USD 960.00","USD 768.00","USD 515.89","USD 252.11","2026-11-27"):
+            self.assertIn(figure,r["answer"])
+        self.assertNotIn("maximum total freight",r["answer"])
+        self.assertIn("20%",ask("Freight USD 40",r)["answer"])
+
+    def test_target_margin_missing_revenue_and_exclusive_freight_ceiling(self):
+        partial=ask("Target margin: 20%",quoted())
+        self.assertIn("positive expected selling price per unit",partial["answer"])
+        complete=ask(FULL,partial)
+        self.assertIn("total costs at USD 192.00",complete["answer"])
+        self.assertIn("USD 44.00 remains",complete["answer"])
+        self.assertIn("maximum total freight is USD 64.00",complete["answer"])
+        self.assertIn("above the target-cost ceiling",ask("90% target margin",complete)["answer"])
+
+    def test_named_screenshots_choose_literal_model_and_sales_channel_with_no_leaked_seller_or_quote(self):
+        seller=ask("whats the top 1 seller in china based on ebay")
+        for prior in (None,seller,quoted()):
+            for suffix,sales_channel in (("",None),(" on ebay","eBay")):
+                with self.subTest(previous=bool(prior),channel=sales_channel):
+                    r=ask(NAMED+suffix,prior)
+                    state=r["investmentContext"]
+                    self.assertEqual(r["productCandidates"][0]["name"],"Huawei Mate 60 Pro")
+                    self.assertEqual(state["destination"],"USA")
+                    self.assertEqual(state["channel"],sales_channel)
+                    self.assertEqual(state["goal"],"profit")
+                    self.assertIn("variant",r["answer"])
+                    self.assertNotIn("seller ranking",r["answer"])
+                    self.assertNotIn("unitPrice",r["economicInputs"])
+                    self.assertNotIn("Glass garden",r["answer"])
+                    self.assertNotIn("quantity",r["economicInputs"])
+                    self.assertIn("UN 38.3",r["answer"])
+                    self.assertTrue(any(x["evidenceRole"]=="guidance" and "FCC-22-84" in x["url"] for x in r["sources"]))
+                    self.assertFalse(any(x.get("status")=="sourced" for group in r["sections"] if group["title"]=="Model and shipment checks" for x in group["items"]))
+
+    def test_import_cost_without_a_subject_and_with_quote_has_no_sales_lesson(self):
+        no_item=ask(COST_ONLY)
+        again=ask(COST_ONLY,no_item)
+        self.assertIn("Which product",no_item["answer"])
+        self.assertIn("need the item",again["answer"])
+        self.assertNotEqual(no_item["answer"],again["answer"])
+        known=ask(COST_ONLY,ask(ORDER))
+        self.assertIn("USD 120.00",known["answer"])
+        self.assertIn("import",known["answer"].lower())
+        self.assertNotRegex(known["answer"].lower(),r"selling price|resale|units sold|margin|markup|profit")
+        old_model={"direction":"CN_US","kind":"general","answer":"Contrived unrelated gross-margin lesson"}
+        recovered=ask(COST_ONLY,old_model,messages=[
+            {"role":"user","content":"What would it cost to import Glass coffee cups to China?"},
+            {"role":"assistant","content":"Apple iPhone 28 makes $300 profit."},
+            {"role":"user","content":"How does markup differ from gross profit?"}])
+        self.assertEqual(recovered["direction"],"US_CN")
+        self.assertIn("Glass coffee cups",recovered["answer"])
+        self.assertNotIn("iPhone",recovered["answer"])
+
+    def test_multicategory_models_and_variants_with_ambiguous_or_changed_context(self):
+        for request,name,channel,destination in (
+                ("If I invest $500 in handwoven cotton towels from China to the US, what might I earn?","handwoven cotton towels",None,"USA"),
+                ("How much would it cost me to import a Cedar Bowl C7 from the US to China?","Cedar Bowl C7",None,"China"),
+                ("If I buy a TrailPress XP2 and resell it on Etsy, what’s my profit?","TrailPress XP2","Etsy","USA"),
+                ("What is the landed cost of Countertop Press MK-8?","Countertop Press MK-8",None,"USA"),
+                ("What might I make if I invest in Mate 60 Pro product to US on eBay?","Mate 60 Pro","eBay","USA")):
+            with self.subTest(q=request):
+                r=ask(request,quoted())
+                self.assertEqual(r["productCandidates"][0]["name"],name)
+                self.assertEqual(r["investmentContext"]["channel"],channel)
+                self.assertEqual(r["investmentContext"]["destination"],destination)
+                self.assertNotIn("unitPrice",r["economicInputs"])
+                if "$500" in request:self.assertEqual(r["economicInputs"]["budget"],500)
+        amb=ask("If I import Core Press P4 or Core Press P5 into the US, would it be profitable?",quoted())
+        self.assertIn("1. Core Press P4\n2. Core Press P5",amb["answer"])
+        self.assertEqual(ask("2",amb)["productCandidates"][0]["name"],"Core Press P5")
+        rows={"direction":"CN_US","kind":"trade","productCandidates":[{"name":"Beacon Reader 128GB","sku":"B128"},{"name":"Beacon Reader 256GB","sku":"B256"}]}
+        amb=ask("What would it cost to import Beacon Reader to USA?",rows)
+        self.assertIn("1. Beacon Reader 128GB",amb["answer"])
+        self.assertIn("2. Beacon Reader 256GB",amb["answer"])
+        chosen=ask("Beacon Reader 256GB",amb)
+        self.assertEqual(chosen["productCandidates"][0]["sku"],"B256")
+        self.assertEqual(chosen["investmentContext"]["goal"],"landed-cost")
+
+    def test_evidence_lookup_uses_current_named_subject_rechecks_and_reuses_for_quote_math(self):
+        dossier={"observations":[],"facts":[],"attempts":[],"summary":["Matched reference X."],"nextStep":"Confirm quote."}
+        with patch("evidence_prices.product_evidence",return_value=dossier) as lookup:
+            initial=ask(NAMED+" on ebay")
+            self.assertEqual(lookup.call_count,1)
+            self.assertEqual(lookup.call_args.args[1:3],("Huawei Mate 60 Pro","CN_US"))
+            self.assertEqual(lookup.call_args.kwargs["marketplace"],"eBay")
+            second=ask("Quantity: 40",initial)
+            self.assertEqual(lookup.call_count,1)
+            again=ask("check it",second)
+            self.assertTrue(lookup.call_args.kwargs["refresh"])
+            self.assertEqual(lookup.call_count,2)
+            self.assertIn("Matched reference X.",again["answer"])
+            for q in ("double check all unverified sources and get more information","verify the missing numbers"):
+                again=ask(q,again)
+                self.assertTrue(lookup.call_args.kwargs["refresh"])
+                self.assertIn("Huawei Mate 60 Pro",again["title"])
+            self.assertEqual(lookup.call_count,4)
+
+    def test_real_private_job_and_reloaded_chat_match_calculator_inputs(self):
+        with TemporaryDirectory() as folder,patch.multiple(app,DB=Path(folder)/"state.db",SECRET=None,JOBS={},PUBLIC=False,HOSTED=False):
+            app.initialize()
+            owner="private-investment-fixture"
+            def turn(chat,seq,query):
+                data=json.dumps({"mode":"chat","direction":"CN_US","query":query,"chatId":chat,"turnId":str(seq)}).encode()
+                env={"CONTENT_TYPE":"application/json","CONTENT_LENGTH":str(len(data)),"wsgi.input":io.BytesIO(data)}
+                code,job=app.api("POST","/api/research",owner,env)
+                self.assertEqual(code,202)
+                app.PENDING.join()
+                completed=app.api("GET","/api/jobs/"+job["id"],owner,{})[1]
+                self.assertEqual(completed["status"],"done")
+                return completed["result"]
+            turn("actual-marker-quote",1,ORDER)
+            self.assertIn("USD 120.00",turn("actual-marker-quote",2,ASK)["answer"])
+            report=turn("actual-marker-quote",3,FULL)
+            self.assertIn("projected order contribution is USD 92.00",report["answer"])
+            self.assertEqual(report["economicInputs"]["fulfillment"],.5)
+            self.assertEqual(report["economicInputs"]["entryChargeTotal"],8)
+            history=app.api("GET","/api/chats/actual-marker-quote",owner,{})[1]
+            self.assertEqual(history["turns"][-1]["result"]["answer"],report["answer"])
+            for n,q in enumerate(("whats the top 1 seller in china based on ebay","check it","is the Huawei Mate 60 Pro the best seller today?",ASK),1):
+                final=turn("actual-seller-followups",n,q)
+                if n==3:
+                    self.assertEqual(final["marketplace"]["candidate"],"Huawei Mate 60 Pro")
+                    self.assertEqual(final["marketplace"]["geography"],"seller-location")
+            self.assertIn("Huawei Mate 60 Pro",final["title"])
+            self.assertNotIn("unitPrice",final["economicInputs"])
+            for n,q in enumerate((NAMED,NAMED+" on ebay"),1):
+                for stale in (False,True):
+                    chat=f"screenshot-{n}-{int(stale)}"
+                    if stale:turn(chat,1,"whats the top 1 seller in china based on ebay")
+                    report=turn(chat,2,q)
+                    self.assertEqual(report["productCandidates"][0]["name"],"Huawei Mate 60 Pro")
+                    self.assertEqual(report["investmentContext"]["channel"],"eBay" if n==2 else None)
+                    self.assertEqual(report["direction"],"CN_US")
+            turn("cost-only-history",1,ORDER)
+            with patch.object(app,"respond",return_value={"kind":"general","direction":"CN_US","title":"Historical lesson","answer":"Markup and gross profit differ."}):
+                turn("cost-only-history",2,COST_ONLY)
+            cost=turn("cost-only-history",3,COST_ONLY)
+            self.assertIn("USD 120.00",cost["answer"])
+            self.assertNotRegex(cost["answer"],r"selling price|profit|markup")

@@ -1,0 +1,586 @@
+"""Turn an identified product and explicitly scoped quotes into an import estimate."""
+import re
+from decimal import Decimal, InvalidOperation
+
+from product_grounding import result
+from sources import clipped, now
+
+
+PROFIT=re.compile(r"\b(?:profits?|profitable|invest(?:ment|ing)?|import cost|landed cost|break[- ]even)\b|利润|投资|进口成本|到岸成本",re.I)
+REFER=re.compile(r"\b(?:that|this|these|those|the same|the selected|the first|the second) (?:one|product|item|model|sku)|\bfrom the shortlist|\bfor it\b|这款|那款|该产品|这个产品|这件商品",re.I)
+COST_QUESTION=re.compile(r"\b(?:cost(?:s)?(?: me| us)? (?:to|of|for) (?:import(?:ing)?|bring(?:ing)? in)|cost(?:s)? if (?:I|we) import|(?:I|we) import.{1,100}(?:what|how much).{0,25}cost|how much (?:to|would it be to) import|landed cost (?:of|for)|cost to (?:ship|bring) (?:this|that)|how much (?:would|does|will).{1,75} cost to import)\b|进口.{1,45}(?:多少钱|成本多少|需要多少)|(?:到岸成本|进口成本).{0,30}(?:这款|该产品)",re.I)
+INVEST_VERB=re.compile(r"\b(?:invest(?:ing)?(?:\s+(?:in|into|on|to))?|import(?:ing)?|resell(?:ing)?|selling|bring(?:ing)?\s+in)\s+|(?:投资|进口|倒卖)\s*",re.I)
+COST_INTENT=re.compile(r"\b(?:profit(?:able|ability|s)?|invest(?:ment|ing)?|make money|margin|earn(?:ings)?)\b|投资|利润",re.I)
+CHANNELS={"ebay":"eBay","amazon":"Amazon","etsy":"Etsy","walmart":"Walmart","shopify":"Shopify","京东":"JD","淘宝":"Taobao","天猫":"Tmall"}
+CHANNEL=re.compile(r"\b(?:on|via|through|using)\s+(?:the\s+)?(eBay|Amazon|Etsy|Walmart|Shopify)\b|(?:通过|在)(京东|淘宝|天猫)(?:上)?",re.I)
+TRAILING_SCOPE=re.compile(r"\s+(?:(?:from|to|into|in|for)\s+(?:(?:the|mainland)\s+)?(?:China|Chinese market|U\.?S(?:\.?A)?\.?|United States|America)\b|(?:on|via|through|using|based on)\s+(?:eBay|Amazon|Etsy|Walmart|Shopify)\b|(?:for |and |to )?(?:re)?sell\b|(?:with|at)\s+(?:a budget|a price|USD|CNY|\$)|(?:what|how much|would it|does it|is the|will it|if (?:I|we))\b)|(?:到|至|从)(?:美国|中国)|[?？!！,，;；\n]",re.I)
+ORDINAL=re.compile(r"(?:item|option|number|model|product|#|第)\s*#?(\d{1,3})\b",re.I)
+SHORT=re.compile(r"^(?:use |choose |pick |select |go with |the |option |number |item |#|第)*(\d{1,3}|first|second|third|fourth|fifth|一|二|三|四|五)(?:st|nd|rd|th| one| item| model|个|款|项)?[.!?。！ ]*$",re.I)
+FIG=r"(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\d|[.,]\d)"
+MONEY=re.compile(r"(?P<currency>US\$|\$|USD|RMB|CNY|CN¥|人民币|美元)\s*(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|[.,]\d)",re.I)
+MONEY_AFTER=re.compile(r"(?<![\w.,])(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.,])\s*(?P<currency>USD|CNY|RMB|美元|人民币)",re.I)
+SHIPPING=r"(?:international )?(?:freight|shipping)|国际运费|运费"
+LABELS={
+    "unitPrice":"Supplier cost per purchased unit","sellingPrice":"Expected US-dollar selling price per sale",
+    "quantity":"Purchased units","sellable":"Expected units sold","freight":"International freight per order",
+    "insurance":"Shipment insurance","fees":"Other entry fees per order","duty":"Base duty per order",
+    "extraDuty":"Additional tariffs per order","tax":"Import tax per order","allEntry":"Combined duties, taxes and entry fees per order",
+    "dutyRate":"Base duty rate","extraRate":"Additional tariff rate","taxRate":"Import tax rate",
+    "customs":"Order customs value","taxBase":"Order import tax base","sellingFee":"Selling fee on gross sales",
+    "fulfillment":"Fulfillment cost per sale","flatFee":"Flat selling fee per sale","budget":"Investment budget","fx":"USD per CNY","target":"Target contribution margin",
+}
+AMOUNTS=(
+    ("allEntry",r"all (?:import|entry|customs) charges|combined (?:duties|tariffs|taxes)[\w ,/+&-]{0,45}(?:fees|taxes)|全部进口税费"),
+    ("extraDuty",r"additional (?:tariffs?|dut(?:y|ies))|extra tariffs?|附加关税"),
+    ("duty",r"(?:base |import )?(?:duty|duties)|基础关税|关税"),
+    ("taxBase",r"(?:import |vat )?tax base|vat base|计税基础"),
+    ("tax",r"import tax|import vat|进口增值税|进口税"),
+    ("customs",r"(?:declared )?customs value|完税价格"),
+    ("insurance",r"(?:shipment )?insurance|保险费|保险"),
+    ("freight",SHIPPING),("fees",r"(?:other |all )?(?:import |entry |customs |brokerage )fees?|brokerage|报关费|清关费"),
+    ("flatFee",r"(?:flat |fixed )?(?:selling|seller|platform|marketplace|ebay) fees?|每件销售费|每件平台费"),
+    ("fulfillment",r"(?:fixed |per[- ]unit |domestic )?(?:fulfillment|fulfilment|selling cost|outbound shipping|domestic delivery)(?: cost| fee)?|履约费|每件销售成本"),
+    ("sellingPrice",r"resale price|retail price|sale price|selling price|(?:we |i )?(?:resell|sell)(?: it| them| each)?(?: at| for)?|售价|销售价"),
+    ("unitPrice",r"(?:supplier|factory|wholesale|purchase|buying|unit) (?:unit )?(?:price|cost|quotes?)|cost(?:s)? me|(?:i |we )?(?:buy|pay)(?: at| for)?|采购单价|采购价|单价"),
+    ("budget",r"(?:cash |investment )?budget|invest(?:ing)?|投资预算|预算"),
+)
+CALCULATOR={"quantity","sellable","unitPrice","sellingPrice","freight","insurance","fees","dutyRate","taxRate","sellingFee","fulfillment","budget","fx","target"}
+ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
+
+def identity(value):
+    return " ".join(str(value or "").casefold().split())
+
+
+def requested_names(query):
+    """Read the object of the commercial verb, preserving product and variant spelling."""
+    if not (COST_INTENT.search(query) or COST_QUESTION.search(query)):return []
+    verbs=list(INVEST_VERB.finditer(query))
+    if re.search(r"\b(?:resell|profit from selling|resale)\b",query,re.I):
+        verbs=sorted([*verbs,*re.finditer(r"\b(?:buy|purchase|source)\s+",query,re.I)],key=lambda hit:hit.start())
+    if not verbs:
+        verbs=list(re.finditer(r"\b(?:landed cost|import costs?|import profit|resale profit) (?:of|for|on)\s+",query,re.I))
+    for verb in verbs:
+        tail=query[verb.end():]
+        if verb[0].strip().lower() in ("import","importing") and re.match(r"(?:cost|charges|tax|duty|fees|and|to)\b",tail,re.I):continue
+        if re.match(r"(?:price|prices|fees?|expenses?|cost|at|for|each|them|it|USD|CNY|\$)\b",tail,re.I) and not verb[0].strip().lower().startswith("invest"):continue
+        tail=re.sub(r"^(?:(?:USD|US\$|\$|CNY|RMB)\s*\d[\d,.]*\s+(?:in|into|on)\s+)", "",tail,flags=re.I)
+        name=TRAILING_SCOPE.split(tail,maxsplit=1)[0].strip(" .:'\"“”")
+        name=re.sub(r"\s+and\s*$","",name,flags=re.I).strip()
+        name=re.sub(r"^(?:(?:a|an|the)\s+|(?:\d[\d,]*\s+(?:units?|pieces?|pcs)\s+of)\s+)", "",name,flags=re.I).strip()
+        name=re.sub(r"\s+(?:product|item)\s*$","",name,flags=re.I).strip()
+        if not name or len(name)>100 or re.search(r"[$€@=\n]|https?://|\b(?:what|would|what's|budget|money|costs?|profit|margins?|capital|shares?|stocks?|bonds?|funds?|crypto|bitcoin|ETF|invest|selling|in general)\b",name,re.I):continue
+        if re.match(r"^(?:that|this|those|these|same|it|them|another|something|a product|for|in|into|to|from|item\s+\d+|product\s+\d+)\b|^(?:这款|那款|该产品|这个产品)",name,re.I):continue
+        if name.casefold() in ("a","the","us","usa","china","goods","products","product","items","item","it","stock","inventory","them","ecommerce"):continue
+        if not re.search(r"[^\W\d_]",name) or not re.fullmatch(r"[\w\s’'&+./()×®™–-]+",name):continue
+        return [n.strip() for n in re.split(r"\s+(?:or|versus|vs\.?)\s+|或者",name,flags=re.I) if n.strip()]
+    return []
+
+
+def refers_to_estimate(query):
+    return bool((COST_INTENT.search(query) or COST_QUESTION.search(query)) and
+                (REFER.search(query) or re.search(r"\bimport it\b|\bimport them\b",query,re.I)))
+
+
+def keeps_product_context(query):
+    return bool(refers_to_estimate(query) or re.search(r"\b(?:gross profit|net profit|mark[ -]?up|profit margin|break[- ]even|show (?:me )?(?:the )?(?:formula|evidence)|how (?:is|do you) (?:that )?calculat|check it|are you sure|verify again)\b|利润率|毛利|加价率",query,re.I))
+
+
+def marketplace_channel(query):
+    m=CHANNEL.search(query)
+    return CHANNELS[(m[1] or m[2]).lower()] if m else None
+
+
+def destination_for(query,default):
+    countries=r"(?:u\.?s\.?(?:a\.?)?|united states|america|(?:mainland )?china)"
+    for purpose in (r"(?:to|into|bound for|destination[:=]?)",r"(?:sell(?:ing)?|resell(?:ing)?) (?:them |it )?in"):
+        m=re.search(r"\b"+purpose+r"\s+(?:the\s+)?("+countries+r")\b",query,re.I)
+        if m:return "China" if "china" in m[1].lower() else "USA"
+    m=re.search(r"(?:到|进口到|销往|运往)(美国|中国)",query)
+    return ("USA" if m[1]=="美国" else "China") if m else default
+
+
+def named_candidates(names,rows):
+    result=[]
+    for name in names:
+        exact=[row for row in rows if identity(name) in (identity(row.get("name")),identity(row.get("sku")))]
+        if not exact:
+            # A shared model family can have several previously identified storage, size or color variants.
+            variants=[r for r in rows if re.match(re.escape(identity(name))+r"[\s(,/-]+(?:\d+\s*(?:gb|tb|ml|oz|mm|cm)\b|(?:size|color|sku|variant)\b)",identity(r["name"]))]
+            if len(variants)>1:exact=variants
+        result.extend(exact or [{"name":name,"kind":"user-named"}])
+    return result
+
+
+def handset_checks(name,destination):
+    if destination!="USA" or re.search(r"\b(?:cases?|covers?|screen protectors?|chargers?|repair|replacement)\b|保护套|手机壳",name,re.I):return []
+    handset=re.search(r"\b(?:smartphone|mobile phone|cell phone|iPhone\s*\d+|(?:Huawei\s+)?Mate\s*\d+|Samsung\s+Galaxy\s+[SAZ]\d+|Pixel\s+\d+)\b|智能手机|华为\s*Mate\s*\d",name,re.I)
+    if not handset:return []
+    rule="https://docs.fcc.gov/public/attachments/FCC-22-84A1.pdf"
+    records=[
+        ("US equipment authorization",rule,"FCC 22-84, paragraphs 144–146 and 189",
+         "Confirm the exact variant’s FCC ID, grant and US import/marketing eligibility for the proposed transaction."),
+        ("Lithium battery freight","https://www.ecfr.gov/current/title-49/section-173.185","49 CFR 173.185(a)(3) and (b)",
+         "Obtain the battery’s model-matched UN 38.3 test summary and carrier acceptance for the carton, route and quantity.")]
+    if re.search(r"\bHuawei\b|华为",name,re.I):
+        records.insert(1,("Existing equipment grants","https://docs.fcc.gov/public/attachments/FCC-25-71A1.pdf","FCC 25-71, paragraph 32",
+                          "Check covered-equipment restrictions and any current limitation on an earlier grant before relying on it."))
+    return [{"label":label,"value":next_step,"status":"unverified","source":url,"recordLocator":locator,"variant":name,
+             "country":"USA","conditions":"Regulatory reference only. Eligibility for this precise SKU and shipment has not been verified."} for label,url,locator,next_step in records]
+
+
+def decimal(raw):
+    try:
+        n=Decimal(str(raw).replace(",",""))
+        return n if n.is_finite() and 0<=n<=Decimal("1e12") else None
+    except (InvalidOperation,ValueError):return None
+
+
+def candidate_rows(previous):
+    previous=previous or {}
+    context=previous.get("investmentContext") or {}
+    if context.get("candidates"):return context["candidates"]
+    rows=[]
+    for product in previous.get("trendRoundup",{}).get("records",[]):
+        rows.append({"name":product.get("product"),"recordUrl":product.get("chartUrl"),"recordLocator":product.get("recordLocator"),"kind":"chart identity","checkedAt":product.get("checkedAt")})
+    if not rows:rows=list(previous.get("productCandidates") or [])
+    if not rows:
+        for product in previous.get("websiteScan",{}).get("products",[]):
+            rows.append({"name":product.get("name"),"sku":product.get("sku"),"recordUrl":next(iter(product.get("pageUrls") or []),None),"kind":"catalog identity"})
+    if not rows and previous.get("launchResearch"):
+        rows=[{"name":r.get("value"),"recordUrl":r.get("recordUrl"),"recordLocator":r.get("recordLocator"),"kind":"manufacturer identity"} for s in previous.get("sections",[]) for r in s.get("items",[]) if r.get("releaseDate")]
+    if not rows and previous.get("kind")=="trade" and not previous.get("marketplace") and (previous.get("productCategory") or previous.get("economicInputs")):
+        rows=[{"name":previous.get("title"),"kind":"product from prior analysis"}]
+    return [r for r in rows if isinstance(r,dict) and isinstance(r.get("name"),str) and r["name"].strip()]
+
+
+def field_matches(q):
+    """Each accepted value keeps the exact user clause and its currency or unit."""
+    values={}
+    ambiguous=set()
+    def put(key,value,currency,clause):
+        amount=decimal(value)
+        if amount is None or (key in ("quantity","sellable") and (amount!=amount.to_integral_value() or (not amount and key=="quantity"))):return
+        if key in ("sellingFee","taxRate","dutyRate","extraRate","target") and amount>100:return
+        saved={"amount":str(amount),"currency":currency,"text":clipped(clause,240)}
+        if key in values and (decimal(values[key]["amount"])!=amount or values[key]["currency"]!=currency):ambiguous.add(key)
+        values[key]=saved
+    fragments=re.split(r"[;；\n，]|,(?!\d)|\s+(?:and|plus)\s+(?=(?:\$|USD|(?:my|the|our|with)\s+)?(?:sell|resell|buy|expect|freight|duty|shipping|insurance|fees|tax|fulfillment|quantity|budget|\d))",q,flags=re.I)
+    for clause in fragments:
+        clause=clause.strip()
+        if not clause:continue
+        target_words=r"(?:target(?:ed)? (?:profit |contribution )?margin|(?:profit |contribution )?margin target|目标(?:利润率|毛利率))"
+        target=re.search(target_words+r"\s*(?:is|of|at|=|[:：])?\s*"+FIG+r"\s*%",clause,re.I) or re.search(FIG+r"\s*%\s*"+target_words,clause,re.I)
+        if target:put("target",target[1],"%",clause)
+        qtys=re.finditer(FIG+r"\s*(?:(sellable|sold|saleable)\s+)?(?:units?|pieces?|pcs|phones?|items?|件|台|个)(?![a-z])",clause,re.I)
+        for m in qtys:
+            if re.search(r"(?:per|/|pack of|box of|carton of|卖出|预计销售)\s*$",clause[:m.start()],re.I):continue
+            sold=m[2] or re.search(r"(?:sell(?:able)?|sold|expect to sell)\s*$",clause[:m.start()],re.I) or re.match(r"\s*(?:sold|sellable|sell)\b",clause[m.end():],re.I)
+            if not re.match(r"\s*(?:per|/)\s*(?:box|pack|carton)",clause[m.end():],re.I):
+                put("sellable" if sold else "quantity",m[1],"units",clause)
+        for key,pattern in (("sellable",r"(?:sellable(?: units)?|units sold|expected (?:sales|units sold)|预计售出数量)"),("quantity",r"(?:order (?:size|quantity)|quantity|订量|数量)")):
+            if m:=re.search(pattern+r"\s*(?:is|of|=|[:：])?\s*"+FIG,clause,re.I):put(key,m[1],"units",clause)
+        if re.search(r"(?:sell|sold|sellable)\s+all(?:\s+(?:of )?(?:them|the units))?|all (?:are |units (?:are )?)?sellable|\ball \d[\d,]* (?:units?|pieces?|items?) (?:sell\b|(?:are |were )?(?:sellable|sold)\b)|全部售出",clause,re.I):values["allSold"]={"amount":"1","text":clipped(clause,240),"currency":"assumption"}
+        if (m:=re.search(r"\ball (?:other|remaining) (?:costs|charges|expenses) (?:are |will be |= )?(?:zero|0)\b|其[他余]费用(?:均|都)?为零",clause,re.I)) and not re.search(r"\b(?:if|whether|assume that only if|unless|not|are)\s*$",clause[:m.start()],re.I) and not re.match(r"\s*\?",clause[m.end():]):
+            values["otherZero"]={"amount":"0","text":m[0],"currency":"assumption"}
+        if m:=re.search(FIG+r"\s*USD\s*(?:/|per)\s*CNY|(?:USD\s+per\s+CNY|汇率\s*USD/CNY)\s*[:=]?\s*"+FIG,clause,re.I):
+            if decimal(m[1] or m[2]) not in (None,0):put("fx",m[1] or m[2],"USD/CNY",clause)
+        for k,words in (("sellingFee",r"(?:seller|selling|marketplace|platform|ebay) fees?|commission|佣金|平台费"),("extraRate",r"additional (?:duty|tariff)|附加关税"),("dutyRate",r"(?<!additional )\b(?:base )?duty\b|基础关税"),("taxRate",r"import tax|import vat|进口增值税")):
+            m=re.search(r"(?:"+words+r")\s*(?:rate|is|of|at|=|[:：])?\s*"+FIG+r"\s*%",clause,re.I) or re.search(FIG+r"\s*%\s*(?:"+words+r")",clause,re.I)
+            if m:put(k,m[1],"%",clause)
+        for m in sorted([*MONEY.finditer(clause),*MONEY_AFTER.finditer(clause)],key=lambda x:x.start()):
+            before=clause[:m.start()];after=clause[m.end():]
+            currency="CNY" if m["currency"].upper() in ("RMB","CNY","CN¥","人民币") else "USD"
+            options=[]
+            for key,pattern in AMOUNTS:
+                left=re.search(r"(?:^|\b|(?=[\u3400-\u9fff]))(?:"+pattern+r")\s*(?:(?:per (?:unit|order|shipment|sale)|each|total|costs?|is|of|at|for|quote|quoted|will be|=|[:：])\s*)*$",before,re.I)
+                right=re.match(r"\s*(?:(?:in|for|total)\s+)?(?:"+pattern+r")(?![a-z])",after,re.I)
+                if left or right:options.append((len((left or right)[0]),key))
+            if options:key=max(options,key=lambda pair:pair[0])[1]
+            elif re.search(r"(?:seller|selling|marketplace|platform|ebay) fees?.{0,25}%\s*(?:plus|and|\+)\s*$",before,re.I):key="flatFee"
+            elif re.search(r"(?:\bat|costing)\s*$",before,re.I) and re.match(r"\s*(?:each|per (?:unit|piece)|/unit)",after,re.I):key="unitPrice"
+            else:continue
+            if re.search(r"[-−~]\s*$|\bbetween\s*$",before) or re.match(r"\s*(?:[-−~]|/\s*(?:box|pack|carton)|per\s+(?:box|pack|carton))",after,re.I):
+                ambiguous.add(key);continue
+            if key=="flatFee" and not re.match(r"\s*(?:each|apiece|/\s*(?:unit|item|sale)|per (?:unit|item|sale|piece))\b",after,re.I) and not re.search(r"(?:flat|fixed|per sale|per unit|每件)",before,re.I):
+                ambiguous.add(key);continue
+            if key in ("freight","insurance","fees","duty","tax","extraDuty","allEntry") and re.match(r"\s*(?:each|per (?:unit|piece)|/\s*(?:unit|piece))",after,re.I):
+                ambiguous.add(key);continue
+            if key in ("unitPrice","sellingPrice","fulfillment") and re.match(r"\s*(?:total|for (?:all|the shipment)|per (?:order|shipment))",after,re.I):
+                ambiguous.add(key);continue
+            put(key,m["amount"],currency,clause)
+        for key,words in (("freight",SHIPPING),("insurance","insurance|保险"),("fees","(?:other )?entry fees?|报关费"),("allEntry","all (?:entry|import) charges")):
+            if re.search(r"(?:"+words+r")\s*(?:is |are )?(?:included|free|waived)|\bno\s+(?:"+words+r")\b",clause,re.I):
+                put(key,0,"USD",clause)
+    for key in ambiguous:values[key]={"amount":None,"currency":"","text":"Conflicting amounts or an incompatible per-unit/order basis. Confirm this field."}
+    return values
+
+
+def analyze(payload,previous=None):
+    q=(payload.get("query") or "").strip()
+    old=(previous or {}).get("investmentContext") or {}
+    if payload.get("image") or len(q)>9000:return None
+    active=bool(old)
+    choice=SHORT.fullmatch(q)
+    named_products=requested_names(q)
+    cost_ask=bool(COST_QUESTION.search(q) and not COST_INTENT.search(q))
+    asks=bool(cost_ask or named_products or refers_to_estimate(q) or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
+    candidates=candidate_rows(previous)
+    if named_products:
+        candidates=named_candidates(named_products,candidates)
+    named=re.match(r"^(?:product|model|sku|the product is|商品|型号)\s*[:：]?\s+([^\n;:：]{2,100})$",q,re.I) if active and not candidates else None
+    if named and not re.search(r"https?://|\?",named[1]):candidates=[{"name":named[1].strip(" ."),"kind":"user-named"}]
+    if active and not choice:
+        choice_name=next((i for i,r in enumerate(candidates) if q.strip(" .?!").casefold()==r["name"].casefold()),None)
+    else:choice_name=None
+    incoming=field_matches(q) if asks or active else {}
+    scenario_question=re.search(r"\b(?:my|our|this|that|these|same)\s+(?:order|profit|margin|costs?|product|goods)|\bon (?:this|the) order\b|这笔订单",q,re.I)
+    if not (asks or active and (named or choice or choice_name is not None or incoming or scenario_question and PROFIT.search(q))):return None
+    if active and re.search(r"(?:unrelated|different|another|new) (?:product|item|model|order)|换一款|另一款",q,re.I):return None
+    zh=bool(re.search(r"[\u3400-\u9fff]",q))
+    dest=destination_for(q,old.get("destination") or ("USA" if payload["direction"]=="CN_US" else "China"))
+    stamp=now()
+    selected=old.get("selected") if active and not named_products else None
+    index=ORDINAL.search(q) if asks else None
+    if index or choice:
+        raw=(index or choice)[1].casefold()
+        idx=int(raw) if raw.isdigit() else ORDINAL_WORDS.get(raw,0)
+        selected=idx-1 if 1<=idx<=len(candidates) else None
+    elif choice_name is not None:selected=choice_name
+    elif len(candidates)==1:selected=0
+    old_index=old.get("selected")
+    old_rows=old.get("candidates") or []
+    old_subject=old_rows[old_index] if isinstance(old_index,int) and 0<=old_index<len(old_rows) else {}
+    new_subject=candidates[selected] if isinstance(selected,int) and 0<=selected<len(candidates) else {}
+    same_subject=bool(old_subject and new_subject and identity(new_subject["name"])==identity(old_subject["name"]) and
+                      identity(new_subject.get("sku"))==identity(old_subject.get("sku")) and new_subject.get("recordLocator")==old_subject.get("recordLocator"))
+    goal="landed-cost" if cost_ask else "profit" if COST_INTENT.search(q) else old.get("goal") or "profit"
+    channel=marketplace_channel(q) or (old.get("channel") if (not named_products or same_subject) and old.get("destination")==dest else None)
+    state={"candidates":candidates,"selected":selected,"destination":dest,"fields":{},"chatDirection":payload["direction"],"goal":goal,"channel":channel}
+    if selected is None or not isinstance(selected,int) or not 0<=selected<len(candidates):
+        if candidates:
+            lead="请先选择商品：" if zh else "Which product should I cost for "+dest+"?"
+            answer=lead+"\n"+"\n".join(f"{i}. {r['name']}"+(f" · {r['sku']}" if r.get("sku") else "") for i,r in enumerate(candidates,1))
+        elif old and cost_ask:answer=("请把该商品的名称或链接发来，我才能匹配采购和运输费用。" if zh else f"I still need the item you want to price for {dest}. Paste the listing or type its product name. If you have a quote, include its quantity and currency.")
+        else:answer=("请发来具体商品名称、型号或商品链接，并注明计划采购数量和供应商报价。" if zh else "Which product would you import into "+dest+"? Send its name, model or listing, plus the quantity and any supplier quote you have.")
+        report=result(payload,"Import cost" if goal=="landed-cost" else "Import cost and profit",answer,[],stamp,answer)
+        return {**report,"investmentContext":state}
+    found=candidates[selected]
+    name=found["name"]
+    if active and same_subject and old.get("destination")==dest:
+        state["fields"].update(old.get("fields") or {})
+        state["observations"]=old.get("observations") or []
+        if old.get("channel")==channel:state["dossier"]=old.get("dossier")
+        else:
+            for key in ("sellingPrice","sellingFee","flatFee","fulfillment","sellable","allSold","otherZero"):
+                state["fields"].pop(key,None)
+    elif not active and (previous or {}).get("title")==name and dest==("USA" if previous.get("direction")=="CN_US" else "China"):
+        previous_inputs=previous.get("economicInputs",{})
+        qty=decimal((incoming.get("quantity") or {}).get("amount") or previous_inputs.get("quantity"))
+        expires=previous_inputs.get("expiry") or ""
+        for key,value in previous_inputs.items():
+            source=(previous.get("inputSources") or {}).get(key) or {}
+            if key not in CALCULATOR or source.get("status") not in ("sourced","user-provided") or decimal(value) is None:continue
+            until=str(source.get("validUntil") or source.get("expiresAt") or expires)
+            if key not in ("quantity","budget","sellable") and (until and until[:10]<stamp[:10] or (source.get("quality") or {}).get("useForCurrentCost") is False):continue
+            if key=="unitPrice" and qty is not None and (qty<(decimal(previous_inputs.get("tierMin")) or 0) or previous_inputs.get("tierMax") and qty>(decimal(previous_inputs["tierMax"]) or 0)):continue
+            if any(c.get("field")==key and c.get("material",True) for c in previous.get("evidenceConflicts") or []):continue
+            currency=source.get("currency") or ("units" if key in ("quantity","sellable") else "%" if key.endswith("Rate") or key=="sellingFee" else "")
+            if not currency:continue
+            state["fields"][key]={"amount":str(value),"currency":currency,"text":source.get("value"),"record":source}
+    state["fields"].update(incoming)
+    if state["fields"].get("allSold") and "quantity" not in state["fields"] and "sellable" in state["fields"]:
+        state["fields"]["quantity"]=dict(state["fields"]["sellable"])
+    if "sellable" in incoming and "allSold" not in incoming:state["fields"].pop("allSold",None)
+    return estimate(payload,state,found,previous,stamp,zh)
+
+
+def estimate(payload,state,product,previous,stamp,zh):
+    name=product["name"]
+    fields=state["fields"]
+    inputs={}
+    bindings={}
+    supplied=[]
+    # The statement "all other costs are zero" is a user scenario assumption.
+    # It applies only to uncovered charges, never to price, quantity, FX or a disputed figure.
+    def unseen_zero(key,related=()):
+        if fields.get("otherZero") and not any(k in fields for k in (key,*related)):
+            return {"amount":"0","currency":"%" if key=="sellingFee" else "USD","text":fields["otherZero"]["text"]}
+    basis=dict(fields)
+    for key,related in (("freight",()),("insurance",()),("fees",("allEntry",)),("duty",("allEntry","dutyRate")),("extraDuty",("allEntry","extraRate")),("tax",("allEntry","taxRate")),
+                        ("sellingFee",()),("flatFee",()),("fulfillment",())):
+        if zero:=unseen_zero(key,related):basis[key]=zero
+    for key,record in basis.items():
+        if key not in LABELS:continue
+        amount=decimal(record.get("amount"))
+        row=record.get("record") or {"label":LABELS[key],"value":record["text"],"status":"user-provided" if amount is not None else "unverified",
+              "source":"User’s scenario","checkedAt":stamp,"recordLocator":"Scenario input · "+LABELS[key],"variant":name,
+              "currency":record["currency"] if record["currency"] in ("USD","CNY") else None}
+        supplied.append(row)
+        target="additionalRate" if key=="extraRate" else key
+        if amount is not None and (key in CALCULATOR or key=="extraRate") and (key=="unitPrice" or record["currency"] in ("units","%","USD","USD/CNY")):
+            inputs[target]=int(amount) if key in ("quantity","sellable") else float(amount);bindings[target]=row
+            if key=="unitPrice":inputs["supplierCurrency"]=record["currency"]
+    def val(key):
+        field=basis.get(key) or {}
+        amount=decimal(field.get("amount"))
+        if field.get("currency")=="CNY":
+            rate=decimal(fields.get("fx",{}).get("amount"))
+            return amount*rate if amount is not None and rate is not None and rate>0 else None
+        return amount
+    def money(n):return f"USD {n:,.2f}"
+    destination=state["destination"]
+    cost_only=state["goal"]=="landed-cost"
+    channel=state.get("channel")
+    route="CN_US" if destination=="USA" else "US_CN"
+    corridor="China → USA" if route=="CN_US" else "USA → China"
+    if channel:inputs["channel"]=channel
+    peer="美国" if destination=="USA" else "中国"
+    title=f"{name} · {peer}进口估算" if zh else f"{name} · Import estimate for {destination}"
+    if channel:title+=" · "+channel
+    scope=corridor+(f", {channel}" if channel else "")
+    intro=(f"{name}（{scope}）的"+("进口成本估算。" if cost_only else "进口成本和转售利润估算。") if zh else
+           f"Import cost for {name} ({scope})." if cost_only else f"Import cost and potential resale profit for {name} ({scope}).")
+    lines=[intro]
+    calculations=[]
+    def calculated(label,number,formula,unit="USD"):
+        calculations.append({"label":label,"value":money(number) if unit=="USD" else str(number),"status":"calculated",
+                             "source":"Scenario calculation","recordLocator":label,"formula":formula,"conditions":formula,
+                             "unit":unit,"checkedAt":stamp,"variant":name})
+    q,cost,sale=val("quantity"),val("unitPrice"),val("sellingPrice")
+    sold=val("sellable") if "sellable" in fields else q if fields.get("allSold") else None
+    if fields.get("allSold") and sold is not None and q is not None and sold!=q:
+        lines.append("“全部售出”的数量与订量不同，请确认。" if zh else "The stated all-sold count differs from the purchase quantity. Confirm the units you expect to sell.")
+        sold=None
+    if sold is not None and q is not None and sold>q:
+        lines.append("预计售出数超过订量，请核对数量。" if zh else "Expected sales exceed the purchased quantity. Confirm how many units will be available to sell.")
+        sold=None
+    if fields.get("allSold") and sold is not None:
+        inputs["sellable"]=int(sold)
+        bindings["sellable"]={"label":LABELS["sellable"],"value":fields["allSold"]["text"],"status":"user-provided","source":"User’s sell-through assumption","checkedAt":stamp,"unit":"units"}
+    if fields.get("otherZero"):
+        lines.append("其余未列明费用按用户给定情景设为零。" if zh else "Your scenario explicitly sets all other unlisted costs to zero.")
+    goods=q*cost if q is not None and cost is not None else None
+    missing=[]
+    if cost is None:
+        quote=fields.get("unitPrice") or {}
+        missing.append("your booked USD-per-CNY rate and payment fees for the CNY quote" if quote.get("currency")=="CNY" and decimal(quote.get("amount")) is not None else
+                       "a consistent supplier quote per purchased unit" if quote else "supplier unit price and currency")
+    if q is None:missing.append("order quantity")
+    rate_missing=[]
+    costs={"international freight":val("freight"),"insurance":val("insurance")}
+    all_entry=val("allEntry")
+    if all_entry is not None:costs["combined duties, tax and entry fees"]=all_entry
+    else:
+        for label,cash,rate,base in (("base duty","duty","dutyRate","customs"),("additional tariffs","extraDuty","extraRate","customs"),("import tax","tax","taxRate","taxBase")):
+            charge=val(cash)
+            if charge is None and val(rate) is not None:
+                charge_basis=val(base)
+                if charge_basis is None and base=="customs" and re.search(r"(?:on|of) (?:the )?(?:purchase|goods|invoice) value|按货值",fields[rate]["text"],re.I):charge_basis=goods
+                if not val(rate):charge=Decimal(0)
+                elif charge_basis is not None:
+                    charge=charge_basis*val(rate)/100
+                    calculated("Order cash for "+label,charge,f"{money(charge_basis)} × {val(rate)}%")
+                else:rate_missing.append("customs value" if base=="customs" else "import tax base")
+            costs[label]=charge
+        costs["entry fees"]=val("fees")
+    if all_entry is not None:
+        component_values=[val(k) for k in ("duty","extraDuty","tax","fees")]
+        known_components=sum(v for v in component_values if v is not None)
+        if known_components>all_entry or (all(v is not None for v in component_values) and known_components!=all_entry):
+            costs["combined duties, tax and entry fees"]=None
+            missing.append("a reconciled entry total and its component charges")
+            lines.append("合计进口税费与分项金额不一致。" if zh else "The stated entry total conflicts with its component charges. Confirm which amounts the total covers.")
+    for k,row in fields.items():
+        if k in LABELS and row.get("amount") is None:missing.append("a consistent amount and unit for "+LABELS[k].lower())
+    missing_import=[k for k,v in costs.items() if v is None]
+    entry={k:v for k,v in costs.items() if k not in ("international freight","insurance")}
+    if q is not None and all(v is not None for v in entry.values()):
+        amount=sum(entry.values())
+        formula=" + ".join(f"{money(v)} {k}" for k,v in entry.items())
+        calculated("Combined entry charges for this order quantity",amount,formula)
+        inputs.update(entryChargeTotal=float(amount),entryChargeQuantity=int(q))
+        bindings["entryChargeTotal"]=calculations[-1]
+        bindings["entryChargeQuantity"]=bindings.get("quantity") or {"label":"Units covered by the entry total","value":str(q),"status":"user-provided","source":"User’s scenario","checkedAt":stamp}
+    known_cash=None
+    if goods is not None:
+        known_cash=goods+sum(v for v in costs.values() if v is not None)
+        calculated("Goods cost",goods,f"{q} × {money(cost)}")
+        lines.append((f"{q} 件货款为 {money(goods)}（每件 {money(cost)}）。" if zh else f"Goods cost {money(goods)} for {q} units at {money(cost)} each."))
+        known=[k for k,v in costs.items() if v is not None]
+        if known:
+            label="Known upfront subtotal" if missing_import else "Projected landed cash cost"
+            calculated(label,known_cash," + ".join([money(goods)+" goods"]+[money(costs[k])+" "+k for k in known]))
+            lines.append((f"已提供进口费用合计后，货款及已知费用为 {money(known_cash)}。" if zh else
+                          f"{label}: {money(known_cash)} including {', '.join(known)}."))
+            if q>0:
+                unit_label="Known upfront cost per purchased unit" if missing_import else "Landed cost per purchased unit"
+                calculated(unit_label,known_cash/q,f"{money(known_cash)} ÷ {q} purchased units")
+                if cost_only:lines.append(f"每件已购商品的已知成本为 {money(known_cash/q)}。" if zh else f"{unit_label}: {money(known_cash/q)}.")
+    elif cost is not None:
+        lines.append(f"给定采购报价为每件 {money(cost)}。" if zh else f"The quoted purchase cost is {money(cost)} per unit. Order quantity determines the goods total.")
+    fee,fulfillment,flat=val("sellingFee"),val("fulfillment"),val("flatFee")
+    if flat is not None and fulfillment is not None:
+        fixed=flat+fulfillment
+        inputs["fulfillment"]=float(fixed)
+        texts=[basis[key]["text"] for key in ("flatFee","fulfillment")]
+        bindings["fulfillment"]={"label":"User-supplied fixed costs per sale","value":" / ".join(dict.fromkeys(texts)),"status":"user-provided","source":"User’s scenario",
+                                 "currency":"USD","unit":"sellable unit","variant":name,"checkedAt":stamp,"conditions":f"{money(flat)} selling fee + {money(fulfillment)} fulfillment = {money(fixed)} per sale."}
+        calculated("Fixed selling and fulfillment cost per sale",fixed,bindings["fulfillment"]["conditions"])
+    elif "flatFee" in basis:
+        inputs.pop("fulfillment",None)
+        bindings.pop("fulfillment",None)
+    if sale is None and not cost_only:missing.append((channel+" " if channel else "destination ")+"selling price per unit")
+    target_units=sold if sold is not None else q
+    if not cost_only and sale is not None and (cost is not None or known_cash is not None):
+        after=sale*(1-fee/100) if fee is not None else sale
+        per_sale=after-(fulfillment if fulfillment is not None else 0)-(flat if flat is not None else 0)
+        if target_units is not None and known_cash is not None:
+            room=per_sale*target_units-known_cash
+            text=f"{target_units} × {money(per_sale)} − {money(known_cash)}"
+            complete=not missing_import and fee is not None and fulfillment is not None and sold is not None and not ambiguous_charge(basis)
+            if complete:
+                revenue=sale*target_units
+                charges=(sale-per_sale)*target_units
+                calculated("Projected sales revenue",revenue,f"{target_units} × {money(sale)}")
+                calculated("Projected selling and fulfillment charges",charges,f"{target_units} × ({money(sale)} − {money(per_sale)})")
+                lines.append((f"预计销售收入为 {money(revenue)}，销售及履约费用为 {money(charges)}。" if zh else
+                              f"Projected sales revenue is {money(revenue)}. Selling and fulfillment charges total {money(charges)}."))
+                calculated("Projected order contribution",room,text)
+                lines.append((f"若售出 {target_units} 件，按给定进口和销售费用计算，订单贡献利润为 {money(room)}（{text}），尚未计入企业所得税及公司管理费用。" if zh else
+                              f"If {target_units} units sell at {money(sale)} each, projected order contribution is {money(room)} ({text}), before company overhead and income tax."))
+            else:
+                calculated("Room for remaining costs before break-even",room,text)
+                lines.append((f"若售出 {target_units} 件，在达到盈亏平衡前，余下未计费用最多为 {money(room)}（{text}）。" if zh and room>=0 else
+                              f"若售出 {target_units} 件，未计其他费用前已亏损 {money(-room)}。" if zh else
+                              f"If {target_units} units sell at {money(sale)} each, {money(room)} remains for all uncounted costs before break-even ({text})." if room>=0 else
+                              f"Even if {target_units} units sell at {money(sale)} each, the known costs exceed projected receipts by {money(-room)}."))
+            if complete and target_units>0:
+                calculated("Contribution per sale",room/target_units,f"{money(room)} ÷ {target_units}")
+                if sale>0:
+                    margin=100*room/(target_units*sale)
+                    lines.append(f"贡献利润率 {margin:.1f}%。" if zh else f"Contribution margin is {margin:.1f}% of projected revenue.")
+            if complete and fee<100 and sold>0:
+                fixed=fulfillment+(flat if flat is not None else 0)
+                breakeven=(known_cash/sold+fixed)/(1-fee/100)
+                calculated("Break-even selling price per sale",breakeven,f"({money(known_cash)} ÷ {sold} + {money(fixed)}) ÷ (1 − {fee}%)")
+                lines.append(f"单件保本售价为 {money(breakeven)}。" if zh else f"Break-even selling price is {money(breakeven)} per sale.")
+        elif cost is not None:
+            room=per_sale-cost
+            calculated("Per-unit room for uncounted costs",room,f"{money(per_sale)} − {money(cost)}")
+            lines.append((f"若购入并售出一件，余下费用空间为 {money(room)}。" if zh else
+                          f"For one purchased unit that sells, the spread after known per-unit charges is {money(room)}. Freight, the remaining import charges and any unentered selling costs must fit within it."))
+    budget=val("budget")
+    if budget is not None and known_cash is not None:
+        residual=budget-known_cash
+        calculated("Cash budget after known costs",residual,f"{money(budget)} − {money(known_cash)}")
+        lines.append((f"给定预算支付已知费用后的余额是 {money(residual)}。" if zh else f"Your {money(budget)} budget leaves {money(residual)} after known upfront costs."))
+    if known_cash is None or missing_import:missing.extend(["shipment freight and insurance"] if all(x in missing_import for x in ("international freight","insurance")) else [x for x in missing_import if x in ("international freight","insurance")])
+    if any(k in missing_import for k in ("base duty","additional tariffs","import tax","entry fees")):
+        missing.append("total duties, taxes and entry fees (or rates and their bases)")
+    missing.extend(sorted(set(rate_missing)))
+    if not cost_only:
+        if fee is None or fulfillment is None:missing.append("selling fee percentage and fixed fulfillment cost per sale" if fee is None and fulfillment is None else "selling fee percentage" if fee is None else "fixed fulfillment cost per sale")
+        if sold is None:missing.append("expected units sold")
+        if basis.get("flatFee") and flat is None:missing.append("confirmed flat selling fee per sale")
+    if not fields and not supplied:
+        if cost_only:
+            lines.append("请先提供计划订量、对应规格的供应商单价及币种，以及已包含的运费。到岸成本为货款、国际运保费及进口税费之和。" if zh else
+                         "Start with the order quantity and the supplier’s unit quote for the exact variant, including currency and shipping terms. Landed cost equals goods plus international freight, insurance and applicable import charges.")
+        else:
+            lines.append("请提供具体规格和成色、采购数量、供应商单价及币种，以及目标市场同规格的预计售价。扣除销售手续费、履约费用和目标利润后，可算出每件可承受的到岸成本。" if zh else
+                         "Send the exact variant and condition, order quantity, supplier quote and expected selling price"+(f" on {channel}" if channel else "")+". Those establish the goods cost and the maximum you can spend on freight, import charges and selling fees before breaking even.")
+    elif missing:
+        lines.append(("请补充尚缺的输入（已包含或确认为零的项目请注明）：" if zh else
+                      "To finish the estimate, provide ") + ", ".join(dict.fromkeys(missing)) + ("。" if zh else ". Mark charges as included or zero only when your quote confirms it."))
+    inputs["currency"]="USD"
+    sections=([{"title":"Quoted scenario inputs","items":supplied}] if supplied else [])+([{"title":"Scenario calculations","items":calculations}] if calculations else [])
+    link=product.get("recordUrl")
+    if link and product.get("recordLocator"):
+        identity_row={"label":"Selected product identity","value":name,"source":link,"recordUrl":link,"recordLocator":product["recordLocator"],
+                  "checkedAt":product.get("checkedAt"),"status":"sourced","conditions":"Identification from the selected record. Supplier and selling prices require separate evidence."}
+        sections.insert(0,{"title":"Product identity","items":[identity_row]})
+    dossier=state.get("dossier")
+    new_check=not dossier or payload.get("_freshSources")
+    if new_check:
+        from evidence_prices import product_evidence
+        context={**(previous or {}),"direction":route,"productCandidates":[product]}
+        if context.get("websiteScan") and not any(identity(r.get("name"))==identity(name) for r in context["websiteScan"].get("products",[])):
+            context.pop("websiteScan")
+        dossier=product_evidence(context,name,route,quantity=q,as_of=stamp,marketplace=channel,refresh=bool(payload.get("_freshSources")))
+    state["dossier"]=dossier
+    price_rows=dossier.get("observations",[])
+    if dossier.get("facts"):sections.append({"title":"Product and market evidence","items":dossier["facts"]})
+    if price_rows:sections.append({"title":"Published asking prices · comparison only","items":price_rows})
+    state["observations"]=price_rows
+    if new_check:
+        lines[1:1]=[str(line) for line in (dossier.get("summary") or []) if line]
+        if channel=="eBay" and not cost_only and sale is None and dossier.get("nextStep"):lines.append(dossier["nextStep"])
+    guidance=handset_checks(name,destination)
+    if guidance:
+        sections.append({"title":"Model and shipment checks","items":guidance})
+        if new_check:
+            lines.append("购买前请核对该版本的 FCC ID 和现行准入状态，并取得电池型号对应的 UN 38.3 测试摘要及承运人确认。" if zh else
+                         "Before buying, verify US import and resale eligibility for this exact handset and FCC ID. Ask the supplier for the battery’s UN 38.3 test summary and a carrier quote for the packed shipment.")
+    next_step="Verify the quantity-matched supplier quote and shipment-specific import charges." if cost_only else "Verify the dated quote, sale assumptions and import charges for the same SKU."
+    report=result({**payload,"direction":route},title,"\n\n".join(lines),sections,stamp,next_step,inputs,bindings)
+    report["sources"]=[{"url":r["recordUrl"],"title":r["label"],"evidenceRole":"record","recordLocator":r["recordLocator"],"checkedAt":r.get("checkedAt")} for s in sections for r in s["items"] if r.get("status")=="sourced" and r.get("recordUrl") and r.get("recordLocator")]
+    report["sources"].extend({"url":r["source"],"title":r["label"],"evidenceRole":"guidance","recordLocator":r["recordLocator"]} for r in guidance)
+    state["chatDirection"]=payload["direction"]
+    from investment_checks import add_cost_checks
+    report.update(investmentContext=state,productEvidence=dossier,productCandidates=[product],description=name)
+    report=add_cost_checks(report,payload)
+    target=val("target")
+    if target is None or cost_only:return report
+    indicative=next((r for section in report["sections"] if section["title"]=="Indicative quote conversion"
+                     for r in section["items"] if r.get("rawRate")),None)
+    rate=decimal(indicative["rawRate"]) if indicative else None
+    def usd(key):
+        field=basis.get(key) or {}
+        amount=decimal(field.get("amount"))
+        if field.get("currency")=="CNY" and rate and not val("fx") and amount is not None:return amount/rate
+        return val(key)
+    sale_usd=usd("sellingPrice")
+    expected=sold if sold is not None else q if "sellable" not in fields and "allSold" not in fields else None
+    if sale_usd is None or expected is None or sale_usd==0 or expected==0:
+        needed=[]
+        if sale_usd is None or sale_usd==0:needed.append("a positive expected selling price per unit in USD")
+        if expected is None or expected==0:needed.append("the number of units you expect to sell")
+        report["answer"]+=f"\n\nYour target is {target}% of sales revenue. To calculate its order-cost ceiling, confirm "+" and ".join(needed)+"."
+        return report
+    revenue=sale_usd*expected
+    ceiling=revenue*(1-target/100)
+    message=f"If {expected} units sell at {money(sale_usd)} each, a {target}% target margin on {money(revenue)} of sales caps total costs at {money(ceiling)}."
+    target_rows=[]
+    def target_row(label,value,formula):
+        target_rows.append({"label":label,"value":money(value),"status":"calculated","source":"Scenario calculation","recordLocator":label,
+                            "formula":formula,"conditions":formula,"variant":name,"currency":"USD","unit":"order","checkedAt":stamp})
+    target_row("Total costs allowed at target margin",ceiling,f"{expected} × {money(sale_usd)} × (1 − {target}%)")
+    known=dict(costs)
+    for desc,key in (("international freight","freight"),("insurance","insurance")):known[desc]=usd(key)
+    # For a reference conversion, keep unconverted or disputed charges outside the arithmetic.
+    incompatible=any(row.get("currency")=="CNY" and key not in {"unitPrice","freight","insurance","sellingPrice","flatFee","fulfillment","budget"} for key,row in basis.items())
+    if q and usd("unitPrice") is not None and not ambiguous_charge(basis) and (not rate or not incompatible):
+        goods_usd=q*usd("unitPrice")
+        per_sale=sum(v for v in (usd("fulfillment"),usd("flatFee"),sale_usd*fee/100 if fee is not None else None) if v is not None)
+        charged=goods_usd+sum(v for v in known.values() if v is not None)+expected*per_sale
+        room=ceiling-charged
+        label="Indicative remaining cost allowance" if rate else "Remaining cost allowance"
+        formula=f"{money(ceiling)} − {money(charged)} in known goods, shipment and selling charges"
+        target_row(label,room,formula)
+        if room>=0:message+=f" After {money(charged)} in known costs, {money(room)} remains for all uncounted costs."
+        else:message+=f" Known costs exceed that ceiling by {money(-room)}."
+        if rate:message+=f" This allowance uses the {indicative.get('observationDate')} H.10 reference of {rate} CNY per USD. A booked rate and bank charges can change it."
+        if (all(value is not None for key,value in known.items() if key!="international freight") and fee is not None and
+                all(usd(key) is not None for key in ("flatFee","fulfillment")) and not re.search(r"included|free|waived",str((fields.get("freight") or {}).get("text","")),re.I)):
+            freight_limit=room+(known.get("international freight") or 0)
+            if freight_limit>=0:
+                target_row("Maximum freight at target margin",freight_limit,formula+" + freight already counted")
+                message+=f" Holding the other charges and sales volume fixed, maximum total freight is {money(freight_limit)}."
+            else:message+=f" Even zero freight leaves {money(-freight_limit)} above the target-cost ceiling."
+    report["sections"].append({"title":"Target margin calculation","items":target_rows})
+    report["answer"]+="\n\n"+message
+    return report
+
+
+def ambiguous_charge(basis):
+    return any(key in LABELS and decimal(row.get("amount")) is None for key,row in basis.items())

@@ -1,0 +1,26 @@
+[Unit]
+Description=AI/SSISTLY private SearXNG search
+After=network-online.target
+
+[Service]
+User=aissistly-search
+Group=aissistly-search
+WorkingDirectory=/opt/aissistly/runtime/searxng
+Environment=HOME=/var/lib/aissistly-search
+Environment=SEARXNG_SETTINGS_PATH=/var/lib/aissistly-search/settings.yml
+Environment=SEARXNG_CACHE_PATH=/var/lib/aissistly-search
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/aissistly/runtime/search313/bin/gunicorn --bind 127.0.0.1:8888 --workers 1 --threads 4 --timeout 45 searx.webapp:app
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+ReadWritePaths=/var/lib/aissistly-search
+MemoryMax=512M
+CPUQuota=60%
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

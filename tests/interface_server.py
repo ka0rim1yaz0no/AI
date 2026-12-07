@@ -1,0 +1,103 @@
+"""Deterministic UI test server. All external evidence and vision responses are test fixtures."""
+import os
+import json
+import sys
+import time
+from pathlib import Path
+from wsgiref.simple_server import make_server
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+import app
+import conversation
+import china_trends
+import trend_roundup
+import research
+import site_crawl
+from test_site_crawl import Publisher
+from test_china_trends import chart
+from sources import SourceError
+
+
+def unavailable(*_args, **_kwargs):
+    raise SourceError("Test provider unavailable.")
+
+
+def listing(_url, _subject):
+    raise SourceError("Test listing returned HTTP 403.")
+
+
+def delayed_lookup(*_args):
+    time.sleep(0.7)
+    raise SourceError("Test search provider is unavailable.")
+
+
+def ambiguous_photo(image):
+    research.image_payload(image)
+    return ["metal stand", "folding bracket"], "Can you confirm the dimensions and label?"
+
+
+def model_fixture(query, messages, image=None):
+    """Prove that current input, earlier user/assistant turns, and image bytes arrive together."""
+    if "silver river" in query.lower():
+        time.sleep(4)
+        return "Silver light travels along the river."
+    if image:
+        research.image_payload(image)
+        if "caption" in query.lower():
+            return "Model fixture received the image and your request for a caption."
+    if "playful" in query.lower():
+        prior_user = any(x.get("role") == "user" and "rainy garden" in x.get("content", "").lower() for x in messages)
+        prior_assistant = any(x.get("role") == "assistant" and "raindrops" in x.get("content", "").lower() for x in messages)
+        if prior_user and prior_assistant:
+            return "A playful follow-up to the rainy garden caption: the raindrops are dancing."
+    if "rainy garden" in query.lower():
+        return "Raindrops rest on the garden leaves."
+    if "summarize" in query.lower() and "garden-notes.txt" in query and "The greenhouse opens at sunrise." in query:
+        return "The supplied notes say the greenhouse opens at sunrise."
+    raise SourceError("Test chat model is unavailable for this prompt.")
+
+
+def name_fixture(name):
+    if name == "Ada Lovelace":
+        return "general", "Ada Lovelace was a nineteenth-century mathematician."
+    if name == "Folding laptop stand":
+        return "product", "This is a folding support for a laptop."
+    return "ambiguous", "Can you share what this name refers to?"
+
+
+research.discover = delayed_lookup
+research.open_source = listing
+research.exchange = unavailable
+research.federal_exchange = unavailable
+research.reference_calls = lambda *_args, **_kwargs: []
+research.tariff_candidates = unavailable
+research.trade_observations = unavailable
+research.consumption = unavailable
+research.merchant_candidates = unavailable
+research.supplier_news = unavailable
+research.identify_image = ambiguous_photo
+conversation.local_reply = model_fixture
+conversation.interpret_name = name_fixture
+shop = "https://catalog.example.test"
+pages = {shop+"/robots.txt":"User-agent: *\nAllow: /",shop+"/blocked":403}
+pages[shop+"/collections/notebooks"] = "<title>Test notebooks</title><main><h1>Test notebooks</h1>"+"".join(
+    f'<a href="/products/book-{i}">Test notebook {i}</a>' for i in range(10))+"</main>"
+for index in range(10):
+    product={"@type":"Product","name":f"Test notebook {index}","sku":f"NOTE-{index}",
+             "offers":{"@type":"Offer","priceCurrency":"USD","price":str(10+index)}}
+    pages[shop+f"/products/book-{index}"]=f"<title>Test notebook {index}</title><h1>Test notebook {index}</h1>"+'<script type="application/ld+json">'+json.dumps(product)+'</script>'
+site_crawl.read_public = Publisher(pages)
+site_crawl.pace = lambda *args, **kwargs: None
+china_trends.public = lambda url: (url, chart())
+def ranked_chart(spec):
+    stamp=trend_roundup.now()
+    return {"product":"测试台灯 A" if spec["category"]=="lighting" else "Notebook fixture B",
+            "metric":"category sales rank","rank":1,"chartTitle":spec["platform"]+" sales chart",
+            "recordLocator":"#1 product, chart row 1","dateLocator":"published daily date on fixture chart","chartUrl":spec["url"],"checkedAt":stamp,
+            "period":"daily","observationDate":trend_roundup.cn_date(stamp).isoformat()}
+trend_roundup.catalog=lambda:[({"id":key,"platform":platform,"category":category,"url":url,"metricType":"sales"},ranked_chart)
+    for key,platform,category,url in [("first","Taobao","lighting","https://fixture.example/taobao/lighting"),
+                                      ("second","JD","stationery","https://fixture.example/jd/stationery")]]
+app.initialize()
+with make_server("127.0.0.1", int(sys.argv[1]), app.application, server_class=app.ThreadedServer) as server:
+    server.serve_forever()

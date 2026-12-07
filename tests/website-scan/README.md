@@ -1,0 +1,13 @@
+# Independent public storefront acceptance
+
+`tests/website-scan.py` submits ordinary chat questions to a temporary production WSGI server, polls each job and verifies that the corresponding SQLite chat turn persisted the same answer. The fixture lane substitutes the public HTTP transport. All routing, robots evaluation, crawl budgets, evidence extraction, reporting and conversation history use the real implementation.
+
+`pages.json` is an original fictional storefront. It publishes two differently priced tool-roll variants, one separate replacement part, two conflicting offers for the same shuttle, a stencil with undisclosed stock, a domestic-only shipping condition, non-shop links and an inaccessible wholesale catalog. A second collection of 13 product pages is generated in the runner to test the eight-page limit and continuation.
+
+The archived 2026-12-07.2 runtime met 2 of 18 criteria across six cases. The new scanner met 18 of 18 before and after a category-member prioritization fix. Old and current outcomes are retained separately.
+
+Direct live chat tests on 2026-12-07 used an Adafruit Feather RP2040 product and a MiniPOV category. The exact product report recovered a USD 11.95 unit asking price and three independently matched quantity tiers. The first category scan spent its budget on site navigation and merchandising. After the fix, the scanner opened the category and all four member records (IDs 18, 20, 1776 and 1), and scored 6 of 6 source/coverage checks over the two live questions. Three MiniPOV kits were explicitly discontinued. Their published amounts are historical display prices. The final chat displayed the stock or discontinuation status alongside the matched price, reported all three tiers for the Feather, and normalized equivalent decimal representations. See `final-live.json` and `final-fixtures.json` for the last v3 run and check times. [Feather RP2040](https://www.adafruit.com/product/4884) · [MiniPOV category](https://www.adafruit.com/category/5)
+
+Thermos returned HTTP 429 to the public reader, and the Shopify-based Pimoroni example returned HTTP 429 after its robots policy was read. No claim about inventory or ranking was drawn from either response. These two merchants and a single successful retailer cannot establish general coverage.
+
+Reproduce from the repository root with `python tests/website-scan.py --runtime after --lane fixtures --label local-verification`. Select `--lane live` and a new label for real first-party requests. `--runtime before` runs the preserved baseline archive. All runs use a throwaway cookie workspace and database, public-source access for the live lane, and no Ollama inference. Current public prices and access rules may change.

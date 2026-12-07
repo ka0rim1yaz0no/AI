@@ -1,0 +1,30 @@
+[Unit]
+Description=AI/SSISTLY local CPU vision
+After=network-online.target
+
+[Service]
+User=aissistly-vision
+Group=aissistly-vision
+Environment=HOME=/var/lib/aissistly-vision
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Environment=OLLAMA_MODELS=/var/lib/aissistly-vision/models
+Environment=OLLAMA_NO_CLOUD=1
+Environment=OLLAMA_NUM_PARALLEL=1
+Environment=OLLAMA_MAX_LOADED_MODELS=1
+Environment=OLLAMA_CONTEXT_LENGTH=2048
+Environment=OLLAMA_KEEP_ALIVE=10m
+ExecStart=/opt/aissistly/runtime/ollama/bin/ollama serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+ReadWritePaths=/var/lib/aissistly-vision
+MemoryMax=6656M
+CPUQuota=200%
+Nice=10
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

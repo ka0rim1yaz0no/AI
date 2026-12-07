@@ -1,0 +1,390 @@
+{
+  "name": "AI/SSISTLY trade research source directory",
+  "reviewed_on": "2026-12-07",
+  "scope": "Research starting points for China to USA and USA to China. A URL here is an entry point, not evidence that a particular product, price, rate or supplier was checked.",
+  "use_policy": {
+    "free_access": "Use public access, free registration where acceptable, or user-provided records. Keep sign-in dependent features optional. Do not purchase reports or assume public access grants data redistribution rights.",
+    "citation": "For each claim retain exact document, listing, data query or uploaded evidence; date checked; observation, publication and effective dates where applicable; jurisdiction; product/variant; unit; currency; quantity; and scope.",
+    "missing_data": "If a decisive input is missing, preserve it as unknown, request the missing quote or specification and display Pending verification. Never assume zero duty, freight or fees.",
+    "trend": "Distinguish search activity, trade statistics, sales and launches. For a launch claim use a dated first-party manufacturer announcement tied to the exact model and market, and qualify geographic coverage.",
+    "change_tracking": "Refresh time-sensitive evidence before a purchasing decision. Preserve historical reports and their input versions."
+  },
+  "additional_documents": {
+    "comtrade_data_use": "https://uncomtrade.org/docs/policy-on-comtrade-data-use/",
+    "us_census_api_key_instructions": "https://www.census.gov/foreign-trade/reference/guides/Guide_to_International_Trade_Datasets.pdf",
+    "us_ad_cvd_scope_guidance": "https://www.trade.gov/antidumping-and-countervailing-duty-frequently-asked-questions"
+  },
+  "sources": [
+    {
+      "id": "us_hts",
+      "name": "USITC Harmonized Tariff Information",
+      "market": "US import",
+      "topic": "tariff classification",
+      "url": "https://www.usitc.gov/harmonized_tariff_information",
+      "access": "Official schedule and downloadable revisions",
+      "use_for": "Candidate HTS line, base duty and notes in the edition effective for entry.",
+      "limitation": "A keyword match cannot settle classification. Check composition, function, origin, notes and special provisions."
+    },
+    {
+      "id": "us_additional",
+      "name": "USITC additional duties guidance",
+      "market": "US import",
+      "topic": "additional tariffs",
+      "url": "https://www.usitc.gov/faq/question/how_do_i_know_if_my_import_will_have_additional.htm",
+      "access": "Official guide to governing sources",
+      "use_for": "Find the relevant Chapter 99 provisions and exclusion sources.",
+      "limitation": "Use the applicable underlying text, product scope, origin and effective dates for the figure."
+    },
+    {
+      "id": "us_trade_orders",
+      "name": "US Department of Commerce AD/CVD Search",
+      "market": "US import",
+      "topic": "trade remedy duties",
+      "url": "https://access.trade.gov/adcvd",
+      "access": "Official case lookup",
+      "use_for": "Identify antidumping and countervailing duty orders and their written scope.",
+      "limitation": "A shared HTS code alone cannot establish coverage or the deposit rate. Check producer/exporter and dates."
+    },
+    {
+      "id": "us_fees",
+      "name": "Federal Register – CBP fiscal year 2027 customs user fees",
+      "market": "US import",
+      "topic": "customs fees",
+      "url": "https://www.federalregister.gov/d/2026-15530",
+      "access": "Official dated notice",
+      "use_for": "Check adjusted fees and limits covered by this notice.",
+      "limitation": "FY2027 example. Select the appropriate year's notice, applicable fee and entry method for each shipment."
+    },
+    {
+      "id": "cn_customs",
+      "name": "China Customs commodity tax-rate lookup",
+      "market": "China import",
+      "topic": "candidate tariff line",
+      "url": "https://app.gjzwfw.gov.cn/jmopen/webapp/html5/jckspslPC/index.html",
+      "access": "Official interactive lookup in Chinese",
+      "use_for": "Search commodity descriptions and candidate duty rates.",
+      "limitation": "The portal calls its figures indicative. Confirm them in the tariff schedule and subsequent notices."
+    },
+    {
+      "id": "cn_schedule",
+      "name": "State Council Tariff Commission – 2026 tariff schedule",
+      "market": "China import",
+      "topic": "tariff schedule",
+      "url": "https://gss.mof.gov.cn/gzdt/zhengcefabu/202512/t20251231_3981044.htm",
+      "access": "Official notice and attachment in Chinese",
+      "use_for": "Find the entry-year product line in the published schedule.",
+      "limitation": "This edition covers 2026. Overlay later effective measures and use the correct edition for other years."
+    },
+    {
+      "id": "cn_notices",
+      "name": "China Ministry of Finance tariff policy notices",
+      "market": "China import",
+      "topic": "additional tariffs and updates",
+      "url": "https://gss.mof.gov.cn/gzdt/zhengcefabu/",
+      "access": "Official policy index in Chinese",
+      "use_for": "Find amendments, exceptions and dated notices relevant to the shipment.",
+      "limitation": "Cite the specific notice and attachment. The index alone cannot establish a rate."
+    },
+    {
+      "id": "cn_vat",
+      "name": "PRC VAT Law – State Taxation Administration, Shanghai",
+      "market": "China import",
+      "topic": "import VAT",
+      "url": "https://shanghai.chinatax.gov.cn/zcfw/zcfgk/zzs/202412/t474694.html",
+      "access": "Official law in Chinese",
+      "use_for": "Identify the relevant VAT provision and import tax base, including Article 14.",
+      "limitation": "Check shipment regime, product, amendments and any applicable consumption tax; document tax recovery separately."
+    },
+    {
+      "id": "us_export",
+      "name": "BIS – Classify your item",
+      "market": "US export",
+      "topic": "export controls",
+      "url": "https://www.bis.gov/licensing/classify-your-item",
+      "access": "Official guidance and links",
+      "use_for": "Identify an item's export-control classification path under the EAR.",
+      "limitation": "Do not substitute an HS code for an ECCN. End use, end user and destination are separate checks."
+    },
+    {
+      "id": "us_parties",
+      "name": "US International Trade Administration – Consolidated Screening List",
+      "market": "US export",
+      "topic": "restricted parties",
+      "url": "https://www.trade.gov/consolidated-screening-list",
+      "access": "Public search, downloadable CSV/JSON and documented API",
+      "use_for": "Find potential restricted-party matches using legal names and aliases.",
+      "limitation": "Resolve matches in the originating agency's official record. An empty result does not establish export eligibility."
+    },
+    {
+      "id": "us_safety",
+      "name": "US Consumer Product Safety Commission – Regulatory Robot",
+      "market": "US import",
+      "topic": "consumer product safety",
+      "url": "https://www.cpsc.gov/Business--Manufacturing/Regulatory-Robot/Safer-Products-Start-Here",
+      "access": "Official interactive questionnaire",
+      "use_for": "Identify potentially applicable consumer product safety requirements based on product facts.",
+      "limitation": "Keep the underlying rule and model-specific evidence. Questionnaire results do not certify a product."
+    },
+    {
+      "id": "us_fda",
+      "name": "US Food and Drug Administration – Import Basics",
+      "market": "US import",
+      "topic": "regulated products",
+      "url": "https://www.fda.gov/industry/import-program/import-basics",
+      "access": "Official guidance",
+      "use_for": "Route products under FDA jurisdiction to the relevant category-specific import requirements.",
+      "limitation": "Generic guidance does not establish admissibility of an individual shipment."
+    },
+    {
+      "id": "cn_standards",
+      "name": "SAMR National Standards Full-text Disclosure",
+      "market": "China import",
+      "topic": "product standards",
+      "url": "https://openstd.samr.gov.cn/bzgk/std/",
+      "access": "Official standards catalog in Chinese",
+      "use_for": "Check standard number, mandatory or recommended status, scope and effective date.",
+      "limitation": "Catalog coverage and text access vary. A standard listed in a catalog does not prove a specific item meets it."
+    },
+    {
+      "id": "cn_cert",
+      "name": "Certification and Accreditation Administration of China – online services",
+      "market": "China import",
+      "topic": "CCC and certificates",
+      "url": "https://www.cnca.gov.cn/hlwfw/",
+      "access": "Official rules and certificate lookup links",
+      "use_for": "Find relevant compulsory certification rules and verify a claimed certificate record.",
+      "limitation": "Match exact model, holder, scope and validity. Request the actual certificate if essential details are missing."
+    },
+    {
+      "id": "cn_enterprise",
+      "name": "National Enterprise Credit Information Publicity System (GSXT)",
+      "market": "China supplier",
+      "topic": "supplier identity",
+      "url": "https://www.gsxt.gov.cn/index.html",
+      "access": "Manual registry lookup; automated access was unavailable during review",
+      "use_for": "Check the registered legal entity against its Chinese legal name and Unified Social Credit Code.",
+      "limitation": "Ask for a dated registry result if blocked. Registration does not prove factory capacity or bank ownership."
+    },
+    {
+      "id": "cn_customs_firm",
+      "name": "GACC customs enterprise information disclosure",
+      "market": "China supplier",
+      "topic": "customs registration",
+      "url": "https://app.gjzwfw.gov.cn/jmopen/webapp/html5/qyxigsPC/index.html",
+      "access": "Public interactive search with CAPTCHA",
+      "use_for": "Check disclosed customs enterprise information against the supplier's stated identity.",
+      "limitation": "Use a human lookup and match the exact legal entity. Record what was actually visible."
+    },
+    {
+      "id": "us_entity",
+      "name": "National Association of Secretaries of State – Corporate Registration",
+      "market": "US supplier",
+      "topic": "supplier identity",
+      "url": "https://www.nass.org/business-services/corporate-registration",
+      "access": "Directory of state filing offices",
+      "use_for": "Find the right state register and search the exact legal name.",
+      "limitation": "Use available free records. If a certificate costs money, disclose the gap. Registration does not prove US manufacture."
+    },
+    {
+      "id": "supply_cn",
+      "name": "Alibaba.com Request for Quotation",
+      "market": "China supplier",
+      "topic": "supplier pricing and MOQ",
+      "url": "https://rfq.alibaba.com/rfq/rfqForm.htm",
+      "access": "Interactive request or user-supplied written quote",
+      "use_for": "Obtain a dated offer for exact quantity, specification, packaging and Incoterm.",
+      "limitation": "The form itself contains no supplier price. A buyer must supply or receive an actual offer."
+    },
+    {
+      "id": "supply_us",
+      "name": "Thomasnet Supplier Discovery",
+      "market": "US supplier",
+      "topic": "supplier discovery",
+      "url": "https://www.thomasnet.com/procurement/",
+      "access": "Directory and supplier inquiry",
+      "use_for": "Find industrial suppliers and ask for written MOQ and pricing.",
+      "limitation": "Listings may include distributors and suppliers elsewhere in North America. Confirm manufacture and quoted terms separately."
+    },
+    {
+      "id": "us_sold",
+      "name": "eBay Product Research",
+      "market": "US retail",
+      "topic": "transaction prices",
+      "url": "https://www.ebay.com/sellercenter/resources/seller-updates/2024-summer/tools",
+      "access": "Seller Hub; optional user-authorized results or screenshot",
+      "use_for": "Find comparable sold prices, including accepted Best Offers, for specified items and dates.",
+      "limitation": "Match country, condition, pack size, shipping and period. Public listing prices are asking prices. Do not require a paid subscription or a seller account for the app to function."
+    },
+    {
+      "id": "cn_asking",
+      "name": "JD.com Help – displayed and promotional prices",
+      "market": "China retail",
+      "topic": "retail asking price",
+      "url": "https://help.jd.com/user/issue/35-3983.html",
+      "access": "Pricing guidance; capture the specific listing or a dated screenshot",
+      "use_for": "Interpret coupon-dependent prices on a specific JD retail offer.",
+      "limitation": "Help page supplies no SKU price. Record merchant, region, selected variant, pack size and coupon eligibility."
+    },
+    {
+      "id": "us_bsr",
+      "name": "Amazon Best Sellers Rank methodology",
+      "market": "US retail",
+      "topic": "competition and demand signal",
+      "url": "https://sell.amazon.com/blog/amazon-best-sellers-rank",
+      "access": "Public guide; observe specific marketplace/category rank",
+      "use_for": "Interpret a product's relative position in a named category and Amazon store.",
+      "limitation": "Rank alone cannot establish sales volume, profit or a trend. Use repeated dated observations for changes."
+    },
+    {
+      "id": "us_google",
+      "name": "Google Trends data methodology",
+      "market": "US retail",
+      "topic": "search interest",
+      "url": "https://support.google.com/trends/answer/4365533?hl=en",
+      "access": "Public guide and interactive Trends tool",
+      "use_for": "Interpret normalized relative search interest for a query, region and period.",
+      "limitation": "Not purchases or absolute search counts. Align periods and geography when comparing series."
+    },
+    {
+      "id": "cn_baidu",
+      "name": "Baidu Index Help",
+      "market": "China retail",
+      "topic": "search interest",
+      "url": "https://help.baidu.com/question?class=0&id=3267&prod_id=102",
+      "access": "Public documentation; interactive keyword data can require account access",
+      "use_for": "Identify changes in search interest on Baidu for a Chinese-language keyword and period.",
+      "limitation": "Do not infer units sold. Ask for a dated export or screenshot when the series cannot be accessed for free."
+    },
+    {
+      "id": "cn_nbs",
+      "name": "National Bureau of Statistics of China – releases",
+      "market": "China retail",
+      "topic": "category demand and seasonality",
+      "url": "https://www.stats.gov.cn/english/PressRelease/",
+      "access": "Official releases",
+      "use_for": "Find dated retail and online retail indicators, scope, units and comparison periods.",
+      "limitation": "Aggregate series cannot prove sales of a specific product. Cite the release and table used."
+    },
+    {
+      "id": "trade_us",
+      "name": "US Census International Trade datasets",
+      "market": "Both",
+      "topic": "bilateral product-category flows",
+      "url": "https://www.census.gov/data/developers/data-sets/international-trade.html",
+      "access": "Documented API; register a key for live API requests",
+      "use_for": "Compare monthly imports or exports by commodity, partner, period and reported unit.",
+      "limitation": "Store reporting country, flow, classification revision and units. Category import values do not identify retail demand for a SKU."
+    },
+    {
+      "id": "trade_un",
+      "name": "United Nations Comtrade",
+      "market": "Both",
+      "topic": "bilateral product-category flows",
+      "url": "https://comtrade.un.org/en/",
+      "access": "Public interface and limited free API; commercial redistribution conditions",
+      "use_for": "Cross-check reported trade flows against a second reporter or dataset.",
+      "limitation": "Check reporting lag, revision, units and valuation. Review the publisher's data-use policy before public redistribution."
+    },
+    {
+      "id": "freight_express",
+      "name": "DHL Express quote",
+      "market": "Both",
+      "topic": "express cost and delivery",
+      "url": "https://www.dhl.com/us-en/home/get-a-quote.html",
+      "access": "Interactive carrier quote or user-uploaded quote",
+      "use_for": "Obtain a dated quote using origin, destination, carton count, dimensions, weight and service.",
+      "limitation": "Use the correct origin market. Verify validity, pickup/delivery scope, exclusions, taxes and surcharges. Do not book."
+    },
+    {
+      "id": "freight_air_sea",
+      "name": "myDHLi Quote + Book",
+      "market": "Both",
+      "topic": "air and ocean cost and transit",
+      "url": "https://www.dhl.com/us-en/home/global-forwarding/mydhli/discover-quote-and-book.html",
+      "access": "Interactive freight quote or written forwarder quotation",
+      "use_for": "Request air freight or ocean freight for the same lane and load.",
+      "limitation": "Compare service scope, LCL/FCL, pickup and delivery, base freight, extra charges, validity and transit assumptions. Do not book."
+    },
+    {
+      "id": "fx_usd",
+      "name": "Federal Reserve Foreign Exchange Rates H.10",
+      "market": "Both",
+      "topic": "budget exchange rate",
+      "url": "https://www.federalreserve.gov/releases/h10/default.htm",
+      "access": "Public dated statistical release",
+      "use_for": "Use a reference exchange rate and preserve quotation direction and observation date.",
+      "limitation": "Keep bank settlement costs and the applicable customs conversion rate separate."
+    },
+    {
+      "id": "fee_amazon",
+      "name": "Amazon US fee estimator",
+      "market": "US retail",
+      "topic": "sales channel costs",
+      "url": "https://sell.amazon.com/pricing/estimate",
+      "access": "Official seller fee guidance and calculator",
+      "use_for": "Estimate channel and fulfillment costs for the correct category, price, dimensions and fulfillment method.",
+      "limitation": "Treat output as an estimate, record calculator inputs, and add costs outside its scope."
+    },
+    {
+      "id": "fee_ebay",
+      "name": "eBay US selling fees",
+      "market": "US retail",
+      "topic": "sales channel costs",
+      "url": "https://www.ebay.com/help/selling/fees/fees-sellers?id=4822",
+      "access": "Public marketplace fee schedule",
+      "use_for": "Check category, seller plan, fee base, percentage and per-order fees.",
+      "limitation": "Select the correct storefront and seller terms; keep sales tax collected separate from seller revenue."
+    },
+    {
+      "id": "ip_us_mark",
+      "name": "USPTO trademark search",
+      "market": "US market",
+      "topic": "trademark screening",
+      "url": "https://www.uspto.gov/trademarks/search",
+      "access": "Official search portal",
+      "use_for": "Search marks, owners, classes and registration status.",
+      "limitation": "Document the terms and results. No result does not establish clearance."
+    },
+    {
+      "id": "ip_us_patent",
+      "name": "USPTO Patent Public Search",
+      "market": "US market",
+      "topic": "patent screening",
+      "url": "https://www.uspto.gov/patents/search/patent-public-search",
+      "access": "Official search portal",
+      "use_for": "Look for potentially relevant published patent documents.",
+      "limitation": "Product photos or keyword hits cannot determine infringement; inspect claims and current status."
+    },
+    {
+      "id": "ip_cn",
+      "name": "China National Intellectual Property Administration",
+      "market": "China market",
+      "topic": "national IP records",
+      "url": "https://www.cnipa.gov.cn/",
+      "access": "Official search services in Chinese; access varies",
+      "use_for": "Locate Chinese trademark and patent records and check the relevant national record.",
+      "limitation": "Keep record identifiers and legal status. Ask for a dated manual result if a lookup is unavailable."
+    },
+    {
+      "id": "ip_wipo_tm",
+      "name": "WIPO Global Brand Database",
+      "market": "Both",
+      "topic": "trademark screening",
+      "url": "https://www.wipo.int/en/web/global-brand-database/index",
+      "access": "Public search and coverage guide",
+      "use_for": "Screen participating collections for names or similar marks.",
+      "limitation": "Coverage varies by collection. Cross-check the destination's national register."
+    },
+    {
+      "id": "ip_wipo_pat",
+      "name": "WIPO PATENTSCOPE",
+      "market": "Both",
+      "topic": "patent screening",
+      "url": "https://www.wipo.int/en/web/patentscope",
+      "access": "Public search and coverage guide",
+      "use_for": "Find published patent documents in participating collections.",
+      "limitation": "Applications are not necessarily enforceable patents. Check national status and relevant claims."
+    }
+  ]
+}
+

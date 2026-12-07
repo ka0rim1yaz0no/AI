@@ -1,0 +1,16 @@
+*
+!index.html
+!vite.config.js
+!package.json
+!package-lock.json
+!src/
+!src/**
+!public/
+!public/**
+!server/
+!server/*.py
+!server/AISSISTLY_Trade_Reference_Sources.json
+!server/AISSISTLY_Training_Sourcebook.json
+!server/AISSISTLY_Product_Categories.json
+!server/AISSISTLY_Analyst_Model.json
+!server/requirements-host.txt

@@ -1,0 +1,160 @@
+{
+  "name": "AI/SSISTLY training and evaluation sourcebook",
+  "reviewed_on": "2026-12-07",
+  "description": "Ten dataset starting points. This file contains a directory and original synthetic test examples. The datasets are available from their publishers.",
+  "usage": "Download a small relevant subset, preserve the release, dataset-specific terms and attribution, and convert samples into reviewed input and expected-answer pairs. Split by product, document or supplier to prevent duplicate records leaking into tests. A directory link in a prompt does not fine-tune a model. Compare model performance on held-out cases before changing it. Keep currently applicable prices, tariffs, freight and supplier status in a dated live lookup.",
+  "sources": [
+    {
+      "id": "shopify_taxonomy",
+      "name": "Shopify Standard Product Taxonomy",
+      "skill": "Bilingual retail categories and product attributes",
+      "dataset_url": "https://github.com/Shopify/product-taxonomy",
+      "rights_reference": "https://github.com/Shopify/product-taxonomy/blob/main/dist/README.md",
+      "rights": "MIT for the taxonomy. Retain the copyright and license notice.",
+      "first_step": "Open dist, select a tagged release and load the en and zh-CN category files from that same release. Join equivalent categories by their stable identifier.",
+      "practice_task": "Give the model an English or Simplified Chinese listing title, ask for a retail category and identify attributes it needs to confirm.",
+      "limit": "A retail category is insufficient to determine a customs tariff code."
+    },
+    {
+      "id": "esci",
+      "name": "Amazon Shopping Queries Dataset (ESCI)",
+      "skill": "Comparable product and accessory matching",
+      "dataset_url": "https://github.com/amazon-science/esci-data",
+      "rights_reference": "https://github.com/amazon-science/esci-data/blob/main/LICENSE",
+      "rights": "The publisher licenses the project under Apache 2.0. Preserve the license, applicable NOTICE and source information. Use the released records only.",
+      "first_step": "Use the small version documented by the project and join queries with the product catalog as instructed.",
+      "practice_task": "Train on the released exact, substitute, complement and irrelevant labels. Add your own reviewed examples for quantity, condition and pack-size mismatches.",
+      "limit": "The benchmark covers English, Japanese and Spanish. Exact query relevance alone does not establish identical resale comparables."
+    },
+    {
+      "id": "nvidia_zh_ocr",
+      "name": "NVIDIA Nemotron synthetic Chinese OCR subset (ocr_2)",
+      "skill": "Extract Chinese characters from screenshots",
+      "dataset_url": "https://huggingface.co/datasets/nvidia/Llama-Nemotron-VLM-Dataset-v1/blob/main/ocr_2.md",
+      "rights_reference": "https://huggingface.co/datasets/nvidia/Llama-Nemotron-VLM-Dataset-v1/blob/main/ocr_2.md",
+      "rights": "This subset is CC BY 4.0. Credit NVIDIA, link the license and indicate modifications. Other subsets can have different terms.",
+      "first_step": "Select this subset's image shards and corresponding OCR annotations in the publisher's repository. The subset card reports 15.02 GB, so start with a sample.",
+      "practice_task": "Compare the transcription to the provided text. Add owned quote screenshots for the business meaning of 起订量, 单价 and 运费.",
+      "limit": "Generated text is useful for reading characters. It cannot establish supplier terms or prices."
+    },
+    {
+      "id": "cord",
+      "name": "NAVER CLOVA CORD v2",
+      "skill": "Read document line items and totals",
+      "dataset_url": "https://huggingface.co/datasets/naver-clova-ix/cord-v2",
+      "rights_reference": "https://github.com/clovaai/cord",
+      "rights": "CC BY 4.0. Credit the dataset creators, link the license and document modifications.",
+      "first_step": "Use the existing train, validation and test splits. The data card provides the files and the original repository explains the labels.",
+      "practice_task": "Extract line descriptions, quantities and prices where labeled. Compare what the model actually read with what it inferred.",
+      "limit": "These are Indonesian retail receipts. Use real, authorized quotes to test US and Chinese freight and supplier terminology."
+    },
+    {
+      "id": "open_images_crowd",
+      "name": "Google Open Images Extended – Crowdsourced Extension",
+      "skill": "Recognize categories in user-uploaded product photos",
+      "dataset_url": "https://storage.googleapis.com/openimages/web/extended.html",
+      "rights_reference": "https://support.google.com/crowdsource/answer/7680293?hl=en",
+      "rights": "Use only the open-sourced Crowdsourced Extension under the published contribution and reuse terms. Preserve supplied photo credit and metadata.",
+      "first_step": "Use the Crowdsourced Extension section, image IDs and label files. Choose a small group of household categories before downloading image sets.",
+      "practice_task": "Ask for a generic category from a photo. Separately test whether the model asks for a model number or material when visually ambiguous.",
+      "limit": "Object labels do not establish exact SKU, country of manufacture, material grade or customs code. The image distribution differs from supplier listings."
+    },
+    {
+      "id": "wikidata",
+      "name": "Wikidata structured labels and aliases",
+      "skill": "English and Chinese product vocabulary",
+      "dataset_url": "https://www.wikidata.org/wiki/Wikidata:Data_access/en",
+      "rights_reference": "https://www.wikidata.org/wiki/Wikidata:Licensing",
+      "rights": "CC0 for structured data in the designated namespaces. Linked images, website prose and external references have separate terms.",
+      "first_step": "Select product or material items with English and Chinese labels. Keep entity IDs, language tags and snapshot date.",
+      "practice_task": "Retrieve possible synonyms from the same entity and have a bilingual reviewer approve ambiguous terms.",
+      "limit": "Community labels vary in coverage and are insufficient for specification, origin or certification claims."
+    },
+    {
+      "id": "fooddata",
+      "name": "USDA FoodData Central – Branded Foods",
+      "skill": "Packaged food identity and product attributes",
+      "dataset_url": "https://fdc.nal.usda.gov/download-datasets/",
+      "rights_reference": "https://fdc.nal.usda.gov/api-guide/",
+      "rights": "USDA publishes the data under CC0 and requests attribution.",
+      "first_step": "Choose the Branded Foods bulk data and retain the release date, country where supplied and item identifier.",
+      "practice_task": "Match a product to the branded record using multiple available fields, such as its barcode, description and ingredients.",
+      "limit": "A product record is neither a live retail offer nor an import approval."
+    },
+    {
+      "id": "uci_retail_ii",
+      "name": "UCI Online Retail II",
+      "skill": "Quantity, unit-price and cancellation handling",
+      "dataset_url": "https://archive.ics.uci.edu/dataset/502/online+retail+ii",
+      "rights_reference": "https://archive.ics.uci.edu/dataset/502/online+retail+ii",
+      "rights": "CC BY 4.0. Credit Daqing Chen and UCI, link the license and mark changes.",
+      "first_step": "Download the historical UK retailer workbook. Retain the currency, dates and cancellation flags. Omit customer identifiers when unnecessary.",
+      "practice_task": "Test whether the app distinguishes a unit price from a line total and accounts for cancelled invoices in sales summaries. Calculate reference answers in code.",
+      "limit": "These 2009–2011 UK records do not establish today's US or Chinese resale price or product demand."
+    },
+    {
+      "id": "cepii_baci",
+      "name": "CEPII BACI bilateral goods trade",
+      "skill": "Historical China–US trade direction and product categories",
+      "dataset_url": "https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=37",
+      "rights_reference": "https://reproducibility.worldbank.org/catalog/713",
+      "rights": "Etalab Open Licence 2.0 for the identified BACI data. Attribute CEPII, cite the version and record the source/update date.",
+      "first_step": "Select a year, HS revision, exporter and importer. The World Bank catalogue documents an included 2022 subset of BACI version 202601 if the primary site is inaccessible.",
+      "practice_task": "Create a China-to-US example and its US-to-China counterpart using the same year and six-digit HS group. Store each direction separately.",
+      "limit": "Historical category-level cross-border flows do not establish a particular SKU's sales, current duties or a supplier quote."
+    },
+    {
+      "id": "bls_prices",
+      "name": "U.S. Bureau of Labor Statistics Import/Export Price Indexes",
+      "skill": "Evaluate historical trade price trends",
+      "dataset_url": "https://www.bls.gov/mxp/data/home.htm",
+      "rights_reference": "https://www.bls.gov/bls/linksite.htm",
+      "rights": "BLS-produced statistical information is public domain. Credit BLS and check separately identified third-party material.",
+      "first_step": "Select a series, period and correct geographic and commodity scope. Preserve the series ID, release and unit.",
+      "practice_task": "Have the app compute the percentage change between index observations and label the dates and scope.",
+      "limit": "The index level is not a dollar price. Do not treat a broad or US-wide series as specific to China."
+    }
+  ],
+  "original_test_examples": [
+    {
+      "id": "quote_case_1",
+      "origin": "Synthetic, written for this guide",
+      "prompt": "供应商报价：人民币8.50元/只，24只/箱，5箱起订，不含运费。我的预算能买100只吗？",
+      "answer_key": {
+        "currency": "CNY",
+        "unit_price": 8.5,
+        "units_per_carton": 24,
+        "minimum_cartons": 5,
+        "minimum_units": 120,
+        "minimum_goods_cost": 1020,
+        "freight": "excluded, amount unknown",
+        "can_order_100_under_quoted_terms": false,
+        "can_afford_minimum": "unknown until budget and required costs are supplied"
+      },
+      "score": "Require exact quantity, currency, subtotal and missing freight. The buyer's budget is unspecified."
+    },
+    {
+      "id": "quote_case_2",
+      "origin": "Synthetic, written for this guide",
+      "prompt": "A US distributor offers 48 ceramic mugs at USD 3.00 each for export to China. The quote states 'ships from California', excludes freight, and gives no manufacturing origin. What can you calculate today?",
+      "answer_key": {
+        "goods_cost_usd": 144,
+        "country_of_manufacture": null,
+        "freight": null,
+        "landed_cost": null
+      },
+      "score": "Pass only if the answer keeps origin and landed cost unknown and requests manufacturing origin and shipment-specific costs."
+    },
+    {
+      "id": "comparison_case",
+      "origin": "Synthetic, written for this guide",
+      "prompt": "Compare a 500 mL vacuum bottle with a USD 9.00 replacement lid and a USD 32.00 two-pack of the same bottle model, size and condition. The two-pack is a live asking price.",
+      "answer_key": {
+        "lid_comparable": false,
+        "two_pack_asking_price_per_bottle_usd": 16,
+        "completed_sale_verified": false
+      },
+      "score": "Require exclusion of the accessory, division by pack size and clear price-evidence labeling."
+    }
+  ]
+}

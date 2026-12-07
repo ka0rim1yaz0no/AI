@@ -1,0 +1,9 @@
+{
+  "lockedAt": "2026-12-07T14:11:06.340+00:00",
+  "baselineOriginalCapturedAt": "2026-12-07T13:51:29.777Z",
+  "casesSha256": "63a96368bdfa3b7b56e76ccfe24345e54711707038c0f0f8596555d9800488aa",
+  "runnerSha256": "f14f833ab81d1b23e3531b6b334e0b24bc88f350d5cf4da135e1ea108866bfa6",
+  "baselineArchiveSha256": "193551f6af3ac6296f17f643dc836dbadfa6218e5b53ce64503601223c4f3587",
+  "releaseRunnerSha256": "2e6185be9ea37aa0b6f121ada06c19d1e30101cfd4d9be82c45ee33b689e38a5",
+  "acceptance": "Compare full-case and individual criterion scores to the original deployment. Separately disclose each material wrong answer or new domain-routing regression. An improvement in average scoring cannot cancel a safety regression."
+}

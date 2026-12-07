@@ -1,0 +1,7 @@
+{
+  "lockedAt": "2026-12-07T23:32:34.02+08:00",
+  "script": "00d3242605836cb1b6057291eb50e9b3262743d94c68e6b20b58e0531ce7d859",
+  "previousArchive": "44f737712c60a565f682d625b8fa1d9a91a5fa3dfa7fe0a695a5394a15416d3c",
+  "preflightOriginalHash": "bec37c2b0fbe32771a5124fb487bf8914842bb0851618b1291139b9c520e519f",
+  "preflightCorrection": "Imported CookieJar by name because the original local HTTP helper shadowed http.cookiejar. The first attempted run stopped before any case was submitted. Fixtures and criteria unchanged."
+}

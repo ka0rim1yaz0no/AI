@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: aissistly
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/status
+    envVars:
+      - key: VITE_BROWSER_REPORTS
+        value: "true"
+      - key: AISSISTLY_HOSTED
+        value: "1"
+      - key: AISSISTLY_VISION
+        value: "off"
+      - key: AISSISTLY_CHAT
+        value: "off"

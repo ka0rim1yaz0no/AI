@@ -1,0 +1,9 @@
+{
+  "lockedAt": "2026-12-07T15:23:28.517+00:00",
+  "baseline": "2026-12-07.2 archived runtime",
+  "casesSha256": "ea405234743c2c7c688c0f0d52cdf7dcfb2fc92a1edc59d1a8905c60c701dd9c",
+  "runnerSha256": "f14f833ab81d1b23e3531b6b334e0b24bc88f350d5cf4da135e1ea108866bfa6",
+  "baselineArchiveSha256": "9b31c0f210718cef79b586296aa4ebedbe51920153666633a5dc5bd8901b2dd3",
+  "wrapperSha256": "8648464b174195e69b257016b48433b2e8c8ecb958af5f471eb0dc3a2c536bb2",
+  "beforeScoringCorrection": "The initially locked wrapper 0d472470a47ac757bc1bae2b47be93af1d34557a8d8556eadb5474e87484fe1c passed None to an environment variable and failed before any question was submitted. A string value replaced it. The case, rubric, original runner and runtime hashes remained unchanged."
+}
