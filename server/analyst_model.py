@@ -135,6 +135,11 @@ def trained_response(payload,previous=None):
         return None
     if not eligible(prompt):
         return None
+    from reference_checks import SHIPPING_REQUEST, shipping_modes
+    if (SHIPPING_REQUEST.search(prompt) and (shipping_modes(prompt) or re.search(
+            r"\b(?:shipping|freight|carriers?)\s+(?:quotes?|companies|rates?)\b|运费报价|承运商",prompt,re.I))
+            and not re.search(r"\b(?:suppliers?|vendors?|MOQ|unit price|margin|profit|sellable|exw|fob|cif|ddp|dap)\b|供应商|工厂|单价|毛利|利润",prompt,re.I)):
+        return None
     from analyst_advice import answer_for, is_margin_followup
     intent="margin" if is_margin_followup(payload,previous) else classify(prompt)
     if not intent:

@@ -44,3 +44,12 @@ class CarrierReferences(unittest.TestCase):
         ids={c["id"] for c in r["referenceChecks"]}
         self.assertIn("freight_usps",ids)
         self.assertNotIn("freight_ems",ids)
+
+    def test_chat_routes_named_carriers_and_keeps_ocean_answers_in_scope(self):
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}):
+            parcel=conversation.respond({"query":"Compare UPS parcel shipping quotes.","direction":"CN_US"})
+            ocean=conversation.respond({"query":"Which carrier do you recommend for ocean freight from China to USA?","direction":"CN_US"})
+        self.assertEqual(parcel["referenceChecks"][0]["id"],"freight_ups")
+        self.assertIn("DHL Express, UPS and FedEx",parcel["answer"])
+        self.assertIn("Maersk, MSC, CMA CGM and COSCO",ocean["answer"])
+        self.assertNotIn("For air freight",ocean["answer"])

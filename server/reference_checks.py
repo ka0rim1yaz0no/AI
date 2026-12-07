@@ -125,6 +125,10 @@ def manual_reason(entry):
     return ""
 
 
+def shipping_modes(query):
+    return {mode for mode,pattern in (("parcel",PARCEL),("air",AIR),("ocean",OCEAN)) if pattern.search(query)}
+
+
 def reference_plan(direction, topics, query, focus=""):
     demand_route = direction
     if focus=="buyers" and re.search(r"in China|Chinese buyers|中国",query,re.I):
@@ -133,7 +137,7 @@ def reference_plan(direction, topics, query, focus=""):
         demand_route="CN_US"
     catalog=directory_entries()
     if "shipping-fees" in topics and (SHIPPING_REQUEST.search(query) or CARRIER_MENTION.search(query)):
-        modes={mode for mode,pattern in (("parcel",PARCEL),("air",AIR),("ocean",OCEAN)) if pattern.search(query)}
+        modes=shipping_modes(query)
         catalog=[e for e in [*catalog,*carrier_quote_entries()]
                  if not modes or not (services:=e.get("modes") or ORIGINAL_CARRIER_MODES.get(e["id"])) or
                  modes.intersection(services) or source_matches(e,query)]
@@ -521,6 +525,9 @@ def topic_answer(report):
             answers.append(f"{LABELS[topic]} is pending verification.")
         if topic=="shipping-fees" and SHIPPING_REQUEST.search(report.get("query","")):
             modes={mode for check in checks for mode in check.get("shippingModes",[])}
+            requested=shipping_modes(report.get("query",""))
+            if requested:
+                modes.intersection_update(requested)
             if "parcel" in modes:
                 answers.append("For parcels, check DHL Express, UPS and FedEx. " +
                                ("SF Express and China Post EMS also have China-origin rate tools." if us else
