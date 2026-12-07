@@ -61,8 +61,9 @@ BUYER_SHIPPING=re.compile(r"\b(?:buyer(?:'s)?(?: pays| paid)?|listing|domestic|o
 MARKET_SALES=re.compile(r"\b(?:listing|ebay|amazon|seller|marketplace)\b.{0,30}\b(?:sold|sales count|purchases?|units sold)\b|平台销量|商品销量",re.I)
 ONE_ORDER_PARCEL=re.compile(r"\b(?:entire|whole|full|this) order (?:in|fits in|ships in|is packed in) (?:one|1) parcel\b|\b(?:one|1) parcel for (?:the |this )?(?:entire |whole |full )?order\b",re.I)
 EARLIER_POSTAGE=re.compile(r"\b(?:published|earlier|previous|same|listed) USPS (?:base )?(?:postage|rate)\b",re.I)
-ORDER_COST_FOLLOWUP=re.compile(r"^(?:and\s+)?(?:what about|how much (?:is|for)|show me|give me|what (?:are|is))\s+(?:the |its )?"
+ORDER_COST_FOLLOWUP=re.compile(r"^(?:(?:and|please)\s+)?(?:what about|how much (?:is|for)|show me|give me|check|estimate|what (?:are|is))\s+(?:the |its )?"
                                r"(?:import tax|tax(?:es)?|dut(?:y|ies)|customs (?:charges|fees)|(?:import )?shipping|freight|landed cost)\b",re.I)
+FOLLOWUP_CHOICE=re.compile(r"^(?:please\s+)?(?:do|run|use)\s+(?:the\s+)?same\b",re.I)
 ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
 START_COST=re.compile(r"\b(?:costs?|profits?|profitable|landed|import(?:ing)?|margins?|how much (?:i|we) could make)\b|成本|利润|进口|盈利",re.I)
 ASK_TO_START=re.compile(
@@ -399,7 +400,7 @@ def with_order_scope(fields):
             for key,record in fields.items()}
 
 
-def product_intake(payload,previous=None):
+def product_intake(payload,previous=None,*,listing_url=None):
     """Start or continue a private estimate before a product identity is known."""
     prior=previous or {}
     query=payload.get("query","").strip()
@@ -407,17 +408,23 @@ def product_intake(payload,previous=None):
     pending=old and old.get("selected") is None and not old.get("candidates")
     start=wants_intake(query,bool(candidate_rows(prior)))
     legacy=not old and wants_intake(prior.get("query",""))
-    if not (start or pending or legacy):return None
-    if start or legacy:
-        original=query if start else prior["query"]
+    if not (start or pending or legacy or listing_url):return None
+    if start or legacy or not old:
+        original=prior["query"] if legacy and not start else query
         old={"awaitingProduct":True,"candidates":[],"selected":None,
-             "goal":"landed-cost" if not COST_INTENT.search(original) else "profit",
+             "goal":"profit" if COST_INTENT.search(original) or listing_url and not COST_QUESTION.search(original) else "landed-cost",
              "destination":destination_for(original,"USA" if payload["direction"]=="CN_US" else "China"),
              "channel":marketplace_channel(original),"fields":field_matches(original),"chatDirection":payload["direction"]}
     zh=bool(re.search(r"[\u3400-\u9fff]",query)) or old.get("language")=="zh"
     ask="请发商品名称、商品链接或照片。" if zh else "Send the product name, a listing link, or a photo."
+    continuing=pending or start or legacy
+    default_destination="USA" if payload["direction"]=="CN_US" else "China"
     state={**old,"awaitingProduct":True,"language":"zh" if zh else "en",
-           "destination":destination_for(query,old["destination"]),"channel":marketplace_channel(query) or old.get("channel")}
+           "destination":destination_for(query,old["destination"] if continuing else default_destination),
+           "channel":marketplace_channel(query) or (old.get("channel") if continuing else None)}
+    if listing_url and not continuing:
+        for stale in ("dossier","observations","ebayCapture"):
+            state.pop(stale,None)
     if start and not payload.get("image"):
         promise=("我会核查价格并估算到岸成本和利润。" if old["goal"]=="profit" else "我会核查价格并估算到岸成本。") if zh else (
             "I’ll check available prices and estimate landed cost and potential profit." if old["goal"]=="profit" else
@@ -427,13 +434,17 @@ def product_intake(payload,previous=None):
         return None
     if len(query)>9000:return None
     fields=field_matches(query)
-    state["fields"]={**with_order_scope(old.get("fields",{})),**fields}
+    state["fields"]={**(with_order_scope(old.get("fields",{})) if continuing else {}),**fields}
     from research import identify_image
-    from marketplace import canonical_link, request as marketplace_request
+    from marketplace import URL, canonical_link, request as marketplace_request
     from site_analysis import analyze as scan_listing, seed_for
+    from site_crawl import normalize
     source=PRODUCT_FIELD.search(query)
-    url=seed_for(query) or (canonical_link(source[1].strip()) if source and re.fullmatch(r"https?://\S+",source[1].strip(),re.I) else "")
-    name=intake_label(query)
+    url=listing_url or seed_for(query) or (canonical_link(source[1].strip()) if source and re.fullmatch(r"https?://\S+",source[1].strip(),re.I) else "")
+    name_query=URL.sub("",query) if url else query
+    name=intake_label(name_query)
+    if url and not PRODUCT_FIELD.search(name_query) and not requested_names(name_query) and COST_INTENT.search(name_query):
+        name=""
     choices=old.get("choices") or []
     ordinal=selection_index(query) if not name else None
     chosen=find_intake_choice(name,choices)
@@ -442,9 +453,32 @@ def product_intake(payload,previous=None):
     if url:
         venue=marketplace_request(query)
         if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):return None
-        listing=scan_listing({**payload,"query":url if source else query,
+        stamp=now()
+        listing=scan_listing({**payload,"query":url,"question":url,
                               "direction":"CN_US" if state["destination"]=="USA" else "US_CN"},product_page_only=True)
         if not listing:return intake_reply(payload,state,ask)
+        if listing.get("blockedUrl"):
+            address=normalize(url)
+            matched=[row for row in candidate_rows(prior) if address and row.get("recordLocator") and
+                     address in {normalize(row.get("recordUrl") or ""),normalize(row.get("productUrl") or "")} and
+                     (not name or identity(name) in (identity(row["name"]),identity(row.get("sku"))))]
+            current=old.get("selected")
+            old_rows=old.get("candidates") or []
+            selected=old_rows[current] if isinstance(current,int) and 0<=current<len(old_rows) else None
+            chosen=selected if selected in matched else matched[0] if len(matched)==1 else None
+            if not chosen and name:
+                chosen={"name":name,"kind":"user-named"}
+            if chosen:
+                same_order=selected==chosen and old.get("chatDirection")==payload["direction"]
+                if same_order:
+                    state["destination"]=destination_for(query,old.get("destination") or default_destination)
+                    state["channel"]=marketplace_channel(query) or (old.get("channel") if state["destination"]==old.get("destination") else None)
+                    same_order=old.get("destination")==state["destination"] and old.get("channel")==state["channel"]
+                return blocked_listing_estimate(payload,state,chosen,listing,stamp,zh,old if same_order else None)
+            listing["answer"]=("这家网站未开放此商品页。提供商品名称即可自动搜索其他公开来源。" if zh else
+                               "The listing couldn’t be opened. Its product name is enough to search other public sources.")
+            listing["investmentContext"]={**state,"candidates":[],"selected":None,"choices":[]}
+            return listing
         choices,sole_listing=listing_candidates(listing)
         chosen=find_intake_choice(name,choices)
         if sole_listing and not chosen and not name:chosen=choices[0]
@@ -482,6 +516,8 @@ def product_intake(payload,previous=None):
     if chosen or name:
         product=chosen or {"name":name,"kind":"user-named"}
         if chosen and chosen["kind"]=="photo candidate":product={**chosen,"kind":"user-confirmed photo candidate"}
+        if not url and prior.get("blockedUrl") and prior.get("websiteScan",{}).get("seedUrl"):
+            return blocked_listing_estimate(payload,state,product,prior,now(),zh)
         state.pop("awaitingProduct",None)
         state.pop("choices",None)
         state.update(candidates=[product],selected=0)
@@ -491,6 +527,36 @@ def product_intake(payload,previous=None):
     if fields or marketplace_channel(query) or destination_for(query,None) or NO_PRODUCT.fullmatch(query.strip(" .?!。！？")) or (choices and ordinal):
         return intake_reply(payload,state,ask)
     return None
+
+
+def blocked_listing_estimate(payload,state,product,listing,stamp,zh,previous_order=None):
+    """Look up a known item elsewhere while keeping the unavailable listing separate."""
+    from urllib.parse import urlsplit
+
+    state={**state,"candidates":[product],"selected":0}
+    for key in ("awaitingProduct","choices","dossier","observations","ebayCapture"):
+        state.pop(key,None)
+    if previous_order:
+        state["fields"]={**with_order_scope(previous_order.get("fields",{})),**state["fields"]}
+    query=payload.get("query","")
+    if COST_INTENT.search(query):state["goal"]="profit"
+    elif COST_QUESTION.search(query):state["goal"]="landed-cost"
+    result=estimate({**payload,"_freshSources":True},state,product,listing,stamp,zh,first_look=not state["fields"])
+    scan=listing["websiteScan"]
+    url=scan["seedUrl"]
+    host=urlsplit(url).hostname or url
+    skipped=scan.get("skipped") or []
+    failure=next((row for row in skipped if row.get("url")==url),skipped[0] if skipped else {})
+    reason=failure.get("reason") or scan.get("coverage",{}).get("stopReason") or "The listing could not be opened."
+    attempts=result["productEvidence"].setdefault("attempts",[])
+    if not any(attempt.get("url")==url and attempt.get("status")=="unavailable" for attempt in attempts):
+        attempts.insert(0,{"sourceName":host,"url":url,"status":"unavailable","reason":reason,"checkedAt":scan.get("checkedAt") or stamp,
+                           **{key:failure[key] for key in ("httpStatus","purpose") if failure.get(key)}})
+    result["websiteScan"]=scan
+    summary=(f"{host} 的商品页无法读取，因此改用其他公开来源核查 {product['name']}。" if zh else
+             f"The {host} listing couldn’t be opened. I checked other public records for {product['name']}.")
+    result["answer"]+=f"\n\n{summary}"
+    return result
 
 
 def capture_estimate(payload,previous=None):
@@ -553,6 +619,8 @@ def analyze(payload,previous=None):
     asks=bool(cost_ask or named_products or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
     category_rank=((previous or {}).get("marketplace") or {}).get("categoryRanking")
     if choice and (len(candidates)>1 and not category_rank or re.search(r"\b(?:product|item|option)\b|^(?:choose|select|pick|go with)\b",choice[0],re.I)):
+        asks=True
+    if candidates and index is not None and FOLLOWUP_CHOICE.search(q):
         asks=True
     if candidates and ORDER_COST_FOLLOWUP.search(q):
         cost_ask=asks=True

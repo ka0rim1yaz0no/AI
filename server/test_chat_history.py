@@ -148,7 +148,7 @@ class ChatHistoryTests(unittest.TestCase):
             self.assertEqual(selected["economicInputs"]["quantity"], 1)
             self.assertTrue(selected["investmentContext"]["quantityAssumed"])
 
-            submit("me", 4, "Tell me a short joke.")
+            submit("me", 4, "I am researching a different product for import.")
             unrelated = submit("me", 5, selection)
             reverse = submit("me", 6, selection, "US_CN")
             stranger = submit("another owner", 1, selection)
@@ -156,6 +156,60 @@ class ChatHistoryTests(unittest.TestCase):
             for result in (unrelated, reverse, stranger, other):
                 self.assertEqual(result["referencedShortlist"], [])
                 self.assertNotIn("Citrus mug", result["answer"])
+
+    def test_durable_memory_preserves_an_older_scenario_without_sending_it_externally(self):
+        first = "What profit could I get if I import Citrus mug?\nQuantity: 7\nSupplier unit price: USD 3.50"
+        private_note = "The original glaze was indigo. " + "Glaze notes " * 120
+        recent_shared = "A recent consented greeting."
+        fresh = "Product: Glass garden markers"
+
+        respond = app.respond
+
+        def execute(payload, previous):
+            query = payload["query"]
+            if query in (first, fresh):
+                return respond(payload, previous)
+            if query.startswith("Casual update") or query == private_note:
+                return {"kind":"general","answer":"Casual reply.","direction":payload["direction"]}
+            if query == recent_shared:
+                return {"kind":"general","answer":"A shared greeting reply.","modelProvider":"openai","direction":payload["direction"]}
+            reference = payload.get("_investmentReference") or {}
+            return {**answer(payload, previous), "remembered":reference.get("investmentContext",{}),
+                    "older":payload["_chatMemory"]["messages"], "external":payload["_externalHistory"]}
+
+        def submit(owner, seq, query, **extra):
+            job = app.submit(owner, turn("durable", seq, query, **extra))
+            app.PENDING.join()
+            completed = self.get(owner, job)
+            self.assertEqual(completed["status"], "done")
+            return completed["result"]
+
+        with patch.dict(os.environ, {"AISSISTLY_OFFLINE":"1"}), patch.object(app,"respond",side_effect=execute):
+            submit("me", 1, first)
+            submit("me", 2, private_note)
+            for seq in range(3, 10):
+                submit("me", seq, f"Casual update {seq}.")
+            submit("me", 10, recent_shared, allowExternalAi=True)
+            with app.GUARD:
+                app.JOBS.clear()
+            result = submit("me", 11, "What would it cost now? What glaze did I mention earlier?",allowExternalAi=True)
+            remembered = result["remembered"]
+            self.assertEqual(remembered["candidates"][remembered["selected"]]["name"], "Citrus mug")
+            self.assertEqual(remembered["fields"]["quantity"]["amount"], "7")
+            self.assertEqual(remembered["fields"]["unitPrice"]["amount"], "3.50")
+            self.assertTrue(any("original glaze was indigo" in m["content"] for m in result["older"]))
+            self.assertLessEqual(len(result["older"]), 8)
+            self.assertTrue(all(len(m["content"]) <= 420 for m in result["older"]))
+            self.assertFalse(set(m["content"] for m in result["older"]) & set(m["content"] for m in result["context"] if m["role"]=="user"))
+            self.assertEqual([m["content"] for m in result["external"]], [recent_shared,"A shared greeting reply."])
+
+            submit("me", 12, fresh)
+            historical = submit("me", 13, "What would it cost now?", contextTurnId="10")
+            self.assertEqual(historical["remembered"]["candidates"][0]["name"], "Citrus mug")
+            self.assertNotIn(fresh, str(historical["older"])+str(historical["context"]))
+            self.assertEqual(historical["external"], [])
+            stranger = submit("another-owner", 1, "What would it cost now? What glaze did I mention earlier?")
+            self.assertEqual((stranger["remembered"],stranger["older"],stranger["external"]), ({},[],[]))
 
     def test_active_turn_bounds_and_idempotent_retries(self):
         release = threading.Event()

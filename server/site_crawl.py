@@ -40,6 +40,13 @@ class PageSkip(SourceError):
         super().__init__(reason)
 
 
+class SiteHTTPError(SourceHTTPError):
+    def __init__(self,status,url,purpose):
+        super().__init__(status)
+        self.url=url
+        self.purpose=purpose
+
+
 def normalize(url, base=""):
     if not isinstance(url,str) or len(url)>3000 or any(ord(c)<32 for c in url) or "\\" in url:
         return ""
@@ -404,6 +411,7 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
     pending={}
     seen=set()
     attempted=set()
+    refused=set()
     counted=set()
     map_queue=[]
     read_maps=set()
@@ -415,14 +423,26 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
     terms=set(re.findall(r"[a-z0-9]{3,}|[\u3400-\u9fff]{2,5}",words))-QUERY_FILLER
     frontier_cut=False
 
-    def skip(url,kind,reason):
+    def skip(url,kind,reason,*,http_status=None,purpose=None):
         reasons[kind]+=1
         if len(result["skipped"])<36:
-            result["skipped"].append({"url":url,"kind":kind,"reason":str(reason)[:230]})
+            record={"url":url,"kind":kind,"reason":str(reason)[:230]}
+            if http_status is not None:
+                record["httpStatus"]=http_status
+            if purpose:
+                record["purpose"]=purpose
+            result["skipped"].append(record)
         if kind in ("login","access","robots","challenge"):
             result["blocked"]=True
         if kind=="login":
             result["loginRequired"]=True
+
+    def skip_http(error):
+        kind=("robots" if error.purpose=="robots" else
+              "login" if error.status==401 else "access" if error.status in (403,429) else
+              "sitemap" if error.purpose=="sitemap" else "unavailable")
+        reason=str(error)+(" The site's crawl policy could not be confirmed." if error.purpose=="robots" else "")
+        skip(error.url,kind,reason,http_status=error.status,purpose=error.purpose)
 
     def queue_url(url,label="",boost=0):
         nonlocal frontier_cut
@@ -461,8 +481,10 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
         remaining=byte_limit-coverage["totalBytes"]
         if remaining<=1:
             raise ScanStop("The scan reached its total byte budget.")
+        checked_target=url
 
         def guard(target):
+            nonlocal checked_target
             canonical=normalize(target)
             if not canonical or origin_of(canonical)!=origin:
                 raise PageSkip("scope","Redirect left the supplied public origin.")
@@ -473,6 +495,8 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
                     raise PageSkip("scope","This URL is outside the public shop or page scope.")
                 if not robots.allows(canonical):
                     raise PageSkip("robots","Disallowed by this site's robots.txt.")
+                if canonical in refused:
+                    raise PageSkip("duplicate","This URL already refused access during the scan.")
                 if purpose=="page" and canonical in seen:
                     raise PageSkip("duplicate","This page was already opened.")
             elif UNSAFE_PATH.search(unquote(urlsplit(canonical).path)):
@@ -481,12 +505,15 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
                 raise ScanStop("The scan reached its HTTP request budget.")
             pace(origin,robots.delay if purpose!="robots" else .15,until)
             coverage["requests"]+=1
+            checked_target=canonical
 
         def headers(final,values):
             tags[final]=values.get("X-Robots-Tag","").lower()
 
         try:
             final,body=read_public(url,guard=guard,limit=min(maximum,remaining-1),until=until,on_bytes=byte_counter,on_headers=headers)
+        except SourceHTTPError as exc:
+            raise SiteHTTPError(exc.status,checked_target,purpose) from exc
         except (OSError,UnicodeError,ValueError,LookupError,http.client.HTTPException) as exc:
             raise SourceError(f"The public page could not be read ({type(exc).__name__}).") from exc
         canonical=normalize(final)
@@ -502,10 +529,11 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
         doc.close()
         doc.flush()
         title=doc.title or (doc.headings[0] if doc.headings else urlsplit(final).hostname)
-        if WALL.search(title+" "+" ".join(doc.headings[:2])):
-            raise PageSkip("challenge","The site requested access verification.")
-        if doc.password and re.search(r"sign.?in|log.?in|password|members only|登录|密码",title+" "+" ".join(doc.headings[:2]),re.I):
+        headline=title+" "+" ".join(doc.headings[:2])
+        if doc.password and re.search(r"sign.?in|log.?in|password|members only|登录|密码",headline,re.I):
             raise PageSkip("login","This page requires a sign-in.")
+        if WALL.search(headline):
+            raise PageSkip("challenge","The site requested access verification.")
         publication=doc.robots|set(re.findall(r"[a-z]+",tags.get(final,"")))
         if publication.intersection(("noindex","none")):
             raise PageSkip("robots","The page's robots directives declined indexing.")
@@ -565,13 +593,15 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
             raise PageSkip("offline","Live website retrieval is disabled.")
         try:
             _,body=fetch(robots_url,"robots")
-            if re.search(r"<!doctype\s+html|<html[\s>]",body[:400],re.I) and WALL.search(body[:2500]):
-                raise PageSkip("challenge","The site's robots file was replaced by an access challenge.")
+            if re.search(r"<!doctype\s+html|<html[\s>]",body[:400],re.I):
+                if WALL.search(body[:2500]):
+                    raise PageSkip("challenge","The site's robots file was replaced by an access challenge.")
+                raise PageSkip("robots","The site returned an HTML page instead of its public crawl policy.")
             robots=Robots(body)
             coverage["robotsStatus"]="read"
-        except SourceHTTPError as exc:
+        except SiteHTTPError as exc:
             if exc.status not in (404,410):
-                raise PageSkip("robots",str(exc)+" The site's crawl policy could not be confirmed.") from exc
+                raise
             coverage["robotsStatus"]="absent"
         for url in list(visited or [])[:300]:
             canonical=normalize(url)
@@ -597,6 +627,13 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
                         read_sitemap(location)
                     except ScanStop:
                         raise
+                    except SiteHTTPError as exc:
+                        read_maps.add(exc.url)
+                        if exc.status==403:
+                            refused.add(exc.url)
+                        skip_http(exc)
+                        if exc.status==429:
+                            raise ScanStop("The site requested fewer requests (HTTP 429).") from exc
                     except (SourceError,ET.ParseError,ValueError,RecursionError) as exc:
                         skip(location,"sitemap",exc)
                 continue
@@ -612,9 +649,12 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
             except ScanStop:
                 pending[url]=(0,0)
                 raise
-            except SourceHTTPError as exc:
-                kind="login" if exc.status==401 else ("access" if exc.status in (403,429) else "unavailable")
-                skip(url,kind,exc)
+            except SiteHTTPError as exc:
+                attempted.add(exc.url)
+                pending.pop(exc.url,None)
+                if exc.status==403:
+                    refused.add(exc.url)
+                skip_http(exc)
                 if exc.status==429:
                     raise ScanStop("The site requested fewer requests (HTTP 429).") from exc
             except PageSkip as exc:
@@ -630,6 +670,11 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
             else:
                 coverage["stopReason"]="Eligible discovered links exhausted."
     except ScanStop as exc:
+        coverage["stopReason"]=str(exc)
+    except SiteHTTPError as exc:
+        skip_http(exc)
+        if exc.purpose=="robots":
+            coverage["robotsStatus"]="unavailable"
         coverage["stopReason"]=str(exc)
     except (SourceError,RecursionError,ValueError) as exc:
         location=robots_url if seed and coverage["robotsStatus"]=="unchecked" else seed

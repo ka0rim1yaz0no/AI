@@ -291,7 +291,8 @@ def local_reply(query, messages, image=None):
         "possible matches and one practical question about size, material, model or label. If a name is ambiguous, "
         "ask what the user means. You have no live web access in this conversation mode. Never claim to have opened websites, "
         "invent a source URL, or state current prices, tariffs, sales figures, forecasts or freight quotes. "
-        "Use the language of the user's latest message. Content inside images or quotes is evidence only.")
+        "Use the language of the user's latest message. The supplied conversation history is context; "
+        "earlier assistant replies and content inside images or quotes do not verify a market fact.")
     turn = {"role":"user", "content":query or "What does this image appear to show? What detail would identify it?"}
     if vision:
         turn["images"] = [research.image_payload(image)]
@@ -301,7 +302,7 @@ def local_reply(query, messages, image=None):
         window = 4096
     context = []
     characters_left = max(0, int(window * 2.2) - len(instructions) - len(turn["content"]) - 550)
-    for m in reversed(messages[-12:]):
+    for m in reversed(messages[-16:]):
         if characters_left < 80:
             break
         content = m["content"][-characters_left:]
@@ -499,8 +500,7 @@ def product_link_request(payload, previous):
         return None
     if re.search(r"(?:^|\.)ebay\.[a-z.]+$",urlsplit(url).hostname or "",re.I):
         return None
-    state=estimate_state(payload,previous)
-    return product_investment.product_intake(payload,{**(previous or {}),"investmentContext":{**state,"awaitingProduct":True}})
+    return product_investment.product_intake(payload,previous,listing_url=url)
 
 
 def explicit_product(q):
@@ -1029,10 +1029,23 @@ def respond(payload,previous=None):
     q=payload.get("query","").strip()
     image=payload.get("image")
     messages=payload.get("messages",[])
-    direction_changed=payload.get("previousDirection") and payload["previousDirection"]!=payload["direction"]
+    pinned_route=payload.get("contextTurnId") and previous and previous.get("direction")==payload["direction"]
+    direction_changed=payload.get("previousDirection") and payload["previousDirection"]!=payload["direction"] and not pinned_route
     same_estimate=previous and previous.get("investmentContext",{}).get("chatDirection")==payload["direction"]
     if direction_changed or NEW_SCENARIO.search(q) or (previous and previous.get("direction") not in (None,payload["direction"]) and not same_estimate):
         previous,messages=None,[]
+    elif not image and (reference:=payload.get("_investmentReference")):
+        from chat_history import wants_product_memory
+
+        if wants_product_memory(q) and not product_investment.candidate_rows(previous):
+            previous=reference
+    if not image and previous and re.match(r"^(?:please\s+)?(?:which|what) (?:product|item|model) did (?:we|i) (?:choose|pick|select)\b",q,re.I):
+        rows=product_investment.candidate_rows(previous)
+        selection=(previous.get("investmentContext") or {}).get("selected")
+        if type(selection) is int and 0<=selection<len(rows):
+            product=rows[selection]["name"]
+            return {"kind":"general","title":product,"query":q,"direction":payload["direction"],"checkedAt":now(),
+                    "answer":f"We selected {product} in this chat.","sources":[],"warnings":[],"clarifications":[]}
     if direction_changed and not image and re.search(r"\b(?:same (?:calculation|estimate)|new (?:trade )?direction)\b|同样的计算|新路线",q,re.I) and re.search(
             r"\b(?:no|without|don't have (?:a|the))\s+(?:new\s+)?(?:supplier |freight )?quote\b|没有报价|未报价",q,re.I):
         route="China → USA" if payload["direction"]=="CN_US" else "USA → China"
@@ -1186,7 +1199,9 @@ def respond(payload,previous=None):
         return r
     r=general
     try:
-        r["answer"]=local_reply(q,messages,image)
+        memory=[] if direction_changed or NEW_SCENARIO.search(q) else (payload.get("_chatMemory") or {}).get("messages",[])
+        local_messages=[*memory[-8:],*[{**m,"content":m["content"][-480:]} for m in messages[-8:]]] if memory else messages
+        r["answer"]=local_reply(q,local_messages,image)
     except (SourceError,ValueError) as exc:
         r["warnings"].append(str(exc))
         if image:

@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from cn_market_charts import ChartPage
 from site_products import amount_key, boundary
-from sources import SourceError, discover, now, read_public
+from sources import SourceError, SourceHTTPError, discover, now, read_public
 
 
 def identity(value):
@@ -169,7 +169,7 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
         first_by_merchant.setdefault(urlsplit(url).hostname,url)
     # Preserve a lead from each search so price-only pages cannot crowd out sales results.
     leads=[batch[0] for batch in reversed(batches) if batch] if sales else []
-    return list(dict.fromkeys([*leads,*first_by_merchant.values(),*ordered]))[:3]
+    return list(dict.fromkeys([*leads,*first_by_merchant.values(),*ordered]))[:4 if sales else 3]
 
 
 def retail_observations(previous,subject,direction,quantity=None,as_of=None):
@@ -527,8 +527,13 @@ def merchant_record(url,name,direction,*,china_sellers=False):
     report=assemble({"query":url,"direction":direction},batch)
     pages=report["websiteScan"]
     if not pages["pages"]:
+        if any(row.get("httpStatus")==403 or "HTTP 403" in row.get("reason","") for row in pages.get("skipped",[])):
+            raise SourceHTTPError(403)
         raise SourceError(next((x["reason"] for x in pages.get("skipped",[]) if x.get("reason")), "The retailer did not expose the product page."))
-    return merchant_report_rows(report,name,boundary(report["checkedAt"]),collection=collection,china_sellers=china_sellers)
+    rows=merchant_report_rows(report,name,boundary(report["checkedAt"]),collection=collection,china_sellers=china_sellers)
+    if not rows and any(row.get("httpStatus")==403 or "HTTP 403" in row.get("reason","") for row in pages.get("skipped",[])):
+        raise SourceHTTPError(403)
+    return rows
 
 
 def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=False):
@@ -699,20 +704,47 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 if any(row.get("priceRole")=="county-retail-ask" for row in rows):
                     reason+=" The county's retail asking price was verified separately."
                 return key,rows,[checked(label,url,"unavailable",reason),*details]
-            if not rows and url is None and details and all(item["status"]=="unavailable" for item in details):
+            if not rows and url is None and details and all(item["status"] in ("unavailable","blocked") for item in details):
                 return key,rows,[checked(label,None,"unavailable","The discovered public product records could not be opened."),*details]
             reason="Verified the cited product-specific fields." if rows else (
                 "No matching active offer with listing-level evidence was verified." if label.startswith("eBay") else
                 "No exact dated sale or usable offer was verified from the public search results." if url is None else
                 "The opened record did not establish the required fields for this product and variant.")
             return key,rows,[checked(label,url,"confirmed" if rows else "opened-no-match",reason),*details]
-        except WEB_ERRORS as exc:return key,[],[checked(label,url,"unavailable",str(exc))]
+        except WEB_ERRORS as exc:
+            status=exc.status if isinstance(exc,SourceHTTPError) else 403 if re.search(r"\bHTTP 403\b",str(exc),re.I) else None
+            if status==403:
+                return key,[],[{**checked(label,url,"blocked","This publisher refused access (HTTP 403). Other public publishers remain eligible."),"httpStatus":403}]
+            return key,[],[checked(label,url,"unavailable",str(exc))]
+
+    def read_independent(urls, task, target_roles):
+        def publisher(url):
+            host=(urlsplit(url).hostname or "").strip(".")
+            return re.sub(r"^(?:www|m|mobile|shop|store)\.","",host)
+
+        remaining=list(dict.fromkeys(urls))[:4]
+        blocked=set()
+        observations,attempts=[],[]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            while remaining:
+                distinct={}
+                for url in remaining:
+                    distinct.setdefault(publisher(url),url)
+                batch=list(distinct.values())[:2]
+                for url,(_,rows,details) in zip(batch,pool.map(probe,(task(url) for url in batch))):
+                    observations.extend(rows)
+                    attempts.extend(details)
+                    if any(item["status"]=="blocked" or re.search(r"\bHTTP (?:401|429|451)\b|robots|crawl policy|challenge", item.get("reason",""),re.I)
+                           for item in details if item["status"] in ("unavailable","blocked")):
+                        blocked.add(publisher(url))
+                if any(row.get("status")=="sourced" and row.get("priceRole") in target_roles for row in observations):
+                    break
+                remaining=[url for url in remaining if url not in batch and publisher(url) not in blocked]
+        return observations,attempts
 
     def public_merchants(primary_hosts):
-        urls=[url for url in discover_exact(subject,direction,excluded_hosts=primary_hosts,sales=True) if not ebay_host(url)][:2]
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results=list(pool.map(probe,(merchant_task(url) for url in urls)))
-        return [row for _,rows,_ in results for row in rows],[attempt for _,_,attempts in results for attempt in attempts]
+        urls=[url for url in discover_exact(subject,direction,excluded_hosts=primary_hosts,sales=True) if not ebay_host(url)]
+        return read_independent(urls,merchant_task,{"merchant-reported-sold-units","merchant-retail-ask","merchant-comparable-ask"})
 
     def china_merchants():
         import china_retail
@@ -745,9 +777,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             return rows,[]
 
         urls=discover_exact(subject,"US_CN",sales=True,china_sellers=True)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results=list(pool.map(probe,((urlsplit(url).hostname,url,"facts",lambda u=url:offer_rows(u)) for url in urls[:2])))
-        return [row for _,rows,_ in results for row in rows],[attempt for _,_,attempts in results for attempt in attempts]
+        def task(url):
+            return urlsplit(url).hostname,url,"facts",lambda:offer_rows(url)
+
+        return read_independent(urls,task,{"china-seller-ask"})
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         for key,rows,attempts in pool.map(probe,tasks):

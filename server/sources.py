@@ -14,6 +14,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, ProxyHandler, build_opener
 import xml.etree.ElementTree as ET
@@ -338,6 +339,8 @@ def local_json(url, payload=None, timeout=5, *, slot_wait=None):
                 if len(raw) > 1_500_000:
                     raise SourceError("The local adapter returned more than 1.5 MB.")
                 return json.loads(raw)
+    except HTTPError as exc:
+        raise SourceHTTPError(exc.code) from exc
     except (OSError, ValueError) as exc:
         raise SourceError(f"The local service did not answer ({type(exc).__name__}).") from exc
 
@@ -353,8 +356,13 @@ def discover(query, language, *, limit=3):
     engine = os.getenv("AISSISTLY_SEARXNG_URL", "").strip()
     if engine:
         params = urlencode({"q": query, "format": "json", "language": language})
-        result = local_json(engine.rstrip("/") + "/search?" + params)
-        return [r.get("url", "") for r in result.get("results", [])[:limit] if isinstance(r, dict)]
+        try:
+            result = local_json(engine.rstrip("/") + "/search?" + params)
+        except SourceHTTPError as exc:
+            if exc.status != 403:
+                raise
+        else:
+            return [r.get("url", "") for r in result.get("results", [])[:limit] if isinstance(r, dict)]
     location = "cn-zh" if language.startswith("zh") else "us-en"
     _, body = public("https://html.duckduckgo.com/html/?" + urlencode({"q": query, "kl": location}))
     page = Page()

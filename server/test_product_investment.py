@@ -439,6 +439,49 @@ class ProductInvestment(unittest.TestCase):
         self.assertIn("1. Nikon F3",missing["answer"])
         self.assertNotIn("quote",missing["answer"].casefold())
 
+    def test_blocked_listing_research_uses_only_a_supplied_label_or_the_exact_saved_listing(self):
+        from product_investment import product_intake
+        from test_site_crawl import Publisher, SHOP
+
+        source=SHOP+"/products/olive-nb-14"
+        unknown=SHOP+"/products/unverified-name-in-path"
+        publisher=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /",source:403,unknown:403})
+        known={"name":"Olive notebook", "kind":"record", "sku":"NB-14", "productUrl":source,
+               "recordUrl":source,"recordLocator":"Product.name","checkedAt":"2026-12-08T00:00:00Z"}
+        previous={"direction":"CN_US","investmentContext":{"candidates":[known],"selected":0,"destination":"USA",
+                  "chatDirection":"CN_US","channel":None,"goal":"profit",
+                  "fields":{"quantity":{"amount":"3","currency":"units","text":"Quantity: 3"}}}}
+        dossier=lambda *_args,**_kwargs:{"observations":[],"facts":[],"attempts":[],"summary":[]}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("site_crawl.read_public",side_effect=publisher), \
+             patch("site_crawl.pace"),patch("evidence_prices.product_evidence",side_effect=dossier) as lookup, \
+             patch("investment_checks.lookup",return_value=([],"Currency fixture")):
+            recovered=product_intake({"query":"What is the import cost? "+source,"direction":"CN_US"},previous,listing_url=source)
+            supplied=product_intake({"query":"Product: Cedar notebook\n"+unknown,"direction":"CN_US"},previous,listing_url=unknown)
+            lacking=product_intake({"query":"What is the import cost? "+unknown,"direction":"CN_US"},previous,listing_url=unknown)
+            later_label=product_intake({"query":"Canvas notebook","direction":"CN_US"},lacking)
+        self.assertEqual(lookup.call_count,3)
+        self.assertEqual(lookup.call_args_list[0].args[1],known)
+        self.assertEqual(lookup.call_args_list[1].args[1],{"name":"Cedar notebook","kind":"user-named"})
+        self.assertEqual(recovered["economicInputs"]["quantity"],3)
+        self.assertEqual(supplied["economicInputs"]["quantity"],1)
+        self.assertEqual(recovered["productEvidence"]["attempts"][0]["status"],"unavailable")
+        self.assertIn("HTTP 403",recovered["productEvidence"]["attempts"][0]["reason"])
+        self.assertIn("other public records for Olive notebook",recovered["answer"])
+        self.assertTrue(lacking["blockedUrl"])
+        self.assertIsNone(lacking["investmentContext"]["selected"])
+        self.assertNotIn("unverified-name-in-path",lacking["answer"])
+        self.assertEqual(later_label["productCandidates"][0]["name"],"Canvas notebook")
+        self.assertEqual(later_label["productEvidence"]["attempts"][0]["url"],unknown)
+        self.assertEqual(publisher.read.count(source),1)
+
+    def test_anchored_choices_and_cost_followups_use_the_previous_product(self):
+        previous={"kind":"trade","direction":"CN_US","productCandidates":[{"name":"Ceramic mug"},{"name":"Wool travel pouch"}]}
+        result=ask("Do the same for product 1",previous)
+        self.assertEqual(result["productEvidence"]["subject"],"Ceramic mug")
+        shipping=ask("Check shipping and taxes for the one we chose",result)
+        self.assertEqual(shipping["productEvidence"]["subject"],"Ceramic mug")
+        self.assertEqual(shipping["investmentContext"]["goal"],"landed-cost")
+
     def test_evidence_lookup_uses_current_named_subject_rechecks_and_reuses_for_quote_math(self):
         dossier={"observations":[],"facts":[],"attempts":[],"summary":["Matched reference X."],"nextStep":"Confirm quote."}
         with patch("evidence_prices.product_evidence",return_value=dossier) as lookup:

@@ -2,9 +2,20 @@ import unittest
 from unittest.mock import patch
 
 from evidence_prices import acceptable_model, discover_exact, merchant_search_identity, merchant_url, sales_search_identity
+from sources import SourceHTTPError, discover
 
 
 class MerchantDiscovery(unittest.TestCase):
+    def test_search_provider_403_uses_an_independent_public_search(self):
+        other="https://retailer.example/products/dewalt-dcd791"
+        with patch.dict("os.environ",{"AISSISTLY_SEARXNG_URL":"http://127.0.0.1:8888"}), \
+             patch("sources.local_json",side_effect=SourceHTTPError(403)) as preferred, \
+             patch("sources.public",return_value=("https://html.duckduckgo.com/html/",f'<a class="result__a" href="{other}">item</a>')) as alternate:
+            self.assertEqual(discover("DeWalt DCD791","en-US"),[other])
+        preferred.assert_called_once()
+        alternate.assert_called_once()
+        self.assertIn("duckduckgo.com",alternate.call_args.args[0])
+
     def test_catalog_name_searches_carry_public_identity_only(self):
         self.assertEqual(merchant_search_identity("DeWalt DCD791"),'"DeWalt" "DCD791"')
         self.assertEqual(merchant_search_identity("Casio F91W"),'"Casio" "F91W"')

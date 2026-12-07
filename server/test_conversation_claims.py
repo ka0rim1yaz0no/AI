@@ -20,6 +20,15 @@ class CommercialEvidence(unittest.TestCase):
         self.enterContext(patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}))
         self.enterContext(patch("trend_roundup.check_charts",return_value=([],[])))
 
+    def test_local_chat_receives_older_context_with_recent_dialogue(self):
+        early=[{"role":"user","content":"For my pottery, I picked a matte blue finish."},
+               {"role":"assistant","content":"You picked matte blue."}]
+        recent=[{"role":"user","content":"Can you write a greeting?"},{"role":"assistant","content":"Hello there."}]
+        with patch("conversation.local_reply",return_value="You picked matte blue.") as reply:
+            answer=ask("Remind me what I said about the finish earlier.",messages=recent,_chatMemory={"messages":early})
+        self.assertEqual(answer["answer"],"You picked matte blue.")
+        self.assertEqual(reply.call_args.args[1],early+recent)
+
     def test_seller_claim_is_attributed_without_treating_user_text_as_proof(self):
         with patch("conversation.local_reply",side_effect=AssertionError("Never ask the model to confirm a seller’s claim")):
             for q in ("The seller says this model sold 60,000 units last week. Can you confirm?",

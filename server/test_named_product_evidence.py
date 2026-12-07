@@ -259,6 +259,32 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual((comparable["variant"],comparable["value"],comparable["recordUrl"]),(title,"USD 159.99",item))
         self.assertFalse(comparable["useForCost"])
 
+    def test_refused_product_source_moves_to_independent_publisher(self):
+        from sources import SourceHTTPError
+
+        name="DeWalt DCD791"
+        stamp=ep.now()
+        blocked="https://www.blocked.example/products/dewalt-dcd791"
+        alias="https://m.blocked.example/products/dewalt-dcd791"
+        empty="https://empty.example/products/dewalt-dcd791"
+        valid="https://retailer.example/products/dewalt-dcd791"
+        row={"priceRole":"merchant-retail-ask","variant":name,"status":"sourced","value":"USD 120.00",
+             "recordUrl":valid,"checkedAt":stamp,"recordLocator":"Product.Offer.price"}
+
+        def read(url,*args,**kwargs):
+            if url==blocked:
+                raise SourceHTTPError(403)
+            if url==alias:
+                self.fail("A second address for the publisher that refused access must not be tried")
+            return [row] if url==valid else []
+
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("evidence_prices.discover_exact",return_value=[blocked,alias,empty,valid]), \
+             patch("evidence_prices.merchant_record",side_effect=read),patch("ebay_auto.configured",return_value=False):
+            report=ep.product_evidence({},name,"CN_US",as_of=stamp)
+        self.assertEqual(report["observations"],[row])
+        refusal=next(check for check in report["attempts"] if check["url"]==blocked)
+        self.assertEqual((refusal["status"],refusal["httpStatus"]),("blocked",403))
+
     def test_saved_county_sales_keep_original_check_with_a_fresh_price(self):
         import county_sales
 

@@ -6,6 +6,18 @@ import secrets
 from datetime import datetime, timezone
 
 
+RECENT_TURNS = 6
+MAX_CHAT_TURNS = 80
+MEMORY_TURNS = 4
+MEMORY_CHARS = 420
+RECALL = re.compile(r"\b(?:earlier|previous(?:ly)?|original(?:ly)?|before|first (?:ask|say|mention)|remember|recap|summari[sz]e (?:this|our) chat)\b|之前|前面|先前|还记得|回顾", re.I)
+PRODUCT_REFERENCE = re.compile(r"\b(?:it|this|that|them|the (?:one|item|product|model|order)|we (?:chose|picked|selected)|same|earlier|previous)\b|这款|那款|之前|之前选|先前|前面", re.I)
+PRODUCT_TOPIC = re.compile(r"\b(?:products?|items?|models?|sku|profit|margin|costs?|price|shipping|delivery|freight|dut(?:y|ies)|tax(?:es)?|charges|supplier)\b|商品|产品|型号|利润|成本|价格|运费|关税|供应商", re.I)
+COMMERCE_TOPIC = re.compile(r"\b(?:import|export|landed costs?|profit margin|shipping rate|tariffs?|market trends?|wholesale|supplier|products? to (?:buy|sell|import))\b|进口|出口|关税|到岸成本|供应商|利润率", re.I)
+RESET_TOPIC = re.compile(r"\b(?:another|different|new|unrelated|separate) (?:product|item|sku|scenario|order)\b|换(?:一款|个商品|个产品)|另(?:一款|一个)(?:商品|产品|订单)|新(?:的)?(?:商品|产品|方案)", re.I)
+COMMON_WORDS = frozenset("about also and are can choose chose could did does earlier first from had have how item latest like may much one our over please previous price product question remember same should some tell than that the their them then there these they this those was were what when where which who why will with would you your".split())
+
+
 class Problem(Exception):
     def __init__(self, code, message, *, retry_after=None):
         self.code = code
@@ -195,7 +207,7 @@ def create_turn(db, owner, data, payload, capacity):
         size = len(raw.encode())
         if totals[0] >= 600 or totals[1] + size > 96*1024**2:
             raise Problem(507, "Workspace chat storage is full. Delete an earlier chat to continue.")
-        if (totals[2] or 0) >= 80 or (totals[3] or 0) + size > 24*1024**2:
+        if (totals[2] or 0) >= MAX_CHAT_TURNS or (totals[3] or 0) + size > 24*1024**2:
             raise Problem(507, "This chat reached its history limit. Start a new chat to continue.")
         seq = (totals[2] or 0) + 1
         db.execute("""INSERT INTO chat_turns(owner,chat,id,job,seq,direction,status,fingerprint,request,created,updated,stored_bytes)
@@ -203,6 +215,83 @@ def create_turn(db, owner, data, payload, capacity):
                    (owner,chat,turn,key,seq,request["direction"],signature,raw,timestamp,timestamp,size))
     db.execute("UPDATE chats SET updated=?,direction=? WHERE owner=? AND id=?", (timestamp,payload["direction"],owner,chat))
     return {"id":key, "chatId":chat, "turnId":turn, "status":"queued"}, True
+
+
+def wants_product_memory(query):
+    from product_investment import ORDER_COST_FOLLOWUP, REQUEST_LESSON, refers_to_estimate, selection_index
+
+    if RESET_TOPIC.search(query) or REQUEST_LESSON.search(query):
+        return False
+    return bool(refers_to_estimate(query) or ORDER_COST_FOLLOWUP.search(query) or
+                PRODUCT_TOPIC.search(query) and (PRODUCT_REFERENCE.search(query) or selection_index(query) is not None) or
+                re.search(r"\b(?:do|use) the same\b",query,re.I) and selection_index(query) is not None)
+
+
+def memory_words(text):
+    words = re.findall(r"[^\W\d_][\w'-]{2,}", str(text or "").casefold())
+    return set(words[:250]) - COMMON_WORDS
+
+
+def memory_rows(db, owner, row, before):
+    # SQLite returns short text and scope flags. Report bodies are fetched only for a selected reference.
+    return db.execute("""SELECT seq,
+      substr(json_extract(request,'$.query'),1,1800) AS question,
+      substr(CASE WHEN json_type(request,'$.attachmentName')='text' OR json_type(request,'$.image')='text'
+                  THEN COALESCE(json_extract(request,'$.displayQuery'),'Attachment')
+                  ELSE json_extract(request,'$.query') END,1,?) AS excerpt,
+      substr(json_extract(result,'$.answer'),1,?) AS answer,
+      json_extract(result,'$.kind') AS kind,
+      (json_type(result,'$.marketplace')='object' OR json_type(result,'$.trendRoundup')='object' OR
+       json_type(result,'$.websiteScan')='object') AS market_scope,
+      (json_array_length(result,'$.investmentContext.candidates')>0 OR json_array_length(result,'$.productCandidates')>0 OR
+       json_array_length(result,'$.trendRoundup.records')>0 OR json_array_length(result,'$.websiteScan.products')>0 OR
+       json_type(result,'$.launchResearch')='object' OR json_type(result,'$.productCategory')='object' OR
+       json_type(result,'$.economicInputs')='object') AS has_product
+      FROM chat_turns WHERE owner=? AND chat=? AND seq<? AND result IS NOT NULL
+      AND seq>COALESCE((SELECT MAX(seq) FROM chat_turns WHERE owner=? AND chat=? AND seq<? AND direction<>?),0)
+      ORDER BY seq DESC LIMIT ?""", (MEMORY_CHARS,MEMORY_CHARS,owner,row["chat"],before,owner,row["chat"],before,row["direction"],MAX_CHAT_TURNS))
+
+
+def older_excerpts(history, query, recent_sequences):
+    older = [past for past in history if past["seq"] not in recent_sequences and past["excerpt"] and past["answer"]]
+    terms = memory_words(query)
+    scored = [(len(terms & memory_words(past["excerpt"]))*2 + len(terms & memory_words(past["answer"])),past) for past in older]
+    chosen = [past for score, past in sorted(scored,key=lambda pair:(pair[0],pair[1]["seq"]),reverse=True) if score]
+    if RECALL.search(query):
+        # Retain the start and the last substantive older exchange for vague requests such as “what did I say earlier?”
+        seen = {past["seq"] for past in chosen}
+        for past in (older[-1:] + older[:1]):
+            if past["seq"] not in seen:
+                chosen.append(past)
+                seen.add(past["seq"])
+    return [message for past in sorted(chosen[:MEMORY_TURNS],key=lambda item:item["seq"])
+            for message in ({"role":"user","content":past["excerpt"]},{"role":"assistant","content":past["answer"]})]
+
+
+def remembered_product(db, owner, row, payload, history, previous, reference):
+    from product_investment import SUGGESTION_HEADING, SUGGESTION_INTENT, candidate_rows, keeps_product_context
+
+    direction_changed = payload.get("previousDirection") not in (None,row["direction"])
+    if payload.get("image") or direction_changed and reference is None or not wants_product_memory(payload["query"]):
+        return None
+    for index, past in enumerate(history):
+        question = past["question"] or ""
+        structured = index == 0 or past["has_product"]
+        suggested = past["kind"] == "general" and (SUGGESTION_INTENT.search(question) or SUGGESTION_HEADING.search(past["answer"] or ""))
+        if structured or suggested:
+            if index == 0 and previous is not None:
+                report = previous
+            else:
+                record = db.execute("SELECT result FROM chat_turns WHERE owner=? AND chat=? AND seq=? AND direction=?",
+                                    (owner,row["chat"],past["seq"],row["direction"])).fetchone()
+                report = json.loads(record["result"]) if record and record["result"] else None
+            if candidate_rows(report):
+                return report if report is not previous else None
+        if RESET_TOPIC.search(question) or ((past["market_scope"] or past["kind"] != "general" or COMMERCE_TOPIC.search(question))
+                                            and not (keeps_product_context(question) or wants_product_memory(question))):
+            # An unrelated trade request starts a new investigation. A casual detour does not change the previous product.
+            break
+    return None
 
 
 def start(db, owner, job_id):
@@ -216,9 +305,7 @@ def start(db, owner, job_id):
     messages = []
     external_history=[]
     previous = None
-    investment_reference=None
-    from product_investment import candidate_rows, keeps_product_context, refers_to_estimate
-    seek_reference=refers_to_estimate(payload["query"])
+    recent_sequences = set()
     before = row["seq"]
     if payload.get("contextTurnId"):
         ref = db.execute("""SELECT t.seq,r.body FROM chat_turns t LEFT JOIN reports r
@@ -230,23 +317,17 @@ def start(db, owner, job_id):
     else:
         ref = None
     earlier = db.execute("""SELECT seq,direction,request,result FROM chat_turns WHERE owner=? AND chat=? AND seq<?
-                            ORDER BY seq DESC LIMIT 6""", (owner,row["chat"],before))
+                            ORDER BY seq DESC LIMIT ?""", (owner,row["chat"],before,RECENT_TURNS))
     for past in earlier:
         if past["direction"] != row["direction"]:
             break
         if not past["result"]:
             continue
+        recent_sequences.add(past["seq"])
         parsed = (json.loads(ref["body"])["report"] if ref and ref["body"] and past["seq"] == ref["seq"]
                   else json.loads(past["result"]))
         if previous is None:
             previous = parsed
-        if seek_reference:
-            if candidate_rows(parsed):
-                investment_reference=parsed
-                seek_reference=False
-            elif parsed.get("marketplace") or parsed.get("trendRoundup") or parsed.get("websiteScan") or not keeps_product_context(json.loads(past["request"])["query"]):
-                # A different commerce inquiry breaks the product referent chain.
-                seek_reference=False
         original_request=json.loads(past["request"])
         question = original_request["query"]
         if payload.get("allowExternalAi") is True and original_request.get("allowExternalAi") is True:
@@ -257,6 +338,9 @@ def start(db, owner, job_id):
         decision = parsed.get("decision")
         answer = parsed.get("answer") or (decision.get("reason") if isinstance(decision,dict) else "") or parsed.get("title") or ""
         messages[0:0] = [{"role":"user","content":question[:1800]},{"role":"assistant","content":str(answer)[:1800]}]
+    history = list(memory_rows(db,owner,row,before)) if before>1 else []
+    investment_reference = remembered_product(db,owner,row,payload,history,previous,ref)
+    excerpts = older_excerpts(history,payload["query"],recent_sequences)
     if row["seq"] == 1:
         parent = db.execute("""SELECT r.body FROM chats c JOIN reports r ON r.id=c.parent_report AND r.owner=c.owner
                              WHERE c.owner=? AND c.id=? AND r.direction=?""",(owner,row["chat"],row["direction"])).fetchone()
@@ -266,7 +350,7 @@ def start(db, owner, job_id):
             messages = [{"role":"user","content":str(previous.get("query") or previous.get("title"))[:1800]},
                         {"role":"assistant","content":str(previous.get("answer") or (decision.get("reason") if isinstance(decision,dict) else "") or previous.get("title"))[:1800]}]
     return {**payload,"mode":"chat","messages":messages,"_externalHistory":external_history[-4:],
-            "_investmentReference":investment_reference if investment_reference is not previous else None}, previous
+            "_investmentReference":investment_reference,"_chatMemory":{"messages":excerpts}}, previous
 
 
 def finish(db, owner, job_id, result=None, error=None):

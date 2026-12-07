@@ -236,6 +236,12 @@ def describe(report, question, as_of=None):
     products=[{**p,"offers":[current_view(o,moment) for o in p["offers"]]} for p in scan["products"]]
     n = len(scan["pages"])
     if not n:
+        if denied:=next((row for row in scan["skipped"] if row.get("httpStatus")==403),None):
+            if denied.get("purpose")=="robots":
+                return ("网站的抓取规则请求返回 HTTP 403，因此未读取商品页面。" if zh else
+                        "The website’s crawl policy returned HTTP 403, so this scan could not open its product pages.")
+            return ("该网站拒绝了公开页面访问（HTTP 403）。" if zh else
+                    "The website refused the public page request (HTTP 403).")
         return ("未能读取该网站的公开页面。请提供获授权的商品导出、相关页面文字、带日期的截图或书面报价。" if zh else
                 "I couldn’t read a public page from this website. Share an authorized product export, pasted page text, a dated screenshot or a written quote so I can analyze it.") + (
                 "\n\n" + str(scan["skipped"][0]["reason"]) if scan["skipped"] else "")
@@ -247,13 +253,18 @@ def describe(report, question, as_of=None):
     if as_of and scan.get("checkedAt"):
         start+=(" 最近一次读取时间为 " if zh else " The last page check was ")+scan["checkedAt"]+"."
     parts = [start]
+    denied = any(row.get("httpStatus")==403 for row in scan["skipped"])
+    denied_note = ("部分网页返回 HTTP 403。结果来自已成功读取的公开记录。" if zh else
+                   "Some requests returned HTTP 403. The results cover the public records the scan opened.")
+    if denied:
+        parts.append(denied_note)
     rank_only=bool(re.search(r"#\s*1|\bno\.?\s*1|\bnumber\s*(?:1|one)|\btop\s+(?:\d+|selling|trending|product)|best[ -]?sell|most[ -]?(?:bought|popular)|what.{0,8}trending|榜首|第[一1]名|最热销|最热门",question,re.I)
                    and not marketplace.HISTORICAL.search(question))
     scan["rankOnly"]=rank_only
     if rank_only:
         scan["highlights"]=[]
         return (f"我读取了 {title} 的 {n} 个页面。未能核实今天的排名。需要标明市场、型号、排名指标和今天观测日期或统计截止日的榜单。" if zh else
-                f"I read {n} public {'page' if n==1 else 'pages'} on {title}. Today’s ranking remains unverified. The pages did not establish a product ranking with a named metric and an observation date or measurement window ending today in this market.")
+                f"I read {n} public {'page' if n==1 else 'pages'} on {title}. Today’s ranking remains unverified. The pages did not establish a product ranking with a named metric and an observation date or measurement window ending today in this market.")+("\n\n"+denied_note if denied else "")
     # Put exact product-name or SKU matches first in a follow-up.
     seed=scan["seedUrl"].split("?",1)[0].rstrip("/")
     def priority_key(item):
@@ -411,7 +422,12 @@ def assemble(payload, batch, prior=None):
             counter[0]+=min(room,len(excerpts))
     for record in batch.get("skipped", []):
         if record.get("url") and record["url"] not in pages:
-            skipped[record["url"]]={k:str(record.get(k) or "")[:1800] for k in ("url","kind","reason")}
+            entry={k:str(record.get(k) or "")[:1800] for k in ("url","kind","reason")}
+            if isinstance(record.get("httpStatus"),int) and 400<=record["httpStatus"]<=599:
+                entry["httpStatus"]=record["httpStatus"]
+                if record.get("purpose") in ("robots","sitemap","page"):
+                    entry["purpose"]=record["purpose"]
+            skipped[record["url"]]=entry
     for url in pages:
         skipped.pop(url,None)
     next_urls=list(dict.fromkeys(u for u in batch.get("nextUrls", []) if u not in pages))[:180]
@@ -497,7 +513,9 @@ def analyze(payload, previous=None, *, product_page_only=False):
             raise SourceError("Live website access is offline.")
         if more:
             state=old["websiteScan"]
-            batch=scan_site(seed, question, frontier=state["nextUrls"],visited=[p["url"] for p in state["pages"]],
+            visited=[p["url"] for p in state["pages"]]
+            visited.extend(p["url"] for p in state["skipped"] if p.get("httpStatus") in (401,403) and p.get("purpose")=="page")
+            batch=scan_site(seed, question, frontier=state["nextUrls"],visited=visited,
                             max_pages=min(8,PAGE_LIMIT-len(state["pages"])))
         elif product_page_only and path_kind(seed)=="product":
             batch=scan_site(seed,question,max_pages=1,max_seconds=10)

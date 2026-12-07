@@ -6,6 +6,7 @@ from email.message import Message
 from unittest.mock import patch
 
 import site_crawl
+from site_analysis import analyze, assemble
 from sources import SourceError, SourceHTTPError
 
 
@@ -138,11 +139,74 @@ class SiteCrawlTests(unittest.TestCase):
         self.assertEqual(blocked.read,[SHOP+"/robots.txt"])
         self.assertEqual(r["status"],"blocked")
         self.assertTrue(r["blocked"])
-        for body,kind in [(html("Sign in",'<input type=password>'),"login"),(html("Verify you are human"),"challenge"),(401,"login"),(429,"access")]:
+        for body,kind in [(html("Sign in to continue",'<input type=password>'),"login"),(html("Verify you are human"),"challenge"),(401,"login"),(429,"access")]:
             with self.subTest(kind=kind):
                 r=self.crawl(Publisher({SHOP+"/robots.txt":404,SHOP+"/":body}))
                 self.assertTrue(r["blocked"])
+                self.assertEqual(r["skipped"][0]["kind"],kind)
                 self.assertEqual(r["loginRequired"],kind=="login")
+
+    def test_unavailable_robots_policy_prevents_public_page_attempts(self):
+        publisher=Publisher({SHOP+"/robots.txt":403,SHOP+"/":html("Should not open")})
+        batch=self.crawl(publisher)
+        self.assertEqual(publisher.read,[SHOP+"/robots.txt"])
+        self.assertEqual(batch["coverage"]["robotsStatus"],"unavailable")
+        denied,=batch["skipped"]
+        self.assertEqual((denied["kind"],denied["httpStatus"],denied["purpose"]),("robots",403,"robots"))
+        report=assemble({"query":SHOP,"direction":"CN_US"},batch)
+        self.assertEqual(report["websiteScan"]["skipped"],[denied])
+        self.assertIn("crawl policy returned HTTP 403",report["answer"])
+        for page,kind in ((html("Access denied"),"challenge"), (html("Publisher home"),"robots")):
+            replacement=Publisher({SHOP+"/robots.txt":page,SHOP+"/":html("Should not open")})
+            batch=self.crawl(replacement)
+            self.assertEqual(replacement.read,[SHOP+"/robots.txt"])
+            self.assertEqual(batch["skipped"][0]["kind"],kind)
+
+    def test_403_redirect_target_is_not_retried_and_other_links_continue(self):
+        denied_url=SHOP+"/products/denied"
+        allowed_url=SHOP+"/products/olive"
+        publisher=Publisher({SHOP+"/robots.txt":404,
+            SHOP+"/":html("Catalog",'<a href="/products/first">First</a><a href="/products/denied">Original</a>'
+                                   '<a href="/products/second">Second</a><a href="/products/olive">Different product</a>'),
+            SHOP+"/products/first":("redirect",denied_url),
+            SHOP+"/products/second":("redirect",denied_url),
+            denied_url:403,
+            allowed_url:html("Olive notebook",'<script type="application/ld+json">'+json.dumps(JSON_PRODUCT)+'</script>'),
+        })
+        batch=self.crawl(publisher)
+        self.assertEqual(publisher.read.count(denied_url),1)
+        self.assertEqual(batch["status"],"partial")
+        self.assertEqual(batch["pages"][-1]["url"],allowed_url)
+        denied=next(row for row in batch["skipped"] if row.get("httpStatus")==403)
+        self.assertEqual((denied["url"],denied["kind"],denied["purpose"]),(denied_url,"access","page"))
+        report=assemble({"query":SHOP,"direction":"CN_US"},batch)
+        self.assertIn("Some requests returned HTTP 403",report["answer"])
+        self.assertEqual(report["websiteScan"]["products"][0]["name"],"Olive notebook")
+
+    def test_sitemap_403_keeps_only_products_from_eligible_public_links(self):
+        sitemap=SHOP+"/sitemap.xml"
+        product=SHOP+"/products/olive"
+        publisher=Publisher({SHOP+"/robots.txt":f"User-agent: *\nSitemap: {sitemap}",sitemap:403,
+                             SHOP+"/":html("Index",'<a href="/products/olive">Olive notebook</a>'),
+                             product:html("Olive notebook")})
+        result=self.crawl(publisher)
+        denied,=result["skipped"]
+        self.assertEqual((denied["url"],denied["kind"],denied["purpose"],denied["httpStatus"]),(sitemap,"access","sitemap",403))
+        self.assertEqual([row["url"] for row in result["pages"]],[SHOP+"/",product])
+
+    def test_continuing_preserves_denial_without_reopening_blocked_link(self):
+        denied=SHOP+"/products/private-offer"
+        allowed=SHOP+"/products/public-offer"
+        publisher=Publisher({SHOP+"/robots.txt":404,
+                             SHOP+"/":html("Catalog",f'<a href="{denied}">First</a><a href="{allowed}">Second</a>'),
+                             denied:403,allowed:html("Public offer",f'<a href="{denied}">Earlier offer</a>')})
+        first=assemble({"query":SHOP,"direction":"CN_US"},self.crawl(publisher,max_pages=2))
+        self.assertEqual(first["websiteScan"]["nextUrls"],[allowed])
+        with patch("site_crawl.read_public",side_effect=publisher):
+            more=analyze({"query":"Continue website scan","direction":"CN_US"},first)
+        self.assertEqual(publisher.read.count(denied),1)
+        self.assertEqual([page["url"] for page in more["websiteScan"]["pages"]],[SHOP+"/",allowed])
+        self.assertEqual(more["websiteScan"]["skipped"][0]["httpStatus"],403)
 
     def test_same_merchant_paths_and_non_public_inputs(self):
         shop="https://www.ebay.com"
