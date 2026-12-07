@@ -34,6 +34,53 @@ DNS_WORKERS=concurrent.futures.ThreadPoolExecutor(max_workers=3,thread_name_pref
 DNS_SLOTS=threading.BoundedSemaphore(3)
 
 
+class SocketDeadlines:
+    """One watchdog interrupts overdue public reads, even when a peer trickles headers."""
+
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.deadlines = {}
+        self.worker = None
+
+    def register(self, sock, until):
+        with self.condition:
+            if time.monotonic() >= until:
+                raise SourceError("The website scan reached its time limit.")
+            if self.worker is None:
+                worker = threading.Thread(target=self._run, name="source-deadlines", daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError as exc:
+                    raise SourceError("The website deadline worker is temporarily unavailable.") from exc
+                self.worker = worker
+            self.deadlines[sock] = until
+            self.condition.notify()
+
+    def discard(self, sock):
+        with self.condition:
+            if self.deadlines.pop(sock, None) is not None:
+                self.condition.notify()
+
+    def _run(self):
+        while True:
+            with self.condition:
+                while not self.deadlines:
+                    self.condition.wait()
+                sock = min(self.deadlines, key=self.deadlines.__getitem__)
+                remaining = self.deadlines[sock] - time.monotonic()
+                if remaining > 0:
+                    self.condition.wait(remaining)
+                    continue
+                del self.deadlines[sock]
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # The request may have closed the socket while the watchdog woke.
+
+
+SOCKET_DEADLINES = SocketDeadlines()
+
+
 def public_addresses(host,port,until):
     if until is None:
         return socket.getaddrinfo(host,port,type=socket.SOCK_STREAM)
@@ -42,9 +89,9 @@ def public_addresses(host,port,until):
         raise SourceError("The website scan reached its time limit.")
     try:
         lookup=DNS_WORKERS.submit(socket.getaddrinfo,host,port,0,socket.SOCK_STREAM)
-    except RuntimeError:
+    except RuntimeError as exc:
         DNS_SLOTS.release()
-        raise
+        raise SourceError("The website lookup worker is temporarily unavailable.") from exc
     lookup.add_done_callback(lambda _: DNS_SLOTS.release())
     try:
         return lookup.result(timeout=max(0,until-time.monotonic()))
@@ -86,20 +133,15 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
             sock.close()
             raise SourceError("The website scan reached its time limit.")
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
-        timer=None
-        def expire():
-            try:
-                (conn.sock or sock).shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        res = None
         try:
             sock.settimeout(timeout)
+            if parsed.scheme == "https":
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
             if until is not None:
-                timer=threading.Timer(max(0,until-time.monotonic()),expire)
-                timer.daemon=True
-                timer.start()
+                SOCKET_DEADLINES.register(sock, until)
             sock.connect(address[4])
-            conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host) if parsed.scheme == "https" else sock
+            conn.sock = sock
             path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
             query = quote(parsed.query, safe="=&%+/?@:$,;!()*'-._~")
             conn.request("GET", urlunsplit(("", "", path, query, "")), headers={
@@ -128,6 +170,8 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
                     raise SourceError("The page took too long to download.")
                 # A bounded read also handles peers that dribble an oversized body.
                 part = res.read1(min(65536, limit+1-len(raw)))
+                if time.monotonic() >= deadline:
+                    raise SourceError("The page took too long to download.")
                 if not part:
                     break
                 if on_bytes:
@@ -137,8 +181,10 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
                 raise SourceError("The page exceeds its research byte limit.")
             return url, raw.decode(res.headers.get_content_charset() or "utf-8", errors="replace")
         finally:
-            if timer:
-                timer.cancel()
+            if until is not None:
+                SOCKET_DEADLINES.discard(sock)
+            if res is not None:
+                res.close()
             conn.close()
             sock.close()
     raise SourceError("The listing redirected too many times.")
