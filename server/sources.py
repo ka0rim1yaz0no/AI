@@ -443,16 +443,19 @@ def exact_tariff_line(code):
     api="https://hts.usitc.gov/reststop/exportList?" + urlencode({"from":code,"to":code,"format":"JSON","styles":"false"})
     final,raw=official_response(api,json_data=True)
     rows=json.loads(raw)
-    record=next((r for r in rows if isinstance(r,dict) and r.get("htsno")==code),None) if isinstance(rows,list) else None
-    if not record:
+    exact=[r for r in rows if isinstance(r,dict) and r.get("htsno")==code] if isinstance(rows,list) else []
+    if not exact:
         raise SourceError("No exact HTS line was returned for that code.")
-    desc=clipped(re.sub("<[^>]+>"," ",str(record.get("description") or "")),260)
-    general=clipped(record.get("general"),80)
+    entries={(clipped(re.sub("<[^>]+>"," ",str(record.get("description") or "")),260),clipped(record.get("general"),80)) for record in exact}
+    if len(entries)!=1:
+        raise SourceError("The export returned conflicting text or General rates for the same HTS line.")
+    desc,general=entries.pop()
     text=f"{code} · {desc}"
     if general:
         text+=f" · General column: {general}"
     stamp=now()
     return {"title":"USITC HTS line "+code,"url":final,"text":text,"checkedAt":stamp,
+            "generalRate":general,"description":desc,
             "row":{"label":"USITC candidate heading","value":f"{code} · {desc}","source":final,"status":"sourced","checkedAt":stamp,
                    "country":"USA","recordLocator":"HTS "+code+", exact export row","variant":desc,
                    "conditions":f"General column: {general or 'verify parent provision'}. Confirm edition, entry date, material, use, origin, Chapter 99 and separate trade orders. Classification is pending."}}

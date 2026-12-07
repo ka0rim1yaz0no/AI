@@ -52,6 +52,8 @@ BUYER_SHIPPING=re.compile(r"\b(?:buyer(?:'s)?(?: pays| paid)?|listing|domestic|o
 MARKET_SALES=re.compile(r"\b(?:listing|ebay|amazon|seller|marketplace)\b.{0,30}\b(?:sold|sales count|purchases?|units sold)\b|平台销量|商品销量",re.I)
 ONE_ORDER_PARCEL=re.compile(r"\b(?:entire|whole|full|this) order (?:in|fits in|ships in|is packed in) (?:one|1) parcel\b|\b(?:one|1) parcel for (?:the |this )?(?:entire |whole |full )?order\b",re.I)
 EARLIER_POSTAGE=re.compile(r"\b(?:published|earlier|previous|same|listed) USPS (?:base )?(?:postage|rate)\b",re.I)
+ORDER_COST_FOLLOWUP=re.compile(r"^(?:and\s+)?(?:what about|how much (?:is|for)|show me|give me|what (?:are|is))\s+(?:the |its )?"
+                               r"(?:import tax|tax(?:es)?|dut(?:y|ies)|customs (?:charges|fees)|(?:import )?shipping|freight|landed cost)\b",re.I)
 ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
 START_COST=re.compile(r"\b(?:costs?|profits?|profitable|landed|import(?:ing)?|margins?|how much (?:i|we) could make)\b|成本|利润|进口|盈利",re.I)
 ASK_TO_START=re.compile(
@@ -190,7 +192,9 @@ def field_matches(q):
     def put(key,value,currency,clause):
         amount=decimal(value)
         if amount is None or (key in ("quantity","sellable") and (amount!=amount.to_integral_value() or (not amount and key=="quantity"))):return
-        if key in ("sellingFee","taxRate","dutyRate","extraRate","target") and amount>100:return
+        if key in ("sellingFee","taxRate","dutyRate","extraRate","target") and amount>100:
+            ambiguous.add(key)
+            return
         saved={"amount":str(amount),"currency":currency,"text":clipped(clause,240)}
         if key in values and (decimal(values[key]["amount"])!=amount or values[key]["currency"]!=currency):ambiguous.add(key)
         values[key]=saved
@@ -219,8 +223,9 @@ def field_matches(q):
         if m:=re.search(FIG+r"\s*USD\s*(?:/|per)\s*CNY|(?:USD\s+per\s+CNY|汇率\s*USD/CNY)\s*[:=]?\s*"+FIG,clause,re.I):
             if decimal(m[1] or m[2]) not in (None,0):put("fx",m[1] or m[2],"USD/CNY",clause)
         for k,words in (("sellingFee",r"(?:seller|selling|marketplace|platform|ebay) fees?|commission|佣金|平台费"),("extraRate",r"additional (?:duty|tariff)|附加关税"),("dutyRate",r"(?<!additional )\b(?:base )?duty\b|基础关税"),("taxRate",r"import tax|import vat|进口增值税")):
-            m=re.search(r"(?:"+words+r")\s*(?:rate|is|of|at|=|[:：])?\s*"+FIG+r"\s*%",clause,re.I) or re.search(FIG+r"\s*%\s*(?:"+words+r")",clause,re.I)
-            if m:put(k,m[1],"%",clause)
+            after_label=re.finditer(r"(?:"+words+r")\s*(?:rate\s*)?(?:is|of|at|=|[:：])?\s*"+FIG+r"\s*%",clause,re.I)
+            before_label=re.finditer(FIG+r"\s*%\s*(?:"+words+r")",clause,re.I)
+            for rate in (*after_label,*before_label):put(k,rate[1],"%",clause)
         for m in sorted([*MONEY.finditer(clause),*MONEY_AFTER.finditer(clause)],key=lambda x:x.start()):
             before=clause[:m.start()];after=clause[m.end():]
             currency="CNY" if m["currency"].upper() in ("RMB","CNY","CN¥","人民币") else "USD"
@@ -495,6 +500,8 @@ def analyze(payload,previous=None):
     profit_followup=active and SCENARIO_PROFIT.search(q.replace("’","'")) and not REQUEST_LESSON.search(q)
     asks=bool(cost_ask or named_products or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
     candidates=candidate_rows(previous)
+    if candidates and ORDER_COST_FOLLOWUP.search(q):
+        cost_ask=asks=True
     if named_products:
         candidates=named_candidates(named_products,candidates)
     named=re.match(r"^(?:product|model|sku|the product is|商品|型号)\s*[:：]?\s+([^\n;:：]{2,100})$",q,re.I) if active and not candidates else None
@@ -700,27 +707,40 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     rate_missing=[]
     costs={"international freight":val("freight"),"insurance":val("insurance")}
     all_entry=val("allEntry")
-    if all_entry is not None:costs["combined duties, tax and entry fees"]=all_entry
-    else:
-        for label,cash,rate,base in (("base duty","duty","dutyRate","customs"),("additional tariffs","extraDuty","extraRate","customs"),("import tax","tax","taxRate","taxBase")):
-            charge=val(cash)
-            if charge is None and val(rate) is not None:
-                charge_basis=val(base)
-                if charge_basis is None and base=="customs" and re.search(r"(?:on|of) (?:the )?(?:purchase|goods|invoice) value|按货值",fields[rate]["text"],re.I):charge_basis=goods
-                if not val(rate):charge=Decimal(0)
-                elif charge_basis is not None:
-                    charge=charge_basis*val(rate)/100
-                    calculated("Order cash for "+label,charge,f"{money(charge_basis)} × {val(rate)}%")
-                else:rate_missing.append("customs value" if base=="customs" else "import tax base")
-            costs[label]=charge
-        costs["entry fees"]=val("fees")
+    components={}
+    conflicting_tax=False
+    for label,cash,rate,base in (("base duty","duty","dutyRate","customs"),("additional tariffs","extraDuty","extraRate","customs"),("import tax","tax","taxRate","taxBase")):
+        charge,percentage=val(cash),val(rate)
+        if percentage is not None:
+            charge_basis=val(base)
+            if charge_basis is None and base=="customs" and re.search(r"(?:on|of) (?:the )?(?:purchase|goods|invoice) value|按货值",fields[rate]["text"],re.I):
+                charge_basis=goods
+            derived=Decimal(0) if not percentage else charge_basis*percentage/100 if charge_basis is not None else None
+            if derived is not None and charge is not None and money(derived)!=money(charge):
+                conflicting_tax=True
+                lines.append(f"The stated {label} charge of {money(charge)} differs from {money(derived)} implied by its rate and basis. Confirm the charge before using it.")
+                target="additionalRate" if rate=="extraRate" else rate
+                inputs.pop(target,None)
+                bindings.pop(target,None)
+                charge=None
+            elif charge is None and derived is not None:
+                charge=derived
+                if charge_basis is not None:
+                    calculated("Order cash for "+label,charge,f"{money(charge_basis)} × {percentage}%")
+            elif charge is None and all_entry is None:
+                rate_missing.append("customs value" if base=="customs" else "import tax base")
+        components[label]=charge
+    components["entry fees"]=val("fees")
     if all_entry is not None:
-        component_values=[val(k) for k in ("duty","extraDuty","tax","fees")]
-        known_components=sum(v for v in component_values if v is not None)
-        if known_components>all_entry or (all(v is not None for v in component_values) and known_components!=all_entry):
-            costs["combined duties, tax and entry fees"]=None
+        cost_label="combined duties, tax and entry fees"
+        costs[cost_label]=all_entry
+        known_components=sum(v for v in components.values() if v is not None)
+        if conflicting_tax or known_components>all_entry or (all(v is not None for v in components.values()) and known_components!=all_entry):
+            costs[cost_label]=None
             missing.append("a reconciled entry total and its component charges")
             lines.append("合计进口税费与分项金额不一致。" if zh else "The stated entry total conflicts with its component charges. Confirm which amounts the total covers.")
+    else:
+        costs.update(components)
     for k,row in fields.items():
         if k in LABELS and row.get("amount") is None:missing.append("a consistent amount and unit for "+LABELS[k].lower())
     missing_import=[k for k,v in costs.items() if v is None]
@@ -743,6 +763,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
             calculated(label,known_cash," + ".join([money(goods)+" goods"]+[money(costs[k])+" "+k for k in known]))
             lines.append((f"已提供进口费用合计后，货款及已知费用为 {money(known_cash)}。" if zh else
                           f"{label}: {money(known_cash)} including {', '.join(known)}."))
+            if not zh and ORDER_COST_FOLLOWUP.search(payload.get("query","")):
+                lines.append("Per order, "+", ".join(k+" "+money(costs[k]) for k in known)+".")
             if q>0:
                 unit_label="Known upfront cost per purchased unit" if missing_import else "Landed cost per purchased unit"
                 calculated(unit_label,known_cash/q,f"{money(known_cash)} ÷ {q} purchased units")

@@ -348,10 +348,15 @@ def bare_name(q):
 
 
 def known_product_name(name):
-    from evidence_prices import merchant_search_identity
-    from open_prices import eligible as grocery_product
+    from evidence_prices import merchant_search_identity, specialist_sources
 
-    return bool(merchant_search_identity(name) or grocery_product(name))
+    return bool(merchant_search_identity(name) or any(eligible(name) for _,_,eligible,_ in specialist_sources()))
+
+
+def standalone_product_name(name):
+    from pololu_shipping import eligible as pololu_product
+
+    return bare_name(name) and known_product_name(name) or pololu_product(name)
 
 
 def estimate_state(payload, previous, product=None):
@@ -981,7 +986,7 @@ def respond(payload,previous=None):
                     if RECHECK.fullmatch(question) or proof_request(question) or product_investment.refers_to_estimate(question):continue
                     names=product_investment.requested_names(question)
                     literal=(marketplace.named_rank_question(question) or research.split_fields(question).get("product") or
-                             (question if bare_name(question) and known_product_name(question) else None))
+                             (question if standalone_product_name(question) else None))
                     if names or literal:
                         choices=[{"name":name,"kind":"user-named"} for name in names or [literal]]
                         dest=product_investment.destination_for(question,"USA" if payload["direction"]=="CN_US" else "China")
@@ -1061,9 +1066,10 @@ def respond(payload,previous=None):
                 break
     general={"kind":"general","title":clipped(q,100) or "Image question","direction":payload["direction"],
              "query":q,"checkedAt":now(),"sources":[],"warnings":[],"clarifications":[]}
-    bare=not image and bare_name(q) and not topics_for(q,payload["direction"]) and not research.URL.search(q)
+    named=not image and standalone_product_name(q)
+    bare=not image and (named or bare_name(q)) and not topics_for(q,payload["direction"]) and not research.URL.search(q)
     cat=category_hint(q) if bare else None
-    recognized=bare and not cat and known_product_name(q)
+    recognized=bare and not cat and named
     if bare and (cat or recognized or not messages):
         try:
             if cat:

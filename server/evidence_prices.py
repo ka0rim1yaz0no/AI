@@ -521,6 +521,20 @@ def checked(publisher,url,status,reason):
     return {"sourceName":publisher,"url":url,"status":status,"reason":str(reason)[:350],"checkedAt":now()}
 
 
+def specialist_sources():
+    import county_sales
+    import municipal_sales
+    import open_prices
+    import pololu_shipping
+
+    return (
+        (county_sales.PUBLISHER,county_sales.SALES,county_sales.eligible,county_sales.observations),
+        (municipal_sales.SOURCE,municipal_sales.CATALOG,municipal_sales.eligible,municipal_sales.observations),
+        ("Open Food Facts Open Prices",open_prices.API+"/prices",open_prices.eligible,open_prices.observations),
+        ("Pololu",pololu_shipping.ORDERING,pololu_shipping.eligible,pololu_shipping.observations),
+    )
+
+
 def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False):
     """Check current records and preserve each claim's role and exact opened source."""
     previous=previous or {}
@@ -545,7 +559,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if os.getenv("AISSISTLY_OFFLINE","").lower() in {"1","true","yes"} or abs((clock-datetime.now(timezone.utc)).total_seconds())>300:
         return dossier
     deadline=time.monotonic()+9
-    tasks=[]
+    specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
+    tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
     if phone:
         for label,url,reader in (("Huawei China purchase guide",HUAWEI_GUIDE,launch_prices),("Giztop",GIZTOP,giztop_stock)):
             tasks.append((label,url,"facts",lambda u=url,r=reader:(r(name,fixed_record(u,deadline),now()),[])))
@@ -554,7 +569,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
-    if not links and merchant_search_identity(name) and not phone and not dossier["observations"]:
+    if not links and not specialists and merchant_search_identity(name) and not phone and not dossier["observations"]:
         try:links=[url for url in discover_exact(name,direction) if not ebay_host(url)]
         except WEB_ERRORS as exc:
             dossier["attempts"].append(checked("Public product-page discovery",None,"unavailable",str(exc)))
@@ -564,9 +579,6 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from ebay_auto import configured as browse_configured
     if direction=="CN_US" and browse_configured() and merchant_search_identity(name):
         tasks.append(("eBay Browse listings",EBAY,"facts",lambda:browse_offers(name)))
-    from open_prices import API as OPEN_PRICES, eligible as grocery_product, observations as receipt_prices
-    if direction=="CN_US" and grocery_product(name):
-        tasks.append(("Open Food Facts Open Prices",OPEN_PRICES+"/prices","facts",lambda:(receipt_prices(name,direction,as_of=stamp),[])))
     def probe(task):
         label,url,key,read=task
         try:
@@ -615,6 +627,17 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} publishes buyer delivery of {row['value']} for {row['variant']} to {place}. See the rate’s quantity and service terms in the evidence.")
     for row in sold[:2]:
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} reports {row['value']} units sold for {row['variant']} from {row['periodStart']} through {row['periodEnd']}.")
+    fleet_sales=[row for row in dossier["facts"] if row["priceRole"]=="municipal-completed-sale" and row["status"]=="sourced"]
+    for row in fleet_sales[:2]:
+        dossier["summary"].append(f"Seattle's municipal fleet reported a completed sale of {row['variant']} for {row['value']} on {row['observationDate']}.")
+    fleet_count=next((row for row in dossier["facts"] if row["priceRole"]=="municipal-sold-lots" and row["status"]=="sourced"),None)
+    if fleet_count:
+        dossier["summary"].append(f"Seattle's fleet dataset records {fleet_count['value']} matching assets sold from {fleet_count['periodStart']} through {fleet_count['periodEnd']}. Its most recent matching sale was on {fleet_count['observationDate']}.")
+    county_sales=[row for row in dossier["facts"] if row["priceRole"]=="county-reported-sold-units" and row["status"]=="sourced"]
+    for row in county_sales[:2]:
+        dossier["summary"].append(f"{row['label']} totaled {row['value']} for {row['variant']} ({row['packSize']}) from {row['periodStart']} through {row['periodEnd']}.")
+    for row in (row for row in dossier["facts"] if row["priceRole"]=="county-retail-ask" and row["status"]=="sourced"):
+        dossier["summary"].append(f"Montgomery County published a retail price of {row['value']} for {row['variant']} ({row['packSize']}) as of {row['observationDate']}.")
     browse=[row for row in dossier["facts"] if row["priceRole"]=="ebay-browse-observation" and row["status"]=="sourced"]
     for offer in (row for row in browse if row["label"]=="Asking price"):
         related=[row for row in browse if row["recordUrl"]==offer["recordUrl"]]
@@ -627,6 +650,6 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if dossier["attempts"]:
         gaps=[]
         if not delivery and not any(row["label"].startswith("Buyer shipping") for row in browse):gaps.append("buyer shipping")
-        if not sold:gaps.append("dated product-level sold count")
+        if not sold and not county_sales:gaps.append("retail marketplace sales volume" if fleet_count else "dated product-level sold count")
         if gaps:dossier["summary"].append("Still pending from the sources checked: "+" and ".join(gaps)+".")
     return dossier

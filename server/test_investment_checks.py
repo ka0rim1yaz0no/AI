@@ -40,3 +40,42 @@ class CostChecks(unittest.TestCase):
             checks.add_cost_checks(report,{})
         self.assertEqual(report["costSourceChecks"][0]["status"],"unavailable")
         self.assertEqual(report["answer"],"Existing calculation")
+
+    def test_cost_report_opens_the_exact_hts_line_without_using_its_rate(self):
+        report={"description":"Packing cube","economicInputs":{},
+                "investmentContext":{"goal":"landed-cost","destination":"USA"},"answer":"Existing order."}
+        url="https://hts.usitc.gov/reststop/exportList?from=4202.92.31.31"
+        record={"url":url,"generalRate":"17.6%","description":"Specific scoped product",
+                "row":{"checkedAt":"2026-12-08T00:16:00+00:00","status":"sourced"}}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch.object(checks,"lookup",return_value=([],None)), \
+             patch.object(checks,"exact_tariff_line",return_value=record) as reader:
+            checks.add_cost_checks(report,{"query":"Check tariff and shipping for HTS 4202923131"})
+        reader.assert_called_once_with("4202.92.31.31")
+        row=report["sections"][0]["items"][0]
+        self.assertEqual(row["recordUrl"],url)
+        self.assertFalse(row["useForCost"])
+        self.assertIn("17.6% in the General column",report["answer"])
+        self.assertEqual(report["economicInputs"],{})
+
+    def test_statistical_suffix_and_parent_have_distinct_record_links(self):
+        prefix="https://hts.usitc.gov/reststop/exportList?from="
+        child,parent="4202.92.31.31","4202.92.31"
+        with patch.object(checks,"exact_tariff_line",side_effect=[
+            {"url":prefix+child,"generalRate":""},
+            {"url":prefix+parent,"generalRate":"17.6%","description":"Scope","row":{"status":"sourced"}},
+        ]) as read:
+            rows,error=checks.customs_record(child,checks.HTS)
+        self.assertIsNone(error)
+        self.assertEqual([call.args[0] for call in read.call_args_list],[child,parent])
+        self.assertEqual(rows[0]["recordUrl"],prefix+parent)
+        self.assertEqual(rows[0]["guidanceUrl"],prefix+child)
+        self.assertFalse(rows[0]["useForCost"])
+
+    def test_general_column_scenario_uses_only_a_stated_customs_value(self):
+        row={"value":"17.6%","recordUrl":"https://hts.usitc.gov/reststop/exportList?from=4202.92.31","useForCost":False}
+        result=checks.general_duty_example(row,{"amount":"250","currency":"USD"})
+        self.assertEqual(result["value"],"USD 44.00")
+        self.assertEqual(result["recordUrl"],row["recordUrl"])
+        self.assertFalse(result["useForCost"])
+        self.assertIsNone(checks.general_duty_example(row,{"amount":"250","currency":"CNY"}))
+        self.assertIsNone(checks.general_duty_example({**row,"value":"3¢/kg + 17.6%"},{"amount":"250","currency":"USD"}))

@@ -1,0 +1,110 @@
+import json
+import os
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import county_sales as county
+from sources import SourceError
+
+
+STAMP = "2026-12-07T21:30:00+00:00"
+VODKA = "Tito’s Handmade Vodka 750 mL"
+BEER = "Allagash White 6-Pack"
+PRICE = {
+    ":id": "row-smkh.iqh7.mp3v", ":updated_at": "2026-12-07T13:00:36.283Z", "code": "72777",
+    "description": "TITO'S HANDMADE VODKA - 750ML", "category": "DOMESTIC VODKA",
+    "size": "750ML", "totalinventory": "7632", "price": "18.99",
+}
+SALE = {
+    ":id": "row-8nvd-w5vq.pf5r", "calendar_year": "2026", "cal_month_num": "11", "item_code": "72777",
+    "item_description": "TITO'S HANDMADE VODKA - 750ML", "item_type": "LIQUOR",
+    "rtl_sales": "367.67", "whs_sales": "59", "rtl_transfers": "400",
+}
+
+
+class CountySales(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"AISSISTLY_OFFLINE": "0"}))
+        self.enterContext(patch.object(county, "now", return_value=STAMP))
+        self.enterContext(patch.object(county, "pace"))
+        self.urls = []
+
+    def publisher(self, url, **kwargs):
+        self.urls.append(url)
+        parsed = urlsplit(url)
+        where = parse_qs(parsed.query).get("$where", [""])[0]
+        if parsed.path == "/robots.txt":
+            return url, "User-agent: *\nCrawl-delay: 1\nAllow: /resource"
+        if parsed.path.endswith("/ib5t-5ncy.json"):
+            rows = [PRICE] if ":id =" in where else [
+                PRICE, {**PRICE, "code": "336731", "size": "375ML", "description": "TITO'S HANDMADE VODKA - 375ML"},
+            ]
+        elif parsed.path.endswith("/v76h-r7br.json"):
+            rows = [SALE]
+        else:
+            self.fail(f"Unexpected publisher call to {url}")
+        return url, json.dumps(rows)
+
+    def test_exact_sku_current_price_and_independent_monthly_cases(self):
+        with patch.object(county, "read_public", side_effect=self.publisher):
+            price, retail, wholesale = county.observations(VODKA, "CN_US")
+        self.assertEqual(len(self.urls), 5)
+        self.assertEqual((price["value"], price["observationDate"], price["sku"]), ("USD 18.99", "2026-12-07", "72777"))
+        self.assertEqual((retail["value"], wholesale["value"]), ("367.67 cases", "59 cases"))
+        self.assertIn("rtl_sales", retail["recordLocator"])
+        self.assertIn("whs_sales", wholesale["recordLocator"])
+        self.assertEqual((retail["periodStart"], retail["periodEnd"]), ("2026-11-01", "2026-11-30"))
+        for row in (price, retail, wholesale):
+            self.assertFalse(row["useForCost"])
+            self.assertTrue(row["displayOnly"])
+            self.assertIn(":id = 'row-", parse_qs(urlsplit(row["recordUrl"]).query)["$where"][0])
+
+    def test_pack_and_product_match_exactly(self):
+        item = {**PRICE, "size": "6pk", "description": "ALLAGASH WHITE 4/6 NR - 12.0Z (6-Pack)"}
+        request = county.product_request(BEER)
+        self.assertTrue(county.exact_inventory(request, item))
+        self.assertFalse(county.exact_inventory(request, {**item, "description": item["description"].replace("WHITE", "WHITE IPA")}))
+        self.assertFalse(county.exact_inventory(request, {**item, "size": "4pk"}))
+        self.assertFalse(county.exact_inventory(county.product_request(VODKA), {**PRICE, "description": "TITO'S HANDMADE VODKA GIFT SET - 750ML"}))
+        for value in ("My Vodka order 750 mL", "Tito’s Handmade Vodka", "Water bottle 750 mL", "Smith phone 750 mL"):
+            self.assertFalse(county.eligible(value))
+
+    def test_unpublished_or_conflicting_quantities_remain_unresolved(self):
+        day = county.date(2026, 12, 7)
+        future = {**SALE, "cal_month_num": "12"}
+        previous = {**SALE, "cal_month_num": "10", "rtl_sales": "77", "whs_sales": "42"}
+        selected = county.latest_sales(PRICE, [future, previous, {**SALE, "rtl_sales": "-1", "whs_sales": "0"}], day)
+        row, = county.sales_rows(PRICE, county.SALES, selected, STAMP)
+        self.assertEqual(row["value"], "0 cases")
+        self.assertIsNone(county.latest_sales(PRICE, [previous, SALE, {**SALE, ":id": "row-otherview.112", "whs_sales": "60"}], day))
+        self.assertIsNone(county.latest_sales(PRICE, [SALE, {**SALE, "whs_sales": "60"}], day))
+
+    def test_partial_price_survives_rate_limit_and_sale_readback_disagreement(self):
+        def changing(url, **kwargs):
+            final, data = self.publisher(url, **kwargs)
+            where = parse_qs(urlsplit(url).query).get("$where", [""])[0]
+            if "/resource/v76h-r7br.json" in url and ":id =" in where:
+                if self.variation == "blocked":
+                    raise SourceError("HTTP 429")
+                data = json.dumps([{**SALE, "whs_sales": "60"}])
+            return final, data
+
+        for self.variation in ("blocked", "conflict"):
+            with patch.object(county, "read_public", side_effect=changing):
+                price, = county.observations(VODKA, "CN_US")
+            self.assertEqual(price["priceRole"], "county-retail-ask")
+
+    def test_site_access_policy_before_looking_up_any_item(self):
+        def policy(url, **kwargs):
+            return url, "User-agent: *\nDisallow: /resource" if self.block else "<html>temporarily unavailable"
+
+        with patch.object(county, "read_public", side_effect=policy) as read:
+            for self.block in (True, False):
+                with self.assertRaises(SourceError):
+                    county.observations(VODKA, "CN_US")
+            self.assertTrue(all(call.args[0].endswith("/robots.txt") for call in read.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()

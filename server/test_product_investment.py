@@ -198,6 +198,40 @@ class ProductInvestment(unittest.TestCase):
         self.assertIn("customs value",uncertain["answer"])
         self.assertNotIn("projected order contribution is",uncertain["answer"])
 
+    def test_explicit_fee_rate_with_separator_survives_other_costs_zero(self):
+        scenario=("Quantity: 10. Supplier unit price: USD 12. Freight: USD 18 total. Total import charges: USD 7. "
+                  "All 10 units sell at USD 27 per unit. Selling fee rate: 10%. Fulfillment cost USD 1 per sale. "
+                  "All other costs are zero. What is the profit on this order?")
+        prior=ask("Analyze product Adafruit 4313 display")
+        result=ask(scenario,prior)
+        self.assertEqual(result["economicInputs"]["sellingFee"],10)
+        self.assertIn("Projected landed cash cost: USD 145.00",result["answer"])
+        self.assertIn("projected order contribution is USD 88.00",result["answer"])
+        for wording in ("Selling fee rate: 120%.","Selling fee rate: 10%. Selling fee rate is 12%."):
+            partial=ask(scenario.replace("Selling fee rate: 10%.",wording),prior)
+            self.assertNotIn("sellingFee",partial["economicInputs"])
+            self.assertNotIn("projected order contribution is",partial["answer"])
+
+    def test_cost_followup_breaks_out_shipping_tax_and_conflicting_tax_values(self):
+        prior=quoted()
+        followup=ask("What about tax and shipping?",prior)
+        self.assertIn("Glass garden markers",followup["title"])
+        self.assertIn("international freight USD 20.00",followup["answer"])
+
+        quantified=("Import tax rate: 5%. Tax base: USD 150. Base duty rate: 10% on goods value. "
+                    "Total import charges: USD 7. All 40 units sell at USD 6 per unit. All other costs are zero. What is the profit?")
+        conflicting_total=ask(quantified,prior)
+        self.assertIn("entry total conflicts",conflicting_total["answer"])
+        self.assertNotIn("entryChargeTotal",conflicting_total["economicInputs"])
+        self.assertNotIn("projected order contribution is",conflicting_total["answer"])
+
+        computed=ask(quantified.replace("Total import charges: USD 7. ",""),prior)
+        self.assertEqual(computed["economicInputs"]["entryChargeTotal"],17.50)
+        self.assertIn("projected order contribution is USD 102.50",computed["answer"])
+        inconsistent=ask(quantified.replace("Total import charges: USD 7.","Import tax: USD 3."),prior)
+        self.assertIn("differs from USD 7.50",inconsistent["answer"])
+        self.assertNotIn("taxRate",inconsistent["economicInputs"])
+
     def test_shortlist_choice_by_number_by_name_and_destination_with_linked_row(self):
         records=[{"product":name,"chartUrl":"https://shop.example/rank/"+str(n),"recordLocator":f"Row {n}","checkedAt":"2026-12-07T00:00:00Z"}
                  for n,name in enumerate(("Citrus mug","Glass garden markers"),1)]

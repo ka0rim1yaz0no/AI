@@ -6,16 +6,19 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import unescape
 from urllib.parse import urlsplit
 
-from reference_checks import federal_exchange
-from sources import SourceError, now, read_public
+from reference_checks import federal_exchange, reference_plan, vat_provision
+from sources import SourceError, exact_tariff_line, now, read_public
 
 
 SELLER_FEES = "https://www.ebay.com/sellercenter/selling/start-selling-on-ebay/seller-fees"
 H10 = "https://www.federalreserve.gov/releases/h10/current/"
+HTS = "https://hts.usitc.gov/"
+HTS_NUMBER = re.compile(r"\b(?:HTS(?:US)?|HS)(?:\s+(?:code|line|heading))?\s*[:#]?\s*(\d{4}(?:\.\d{2}){2,3}|\d{8}|\d{10})(?!\d|\.\d)",re.I)
+IMPORT_TAX = re.compile(r"\b(?:import tax(?:es)?|tax(?:es)?|customs (?:charges|duty)|dut(?:y|ies)|VAT|tariffs?)\b|关税|增值税|进口税",re.I)
 _locks = {key: threading.Lock() for key in ("fx", "ebay")}
 _records = {}
 
@@ -97,6 +100,48 @@ def lookup(key, refresh):
         return result
 
 
+def customs_record(code, url):
+    try:
+        if not code:
+            record=vat_provision(url)
+            return [{**row,"recordUrl":record["url"],"displayOnly":True,"useForCost":False} for row in record["items"]],None
+        classification=exact_tariff_line(code)
+        rate_code=code
+        record=classification
+        if not record.get("generalRate") and code.count(".")==3:
+            rate_code=code.rsplit(".",1)[0]
+            record=exact_tariff_line(rate_code)
+        if not record.get("generalRate"):
+            raise SourceError("The exact line did not contain its own General rate. Check the parent provision.")
+        return [{**record["row"],"label":"USITC published General column",
+                 "value":record["generalRate"],"sourceName":"U.S. International Trade Commission",
+                 "unit":"published tariff rate text","recordUrl":record["url"],"displayOnly":True,"useForCost":False,
+                 "tariffLine":rate_code,"guidanceUrl":classification["url"] if rate_code!=code else None,
+                 "recordLocator":f"HTS {rate_code} · General column · {record['description']}"}],None
+    except (SourceError, OSError, ValueError, LookupError, http.client.HTTPException) as exc:
+        return [],str(exc)[:240]
+
+
+def general_duty_example(row, customs_value):
+    """Compute the General column on a stated basis without setting a tariff input."""
+    text=row["value"].strip()
+    percent=re.fullmatch(r"(\d{1,3}(?:\.\d{1,4})?)%",text)
+    if customs_value.get("currency")!="USD" or not (percent or text.casefold()=="free"):
+        return None
+    try:
+        basis=Decimal(str(customs_value.get("amount")))
+    except InvalidOperation:
+        return None
+    if not basis.is_finite() or not 0<basis<1_000_000_000_000:
+        return None
+    rate=Decimal(percent[1]) if percent else Decimal(0)
+    cost=(basis*rate/100).quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
+    formula=f"USD {basis:,.2f} stated customs value × {rate}% General rate = USD {cost:,.2f}"
+    return {**row,"label":"General-column duty scenario","value":f"USD {cost:,.2f}","status":"calculated",
+            "amount":str(cost),"currency":"USD","unit":"USD per order","formula":formula,
+            "conditions":"Uses the supplied customs value and cited General column. Other applicable duties, taxes and entry fees remain separate."}
+
+
 def add_cost_checks(report, payload):
     if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","true","yes"):
         return report
@@ -106,14 +151,32 @@ def add_cost_checks(report, payload):
     checks = ["fx"]
     if wants_fees:
         checks.append("ebay")
-    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+    query=payload.get("question") or payload.get("query","")
+    codes={re.sub(r"[^\d]","",match[1]) for match in HTS_NUMBER.finditer(query)}
+    customs_label="U.S. International Trade Commission"
+    code=""
+    customs_url=None
+    if state.get("destination")=="USA" and len(codes)==1:
+        digits=next(iter(codes))
+        if not digits.startswith(("98","99")):
+            code=f"{digits[:4]}.{digits[4:6]}.{digits[6:8]}"
+            if len(digits)==10:
+                code+="."+digits[8:]
+            customs_url=HTS
+    elif state.get("destination")=="China" and IMPORT_TAX.search(query):
+        customs_label="PRC VAT Law"
+        customs_url=next((ref["url"] for ref in reference_plan("US_CN",["cn-duty"],query) if ref["id"]=="cn_vat"),None)
+    with ThreadPoolExecutor(max_workers=len(checks)+bool(customs_url)) as pool:
         jobs = {k:pool.submit(lookup,k,bool(payload.get("_freshSources"))) for k in checks}
+        if customs_url:
+            jobs["customs"]=pool.submit(customs_record,code,customs_url)
         results = {k:job.result() for k,job in jobs.items()}
     rows = []
     attempts = []
     name = report["description"]
     for key,(records,error) in results.items():
-        url,title = (SELLER_FEES,"eBay US selling fees") if key=="ebay" else (H10,"Federal Reserve H.10")
+        url,title = ((customs_url,customs_label) if key=="customs" else
+                     (SELLER_FEES,"eBay US selling fees") if key=="ebay" else (H10,"Federal Reserve H.10"))
         attempts.append({"sourceName":title,"url":records[0]["recordUrl"] if records else url,
                          "status":"unavailable" if error else "confirmed",
                          "checkedAt":records[0]["checkedAt"] if records else now(),
@@ -126,7 +189,22 @@ def add_cost_checks(report, payload):
     if not rows:
         return report
     sections = report.setdefault("sections",[])
-    sections.append({"title":"Exchange rate and selling-cost references" if wants_fees else "Exchange rate reference","items":rows})
+    customs_rows=results.get("customs",([],None))[0]
+    reference_rows=[row for row in rows if not any(row["recordUrl"]==r["recordUrl"] and row["recordLocator"]==r["recordLocator"] for r in customs_rows)]
+    if reference_rows:
+        sections.append({"title":"Exchange rate and selling-cost references" if wants_fees else "Exchange rate reference","items":reference_rows})
+    if customs_rows:
+        sections.append({"title":"Official tax and tariff references","items":customs_rows})
+        if code:
+            row=customs_rows[0]
+            scope=(f"the supplied HTS line {code}" if row["tariffLine"]==code else
+                   f"HTS subheading {row['tariffLine']}, the parent of the supplied statistical line {code}")
+            report["answer"]+=f"\n\nUSITC publishes {row['value']} in the General column for {scope}. The shipment amount still depends on classification, manufacture origin, entry date, Chapter 99 and any applicable trade order."
+            if scenario:=general_duty_example(row,fields.get("customs",{})):
+                sections[-1]["items"].append(scenario)
+                report["answer"]+="\n\nThe General-column scenario is "+scenario["formula"]+". Other applicable duties, taxes and entry fees are separate."
+        else:
+            report["answer"]+="\n\n"+customs_rows[0]["value"]+" The exact product VAT rate and any consumption tax still need the Chinese tariff line and entry date."
     sources = report.setdefault("sources",[])
     for row in rows:
         if not any(s.get("url")==row["recordUrl"] and s.get("recordLocator")==row["recordLocator"] for s in sources):

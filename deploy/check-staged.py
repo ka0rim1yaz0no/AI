@@ -24,7 +24,7 @@ def main(archive, online=False):
         sys.path.insert(0, str(runtime))
         app = importlib.import_module("app")
         app.initialize()
-        for module in ("china_trends","trend_roundup","cn_market_charts","cn_retail_charts","cn_weekly_charts","cn_taoke_charts","cn_affiliate_boards","cn_diuji_charts","retail_scope","manufacturer_releases","ebay_listings","ebay_auto","postal_rates","openai_provider","site_analysis","site_products","site_crawl","open_prices","offer_language","source_quality"):
+        for module in ("china_trends","trend_roundup","cn_market_charts","cn_retail_charts","cn_weekly_charts","cn_taoke_charts","cn_affiliate_boards","cn_diuji_charts","retail_scope","manufacturer_releases","ebay_listings","ebay_auto","postal_rates","openai_provider","site_analysis","site_products","site_crawl","open_prices","municipal_sales","pololu_shipping","county_sales","offer_language","source_quality"):
             importlib.import_module(module)
         cases = [
             ("workspace-a", "100 mugs at $3 each plus $45 shipping: what is the goods and shipping cost per mug?", "$3.45"),
@@ -80,6 +80,21 @@ def main(archive, online=False):
         assert guided[0]["kind"]=="general" and guided[0]["investmentContext"]["awaitingProduct"]
         assert "Test storage hooks" in guided[1]["title"] and "USD 35.00" in guided[2]["answer"]
         print("Staged readiness question, product name and quote produced a private USD 35.00 subtotal.")
+        quote = ("Quantity: 10. Supplier unit price: USD 12. Freight: USD 18 total. Total import charges: USD 7. "
+                 "All 10 units sell at USD 27 per unit. Selling fee rate: 10%. Fulfillment cost USD 1 per sale. "
+                 "All other costs are zero. What is the profit on this order?")
+        for index, query in enumerate(("Adafruit 4313 display", quote, "What about tax and shipping?"), 1):
+            job = app.submit("private-cost", {"mode":"chat", "chatId":"named-cost", "turnId":str(index),
+                             "query":query, "direction":"CN_US"})
+            app.PENDING.join()
+            complete = app.api("GET", "/api/jobs/"+job["id"], "private-cost", {})[1]
+            assert complete["status"]=="done" and "Adafruit 4313 display" in complete["result"]["title"]
+            if index==2:
+                assert complete["result"]["economicInputs"]["sellingFee"]==10
+                assert "USD 145.00" in complete["result"]["answer"] and "USD 88.00" in complete["result"]["answer"]
+            if index==3:
+                assert "international freight USD 18.00" in complete["result"]["answer"]
+        print("Staged exact named-product calculation produced USD 145.00 landed cost and USD 88.00 contribution.")
         from evidence import annotate_report
         expired = {"label":"Supplier unit price","status":"user-provided","value":"USD 18",
                    "source":"Staging fixture","validUntil":"2000-01-02","recordLocator":"Staged quote"}
