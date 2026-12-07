@@ -3,6 +3,7 @@ param(
     [switch] $FirstInstall,
     [switch] $UseBuiltFrontend,
     [switch] $StageOnly,
+    [switch] $UpdateService,
     [switch] $UpdateNginx
 )
 
@@ -60,6 +61,9 @@ try {
     if ($FirstInstall) {
         ssh @options $Target "bash $stageDir/deploy/bootstrap.sh"
         if ($LASTEXITCODE -ne 0) { throw 'Runtime setup failed.' }
+    } elseif ($UpdateService) {
+        ssh @options $Target "install -m 0644 $stageDir/deploy/aissistly.service /etc/systemd/system/aissistly.service && systemctl daemon-reload"
+        if ($LASTEXITCODE -ne 0) { throw 'The app service configuration could not be updated.' }
     }
     ssh @options $Target "bash $stageDir/deploy/release.sh $stageDir/release.tgz"
     if ($LASTEXITCODE -ne 0) { throw 'Release health check failed.' }

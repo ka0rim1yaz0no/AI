@@ -22,6 +22,8 @@ npm ci
 .\deploy\publish.ps1
 ```
 
+Use `-UpdateService` when releasing a change to `deploy/aissistly.service`. The publisher installs that unit after the staging checks pass. The unit allows up to 96 processes and threads within the existing 512 MiB memory limit so simultaneous product searches can contact independent publishers.
+
 The helper creates a unique release, switches the `current` link and checks the app through Gunicorn. If a later release fails this check, it restores the previous release. Existing browser sessions retain their reports, chats and signing secret. Interrupted chat turns resume from their saved input after a process restart. Standalone research jobs use an in-memory queue and may need to be resubmitted after an update. Keep Gunicorn at one process so the three background workers share the queue and the local model slot.
 
 A browser workspace can store up to 100 conversations and 600 turns. A conversation accepts up to 80 turns. New submissions also check the stored payload size against 24 MiB per conversation and 96 MiB per workspace. The app offers deletion of completed chats to reclaim their space. Clearing the workspace cookie removes the browser's access to its saved data.
