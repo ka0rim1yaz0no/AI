@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import research
 import marketplace
@@ -43,6 +43,16 @@ MARKET_PRICE = re.compile(r"\b(?:sells? for|retails? (?:for|at)|current (?:retai
 PRICE_FIGURE = re.compile(r"(?:[$¥￥£€]|\b(?:USD|CNY|RMB|EUR|GBP|CAD|AUD|JPY)\s*)\s*\d+(?:[.,]\d+)*|\b(?:\d+(?:[.,]\d+)*|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)\s*(?:dollars?|yuan|bucks|euros?|pounds?|yen|元|美元|人民币)|(?:\d+|[一二三四五六七八九十百千万]+)元(?:/件)?",re.I)
 PROVE = re.compile(r"\b(?:prove|proof|verif(?:y|ied)|confirm(?:ed)?|fact[- ]?check|really|true|correct|says?|claims?|supposedly|right\b|evidence that)\b|证明|证实|核实|真的吗|是真的吗|据说|声称|属实",re.I)
 VOLUME_QUESTION = re.compile(r"\bhow many\b.{0,80}\b(?:sold|sell|purchased|bought)\b|\b(?:actual|exact|real|verified) (?:sales|sales volume|units sold)\b|实际销量|卖了多少|销量是多少",re.I)
+PRODUCT_LOOKUP = re.compile(r"^(?:(?:please|can you|could you)\s+)*(?:analy[sz]e|research)\s+(?:(?:the )?product\s+)?(.+)$|^(?:请)?(?:分析|调研)(?:一下)?\s*(?:商品|产品)?\s*(.+)$",re.I)
+EBAY_PRODUCT_LOOKUP = re.compile(
+    r"^(?:(?:please|can you|could you)\s+)*(?:check|find|look up|show me|what(?:'s| is| are))\s+(?:the\s+)?"
+    r"(?=[^?\n]{0,90}\bebay\b)(?=[^?\n]{0,100}\b(?:prices?|sold counts?|shipping|units sold)\b)"
+    r"[^?\n]{2,100}?\s+(?:for|of)\s+(.+)$",re.I)
+EBAY_NAMED_PRICE = re.compile(
+    r"^(?:(?:please|can you|could you)\s+)*(?:check|price|look up|how much (?:is|are|does|do))\s+"
+    r"(?:the\s+)?(.+?)\s+(?:(?:sell for|cost)\s+)?on eBay[?!. ]*$",re.I)
+PRODUCT_RESEARCH_END = re.compile(r"\s+(?:for (?:import(?:ing)?|resale|reselling)|and (?:check|show|estimate|calculate|look up)|(?:prices?|profit|shipping) on eBay)\b",re.I)
+PRODUCT_LAUNCH = re.compile(r"\b(?:newly listed|recently listed|launch(?:ed|es)?|released today|(?:latest|newest|new)\s+(?:eBay\s+)?(?:items?|products?|listings?))\b|新品|刚上架|上市|首发",re.I)
 WRITING = re.compile(r"(?:^|[.!?]\s+)(?:please\s+)?(?:write|rewrite|translat\w*|draft|caption|proofread|summari[sz]e)\b|^(?:翻译|改写|写一|润色)",re.I)
 MODEL_VERIFICATION = re.compile(r"\b(?:I|we) (?:have |just )?(?:verified|checked|opened|confirmed) (?:that|the|this|an? |[\w.-]+\.(?:com|cn))|"
     r"\b(?:official (?:data|statistics)|(?:sales|supplier|merchant) records) (?:confirm|prove|show)|^\s*(?:source|citation|来源|出处)\s*[:：]|我(?:已|刚)?(?:查阅|核实|验证|打开)了",re.I)
@@ -335,6 +345,82 @@ def bare_name(q):
     request = re.sub(r"^(?:please|kindly)\s+", "", q, flags=re.I)
     return (0<len(q)<=100 and len(q.split())<=8 and not ASK.match(request) and not TRADE.search(q)
             and not re.search(r"[\n@?!？!:：=]|是什么|为什么|怎么|如何|是谁|请问",q) and q.lower() not in ("hello","hi","hey","thanks","thank you"))
+
+
+def estimate_state(payload, previous, product=None):
+    from product_investment import COST_INTENT, COST_QUESTION, destination_for, field_matches, identity, marketplace_channel, with_order_scope
+
+    q=payload["query"]
+    old=(previous or {}).get("investmentContext") or {}
+    candidates=old.get("candidates") or []
+    selected=old.get("selected")
+    prior=candidates[selected] if isinstance(selected,int) and 0<=selected<len(candidates) else {}
+    same=bool(product and prior and identity(product["name"])==identity(prior["name"]) and
+              all(product.get(key)==prior.get(key) for key in ("sku","productUrl","recordLocator")))
+    carries=same or old.get("awaitingProduct")
+    target=destination_for(q,(old.get("destination") if carries else None) or ("USA" if payload["direction"]=="CN_US" else "China"))
+    channel=marketplace_channel(q) or (old.get("channel") if carries and old.get("destination")==target else None)
+    same_scope=carries and old.get("destination")==target and old.get("channel")==channel
+    fields=with_order_scope(old.get("fields") or {}) if same_scope else {}
+    goal="profit" if COST_INTENT.search(q) else "landed-cost" if COST_QUESTION.search(q) else (old.get("goal") if same_scope else None) or "profit"
+    return {"candidates":[product] if product else [],"selected":0 if product else None,"destination":target,
+            "fields":{**fields,**field_matches(q)},"chatDirection":payload["direction"],"goal":goal,"channel":channel}
+
+
+def product_look(payload, previous, product, identification="", category=None):
+    state=estimate_state(payload,previous,product)
+    result=product_investment.estimate(payload,state,product,previous,now(),marketplace.chinese(payload["query"]),first_look=not state["fields"])
+    result["title"]=product["name"]
+    if category:
+        research.attach_product_category(result,category,product["name"])
+    if identification:
+        result["answer"]=identification+"\n\n"+result["answer"]
+    return result
+
+
+def product_link_request(payload, previous):
+    from ebay_listings import item_link
+    from site_crawl import path_kind
+
+    q=payload["query"]
+    if len(q)>9000 or WRITING.search(q) or PRODUCT_LAUNCH.search(q) or marketplace.split_export(q)[1] or marketplace.CATEGORY_TOP.search(q):
+        return None
+    name_field=product_investment.PRODUCT_FIELD.search(q)
+    links=list(dict.fromkeys(marketplace.canonical_link(raw) for raw in marketplace.URL.findall(q)))
+    if not links and (seed:=site_analysis.seed_for(q)):links=[seed]
+    if len(links)!=1 or not links[0]:return None
+    url=links[0]
+    if item:=item_link(url):
+        item_id,exact=item
+        params=parse_qs(urlsplit(url).query).get("var",[])
+        variant=params[0] if len(params)==1 and re.fullmatch(r"\d{1,18}",params[0]) else ""
+        if variant:exact+="?var="+variant
+        label=product_investment.intake_label(q) if name_field else ""
+        product={"name":label or f"eBay item {item_id}","kind":"user-supplied listing link","productUrl":exact,"itemId":item_id}
+        if variant:product["variationId"]=variant
+        return product_look(payload,previous,product)
+    if path_kind(url)!="product" or not (product_investment.COST_QUESTION.search(q) or product_investment.COST_INTENT.search(q)):
+        return None
+    if re.search(r"(?:^|\.)ebay\.[a-z.]+$",urlsplit(url).hostname or "",re.I):
+        return None
+    state=estimate_state(payload,previous)
+    return product_investment.product_intake(payload,{**(previous or {}),"investmentContext":{**state,"awaitingProduct":True}})
+
+
+def explicit_product(q):
+    first=q.splitlines()[0].strip() if q else ""
+    if len(first)>350 or marketplace.CATEGORY_TOP.search(first) or marketplace.TREND.search(first) or PRODUCT_LAUNCH.search(first):
+        return ""
+    ebay_lookup=EBAY_PRODUCT_LOOKUP.fullmatch(first) or EBAY_NAMED_PRICE.fullmatch(first)
+    if lookup:=ebay_lookup or PRODUCT_LOOKUP.fullmatch(first):
+        label=PRODUCT_RESEARCH_END.split(next(g for g in lookup.groups() if g),maxsplit=1)[0]
+        label=product_investment.intake_label(re.sub(r"^(?:a|an|the)\s+","",label))
+        if label and not re.search(r"\b(?:eBay|Amazon|the market|our|your|that|this)\b|\b(?:product demand|prices?|profit|sales|shipping|import (?:fees|charges))\b",label,re.I):
+            explicit=re.search(r"(?:analy[sz]e|research)\s+(?:the\s+)?product\s+|\b(?:for import(?:ing)?|on eBay)\b|商品|产品",first,re.I)
+            if ebay_lookup or explicit or product_investment.COST_INTENT.search(first):return label
+            from evidence_prices import shareable_model
+            if shareable_model(label):return label
+    return ""
 
 
 def money(n):
@@ -859,13 +945,18 @@ def respond(payload,previous=None):
                 f"The landed total for {route} is unknown without a current quote for that route and quantity. Include the quote currency and the freight and import charges it covers.")
         return {"kind":"general","title":"New route estimate","query":q,"direction":payload["direction"],"checkedAt":now(),
                 "answer":answer,"sources":[],"warnings":[],"clarifications":[]}
-    if intake:=product_investment.product_intake(payload,previous):
-        return intake
     scoped_recheck=previous and (previous.get("investmentContext") or previous.get("referenceChecks")) and re.fullmatch(
         r"(?:please\s+)?(?:double[ -]?check|recheck|refresh|verify|check again)\s+(?:(?:all|the|my|these|its|remaining|missing|unverified|unconfirmed|available|product)\s+)*(?:sources?|figures?|numbers?|prices?|records?|information)(?:\s+(?:again|and (?:get|find|check|gather) (?:more|all|additional) (?:product )?(?:information|details|evidence)))?[.?! ]*",
         q,re.I)
     if not image and (RECHECK.fullmatch(q) or scoped_recheck):
         return recheck_previous(payload,previous,messages)
+    if not image:
+        if capture:=product_investment.capture_estimate(payload,previous):
+            return capture
+        if linked:=product_link_request(payload,previous):
+            return linked
+    if intake:=product_investment.product_intake(payload,previous):
+        return intake
     if not image:
         prior=previous or {}
         market_context=prior.get("rankContext") or prior
@@ -892,6 +983,10 @@ def respond(payload,previous=None):
                         product_context={**prior,"productCandidates":choices,"investmentContext":remembered}
                         break
                     if NEW_SCENARIO.search(question) or marketplace.request(question) or not product_investment.keeps_product_context(question):break
+        lead=q.partition("\n")[0]
+        if not (WRITING.search(lead) or proof_request(lead) or SALES_CLAIM.search(lead) or PRICE_FIGURE.search(lead) and PROVE.search(lead)):
+            if name:=explicit_product(q):
+                return product_look(payload,previous,{"name":name,"kind":"user-named"},category=category_hint(name))
         estimate=product_investment.analyze(payload,product_context)
         if estimate:return estimate
         if market_context.get("marketplace",{}).get("platform")=="eBay" and marketplace.named_rank_question(q):
@@ -959,14 +1054,21 @@ def respond(payload,previous=None):
                 break
     general={"kind":"general","title":clipped(q,100) or "Image question","direction":payload["direction"],
              "query":q,"checkedAt":now(),"sources":[],"warnings":[],"clarifications":[]}
-    identification=""
-    if not image and not messages and bare_name(q) and not topics_for(q,payload["direction"]) and not research.URL.search(q):
+    bare=not image and bare_name(q) and not topics_for(q,payload["direction"]) and not research.URL.search(q)
+    cat=category_hint(q) if bare else None
+    recognized=False
+    if bare and not cat:
+        from evidence_prices import shareable_model
+        recognized=shareable_model(q)
+    if bare and (cat or recognized or not messages):
         try:
-            cat=category_hint(q)
             if cat:
                 kind="product"
                 identification=(f"“{q}”对应的零售类目是“{cat['zh']}”。请确认具体型号、材质或规格。" if marketplace.chinese(q) else
                                 f"“{q}” maps to the retail category {cat['label']}. Confirm the model, materials or size to compare like-for-like items.")
+            elif recognized:
+                kind="product"
+                identification=""
             else:
                 kind, identification=interpret_name(q)
                 if kind=="product":
@@ -981,17 +1083,13 @@ def respond(payload,previous=None):
             kind, identification="ambiguous",f"What does “{clipped(q,80)}” refer to here—a person, place, product or something else? Add a detail or tell me what you'd like to learn."
         if kind!="product":
             return {**general,"answer":checked_model_text(identification,q,[])}
-    if identification or is_trade(q,image,previous,messages):
+        return product_look(payload,previous,{"name":q,"kind":"user-named"},identification,cat)
+    if is_trade(q,image,previous,messages):
         normalized=trade_input(q,previous)
         explicit=research.split_fields(normalized)
         private_text=not explicit.get("product") and ("@" in q or len(q.splitlines())>4 or len(q)>160)
         r=research.generate({**payload,"query":normalized,"question":q,"suppressDiscovery":private_text,"_routed":True})
         r.update(kind="trade",answer=trade_answer(r,q,previous))
-        if identification:
-            if marketplace.chinese(q) and r.get("productCategory"):
-                r["answer"]=identification+" 请提供同一规格的供应商报价、订量及运输条件，以便估算进口成本。"
-            else:
-                r["answer"]=identification+"\n\n"+r["answer"]
         return r
     r=general
     try:

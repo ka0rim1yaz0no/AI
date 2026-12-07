@@ -24,7 +24,7 @@ def main(archive, online=False):
         sys.path.insert(0, str(runtime))
         app = importlib.import_module("app")
         app.initialize()
-        for module in ("china_trends","trend_roundup","cn_market_charts","cn_retail_charts","cn_weekly_charts","cn_taoke_charts","cn_affiliate_boards","cn_diuji_charts","retail_scope","manufacturer_releases","ebay_listings","ebay_auto","openai_provider","site_analysis","site_products","site_crawl","offer_language","source_quality"):
+        for module in ("china_trends","trend_roundup","cn_market_charts","cn_retail_charts","cn_weekly_charts","cn_taoke_charts","cn_affiliate_boards","cn_diuji_charts","retail_scope","manufacturer_releases","ebay_listings","ebay_auto","postal_rates","openai_provider","site_analysis","site_products","site_crawl","offer_language","source_quality"):
             importlib.import_module(module)
         cases = [
             ("workspace-a", "100 mugs at $3 each plus $45 shipping: what is the goods and shipping cost per mug?", "$3.45"),

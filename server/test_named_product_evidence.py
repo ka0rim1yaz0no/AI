@@ -2,9 +2,7 @@ import json
 import os
 import unittest
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import urlencode
 
 import evidence_prices as ep
 from sources import SourceError
@@ -13,7 +11,6 @@ from sources import SourceError
 STAMP="2026-12-08T00:15:00+00:00"
 MODEL="Huawei Mate 60 Pro"
 PRODUCT=MODEL+" 5G Dual SIM 12GB+512GB (China Version)"
-SOLD_URL=ep.EBAY+"?"+urlencode({"_nkw":MODEL,"LH_Sold":"1","LH_Complete":"1"})
 ITEM="https://www.ebay.com/itm/123456789012"
 
 
@@ -79,35 +76,28 @@ class NamedEvidence(unittest.TestCase):
             raise SourceError("The site returned HTTP 429.")
         stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
         with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("evidence_prices.fixed_record",side_effect=read) as probe, \
-             patch("ebay_listings.open_html",side_effect=SourceError("The site returned HTTP 403.")):
+             patch("ebay_auto.configured",return_value=False),patch("ebay_listings.open_html") as ebay_html:
             dossier=ep.product_evidence({},MODEL,"CN_US",as_of=stamp,marketplace="eBay")
             repeat=ep.product_evidence({"productEvidence":dossier},MODEL,"CN_US",as_of=stamp,marketplace="eBay",refresh=True)
+            ebay_html.assert_not_called()
         self.assertEqual(probe.call_count,6)
         self.assertEqual(len(repeat["facts"]),2)
         self.assertEqual(repeat["observations"][0]["currency"],"SGD")
         self.assertIn("Product Research",dossier["nextStep"])
         self.assertEqual({a["sourceName"]:a["status"] for a in dossier["attempts"]},
-                         {"Huawei China purchase guide":"confirmed","XTECHZ+ Singapore":"confirmed","Giztop":"unavailable",
-                          "eBay.com sold and completed listings":"unavailable"})
+                         {"Huawei China purchase guide":"confirmed","XTECHZ+ Singapore":"confirmed","Giztop":"unavailable"})
         self.assertTrue(all(r["recordUrl"] and r["recordLocator"] and r["checkedAt"] and not r["useForCost"] for r in dossier["facts"]+dossier["observations"]))
 
-    def test_actual_settled_record_and_rejections(self):
-        search=SimpleNamespace(result_links={"123456789012":ITEM})
-        def run(title=MODEL+" 512GB Black",lines=None,final=SOLD_URL):
-            detail=SimpleNamespace(heading=[title],record_id="123456789012",parts=lines or
-                                    ["Sold for: US $521.50","Sold on: 2026-12-07","Condition: Used"])
-            with patch("ebay_listings.open_html",side_effect=[(final,search),(ITEM,detail)]),patch("evidence_prices.now",return_value=STAMP):
-                return ep.ebay_completions(MODEL,SOLD_URL,float("inf"))
-        rows,checks=run()
-        self.assertEqual((rows[0]["value"],rows[0]["priceRole"],rows[0]["observationDate"]),("USD 521.50","completed-marketplace-sale","2026-12-07"))
-        self.assertFalse(rows[0]["useForCost"])
-        for title in ("Huawei Mate 60 Pro+ 512GB","Huawei Mate 60 Pro protective case"):
-            self.assertFalse(run(title=title)[0])
-        for extras in (["Listed at: US $499","Sold on: 2026-12-07","Condition: New"],
-                       ["Sold for: US $499","Sold on: 2026-12-07","Condition: New","Best offer accepted"],
-                       ["Sold for: US $499","Sold on: 2025-06-01","Condition: New"]):
-            self.assertFalse(run(lines=extras)[0])
-        with self.assertRaises(SourceError):run(final=ep.EBAY)
+    def test_ebay_manual_references_keep_exact_listing_and_private_text_local(self):
+        refs=ep.ebay_references({"name":MODEL,"productUrl":ITEM})
+        self.assertEqual(refs[0]["url"],ITEM)
+        self.assertIn("_nkw=Huawei+Mate+60+Pro",refs[1]["url"])
+        self.assertIn("LH_Sold=1",refs[1]["url"])
+        self.assertTrue(all(row["status"]=="Manual check" for row in refs))
+        custom=ep.ebay_references({"name":"Breville Bambino BES450"})
+        self.assertIn("_nkw=Breville+Bambino+BES450",custom[0]["url"])
+        offscope=ep.ebay_references({"name":"My private supplier order"})
+        self.assertTrue(all("private" not in row["url"] for row in offscope))
 
     def test_private_information_does_not_become_a_search(self):
         self.assertFalse(ep.shareable_model("Huawei Mate 60 Pro Alice Smith"))

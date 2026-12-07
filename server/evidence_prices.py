@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from datetime import date, datetime, timezone
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from cn_market_charts import ChartPage
 from site_products import amount_key, boundary
@@ -95,7 +95,7 @@ def discover_exact(subject):
     if not shareable_model(name):return []
     hits=discover('"'+name+'" retail product price',"en-US")
     item_path=re.compile(r"/(?:products?|shop|items?|itm|dp|p)/|/[^/]+-p-\d+\.html$",re.I)
-    return list(dict.fromkeys(u for raw in hits if (u:=product_url(raw)) and item_path.search(urlsplit(u).path)))[:2]
+    return list(dict.fromkeys(u for raw in hits if (u:=product_url(raw)) and not ebay_host(u) and item_path.search(urlsplit(u).path)))[:2]
 
 
 def retail_observations(previous,subject,direction,quantity=None,as_of=None):
@@ -109,7 +109,7 @@ def retail_observations(previous,subject,direction,quantity=None,as_of=None):
     if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","true","yes") or abs((clock-datetime.now(timezone.utc)).total_seconds())>300:return []
     from site_crawl import scan_site
     from site_analysis import assemble
-    links=original_product_urls(previous,subject)
+    links=[url for url in original_product_urls(previous,subject) if not ebay_host(url)]
     if not links and any(identity(c.get("name"))==identity(subject_name(subject)) for c in previous.get("productCandidates",[])):
         try:links=discover_exact(subject)
         except (SourceError,ValueError,OSError,http.client.HTTPException):return []
@@ -305,10 +305,15 @@ def acceptable_model(name,title):
     return identity(name)==identity(title)
 
 
-def shareable_model(name):
-    """An external search receives only a short catalog identity, never a conversation."""
+def catalog_phrase(name):
     if not re.fullmatch(r"[\w .'’#+()-]{2,85}",name) or len(name.split())>11:return False
     if re.search(r"\b(?:my|your|please|password|secret|account|email|invest|price|cost|profit|customer|order|ship|address)\b|密码|地址|账户|订单",name,re.I):return False
+    return True
+
+
+def shareable_model(name):
+    """An external search receives only a short catalog identity, never a conversation."""
+    if not catalog_phrase(name):return False
     from manufacturer_releases import models, publishers
     brands=set(publishers(name,"China")+publishers(name,"USA"))
     if mate_subject(name):brands.add("Huawei")
@@ -350,51 +355,41 @@ def merchant_record(url,name,direction):
     return rows[:8]
 
 
-def ebay_completions(name,url,deadline):
-    from ebay_listings import item_link, open_html
-    final,page=open_html(url,deadline)
-    params=parse_qs(urlsplit(final).query)
-    if params.get("LH_Sold")!=["1"] or params.get("LH_Complete")!=["1"] or params.get("_nkw")!=[name]:
-        raise SourceError("eBay did not return the requested completed and sold search.")
+def ebay_host(url):
+    try:host=urlsplit(url).hostname or ""
+    except ValueError:return False
+    return bool(re.fullmatch(r"(?:[\w-]+\.)*ebay\.(?:[a-z]{2,3}\.)?[a-z]{2,3}",host))
+
+
+def ebay_references(product):
+    from ebay_listings import item_link
+    from marketplace import SELLER_GUIDE
+
+    name=subject_name(product)
+    query={"_nkw":name} if catalog_phrase(name) else {}
+    exact=next((url for url in (product.get("productUrl"), product.get("recordUrl")) if item_link(url)),None)
+    pages=(
+        ("ebay_active_item","eBay active listings",exact or EBAY+("?"+urlencode(query) if query else ""),
+         "Capture the exact listing ID, condition, variant, pack, asking price, listing sold count and buyer delivery ZIP."),
+        ("ebay_completed_items","eBay completed and sold listings",EBAY+"?"+urlencode({**query,"LH_Sold":"1","LH_Complete":"1"}),
+         "Use matching completed sales with sale dates and final prices. A crossed-out price can hide an accepted offer."),
+        ("us_sold","eBay Product Research",SELLER_GUIDE,
+         "Attach a dated export you are authorized to share, with product, buyer market, completed-sale period and units."),
+    )
+    return [{"id":key,"topic":"Selling prices and sales evidence","topicKey":"selling-price","sourceName":title,
+             "url":url,"status":"Manual check","reason":reason,"checks":[],"access":"Open on eBay"}
+            for key,title,url,reason in pages]
+
+
+def browse_offers(name):
+    from ebay_auto import collect, evidence_rows
+
+    batch=collect([("",name,name)])
     rows=[]
-    attempts=[]
-    for detail_url in list(page.result_links.values())[:2]:
-        rec=item_link(detail_url)
-        if not rec or time.monotonic()>=deadline:break
-        try:
-            dest,detail=open_html(rec[1],deadline)
-            title=" ".join(" ".join(detail.heading).split())
-            if item_link(dest)!=rec or detail.record_id!=rec[0] or not acceptable_model(name,title):
-                raise SourceError("The recorded item ID or exact product variant did not match.")
-            # Use explicit transaction fields on the same opened item. An ended listing,
-            # strikethrough ask, Best Offer flag or result-card price cannot establish proceeds.
-            lines=[" ".join(p.split()) for p in detail.parts]
-            def labelled(pattern):
-                hits=[]
-                for i,line in enumerate(lines):
-                    m=re.fullmatch(pattern+r"\s*:\s*(.*)",line,re.I)
-                    if m:hits.append(m[1] or (lines[i+1] if i+1<len(lines) else ""))
-                return hits[0] if hits and len(set(hits))==1 else ""
-            paid=re.fullmatch(r"(?:USD\s*|US\s*\$\s*)(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?)",labelled(r"Sold for"))
-            day=labelled(r"Sold on")
-            condition=labelled(r"(?:Item )?Condition")
-            stamp=now()
-            if not paid or not re.fullmatch(r"\d{4}-\d{2}-\d{2}",day) or not condition or re.search(r"best offer accepted", " ".join(lines),re.I):
-                raise SourceError("The item did not expose one final sold amount, sale date and condition.")
-            if re.search(r"\bnew\b",name,re.I) and not re.fullmatch(r"(?:brand )?new(?: with (?:box|tags))?",condition,re.I):
-                raise SourceError("The sale condition differed from the requested new product.")
-            if re.search(r"\b(?:used|refurbished)\b",name,re.I) and not any(v in condition.lower() for v in ("used","refurbished","pre-owned")):
-                raise SourceError("The sale condition differed from the requested product.")
-            age=(date.fromisoformat(stamp[:10])-date.fromisoformat(day)).days
-            if not 0<=age<=90:raise SourceError("The sale fell outside the last 90 days.")
-            rows.append(fact("eBay.com completed-sale observation","USD "+paid[1],dest,
-                        f"eBay item {rec[0]} > Sold for, Sold on and Condition",stamp,"completed-marketplace-sale",
-                        "One completed eBay.com item. Buyer destination, negotiated terms, tax and shipping require separate records. This observation alone cannot establish expected revenue.",
-                        variant=title,condition=condition,channel="eBay.com",currency="USD",country="US storefront",unit="listing",observationDate=day))
-            attempts.append(checked("eBay item",dest,"confirmed","One exact completed-item record matched."))
-        except WEB_ERRORS as exc:
-            attempts.append(checked("eBay item",rec[1],"unavailable",str(exc)))
-    return rows,attempts
+    for record in batch["records"][:3]:
+        for row in evidence_rows(record,False):
+            rows.append({**row,"priceRole":"ebay-browse-observation","displayOnly":True,"useForCost":False})
+    return rows,batch["attempts"]
 
 
 def checked(publisher,url,status,reason):
@@ -425,27 +420,27 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if phone:
         for label,url,reader in (("Huawei China purchase guide",HUAWEI_GUIDE,launch_prices),("Giztop",GIZTOP,giztop_stock)):
             tasks.append((label,url,"facts",lambda u=url,r=reader:(r(name,fixed_record(u,deadline),now()),[])))
-    links=original_product_urls(previous,name)
+    links=[url for url in original_product_urls(previous,name) if not ebay_host(url)]
     adafruit=re.fullmatch(r"Adafruit\s+(?:product|SKU|PID|#)\s*#?(\d{1,6})",name,re.I)
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
     if not links and shareable_model(name) and not phone and not dossier["observations"]:
-        try:links=discover_exact(name)
+        try:links=[url for url in discover_exact(name) if not ebay_host(url)]
         except WEB_ERRORS as exc:
             dossier["attempts"].append(checked("Public product-page discovery",None,"unavailable",str(exc)))
     if not dossier["observations"] or refresh:
         for url in links[:2]:
             tasks.append((urlsplit(url).hostname,url,"merchant",lambda u=url:(merchant_record(u,u if adafruit else name,direction),[])))
-    if ebay and shareable_model(name):
-        url=EBAY+"?"+urlencode({"_nkw":name,"LH_Sold":"1","LH_Complete":"1"})
-        tasks.append(("eBay.com sold and completed listings",url,"facts",lambda u=url:ebay_completions(name,u,deadline)))
+    from ebay_auto import configured as browse_configured
+    if ebay and browse_configured() and shareable_model(name):
+        tasks.append(("eBay Browse listings",EBAY,"facts",lambda:browse_offers(name)))
     def probe(task):
         label,url,key,read=task
         try:
             rows,details=read()
             reason="Verified the cited product-specific fields." if rows else (
-                "No exact completed transaction with a final paid price, sale date and condition was verified." if label.startswith("eBay") else
+                "No matching active offer with listing-level evidence was verified." if label.startswith("eBay") else
                 "The opened record did not establish the required fields for this product and variant.")
             return key,rows,[checked(label,url,"confirmed" if rows else "opened-no-match",reason),*details]
         except WEB_ERRORS as exc:return key,[],[checked(label,url,"unavailable",str(exc))]
@@ -473,11 +468,4 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         if prior_offer:
             dossier["facts"].append(prior_offer)
             dossier["summary"].append(f"At {prior_offer['checkedAt']}, XTECHZ+ displayed {prior_offer['value']} for {prior_offer['variant']}. The latest check could not reconfirm that offer or stock.")
-    if ebay:
-        sales=[r for r in dossier["facts"] if r["priceRole"]=="completed-marketplace-sale"]
-        if sales:
-            row=sales[0]
-            dossier["summary"].append(f"One eBay.com sale recorded {row['value']} for {row['variant']} ({row['condition']}, {row['observationDate']}).")
-        elif any(a["sourceName"].startswith("eBay") for a in dossier["attempts"]):
-            dossier["summary"].append("The public eBay.com completed-listing check yielded no verifiable paid amount for this item.")
     return dossier

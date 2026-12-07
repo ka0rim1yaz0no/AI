@@ -3,7 +3,8 @@ import json
 import http.client
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
 
 from sources import Page, SourceError, clipped, discover as search_links, in_parallel, now, products, read_public
@@ -26,6 +27,8 @@ CATEGORY_TERMS=(
     ("267","books",r"\bbooks?\b|图书|书籍"),("220","toys",r"\btoys?\b|玩具"),("11450","clothing",r"\b(?:clothing|fashion|apparel)\b|服装"),
     ("9355","smartphones",r"\b(?:smartphones?|cell phones?)\b|手机"),("293","electronics",r"\belectronics\b|电子产品"))
 START = ("itemOriginDate", "listingStartDate", "listingStartTime", "itemStartDate")
+CAPTURE_MARKER = re.compile(r"^[ \t]*eBay listing (?:capture|record)[ \t]*:?[ \t]*\r?$", re.I | re.M)
+CAPTURE_MONEY = r"(\d{1,3}(?:,\d{3}){1,3}|\d{1,10})(?:\.(\d{1,2}))?"
 
 
 def instant(value):
@@ -63,6 +66,139 @@ def item_link(value, base=WEB):
     if p.scheme in ("http","https") and p.netloc.lower() in ("ebay.com","www.ebay.com") and match:
         return match[1], WEB+"/itm/"+match[1]
     return None
+
+
+def capture_url(value):
+    try:
+        if not value.startswith("https://") or any(c.isspace() for c in value):
+            return None
+        target = item_link(value)
+        variants = parse_qs(urlsplit(value).query, keep_blank_values=True).get("var", [])
+        if not target or variants and (len(variants) != 1 or not re.fullmatch(r"[1-9]\d{5,15}", variants[0])):
+            return None
+        return target[0], target[1] + ("?var=" + variants[0] if variants else "")
+    except ValueError:
+        return None
+
+
+def capture_amount(value, currency):
+    prefix = r"(?:USD\s+|US\s*\$\s*|\$?\s*)" if currency == "USD" else r"(?:USD\s+|US\s*\$\s*)"
+    match = re.fullmatch(prefix + CAPTURE_MONEY, value, re.I)
+    if not match:
+        return None
+    dollars, cents = match.groups()
+    amount = Decimal(dollars.replace(",", "") + "." + (cents or "0"))
+    return f"{amount:.2f}" if amount <= Decimal("1000000000") else None
+
+
+def capture_count(value, maximum):
+    if re.fullmatch(r"(?:\d{1,3}(?:,\d{3}){1,3}|\d{1,10})", value):
+        n = int(value.replace(",", ""))
+        if n <= maximum:
+            return n
+    return None
+
+
+def captured_offer(text, *, as_of=None):
+    """Parse an explicitly supplied listing record. This path never makes a network request."""
+    marker = CAPTURE_MARKER.search(text)
+    if not marker:
+        return None
+    stamp = as_of or now()
+    result = {"itemId":None, "url":None, "name":None, "observationDate":None, "rows":[], "issues":[]}
+    issues = result["issues"]
+    if CAPTURE_MARKER.search(text, marker.end()):
+        issues.append("Use one capture per listing so each figure stays attached to its item ID.")
+        return result
+    fields = {}
+    for index, line in enumerate(text[marker.end():].splitlines(), text[:marker.end()].count("\n") + 1):
+        if re.fullmatch(r"\s*end eBay listing (?:capture|record)\s*", line, re.I):
+            break
+        key, divider, value = line.partition(":")
+        key, value = key.strip().casefold(), value.strip()
+        if divider and value:
+            fields.setdefault(key, {})[value] = index
+
+    def field(key):
+        entries = fields.get(key, {})
+        if len(entries) > 1:
+            issues.append(f"The capture has conflicting {key} values.")
+        return next(iter(entries), "") if len(entries) == 1 else ""
+
+    item = capture_url(field("item url"))
+    name, condition, variant = (clipped(field(key), limit) for key,limit in (("product",200),("condition",60),("variant",100)))
+    observed = field("capture date")
+    checked_at = instant(stamp)
+    moment = instant(observed)
+    try:
+        day = date.fromisoformat(observed) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", observed) else None
+    except ValueError:
+        day = None
+    valid_date = checked_at and (moment <= checked_at if moment else day and day <= (checked_at + timedelta(hours=14)).date())
+    if not item:
+        issues.append("Include the exact HTTPS eBay item URL and its variant parameter when shown.")
+    if not name or not condition or condition.casefold() in {"unknown", "unspecified", "n/a", "select"}:
+        issues.append("Include the listing’s product title and its stated condition.")
+    if not valid_date:
+        issues.append("Include a valid capture date in YYYY-MM-DD format or a capture timestamp with its time zone.")
+    if issues:
+        return result
+    item_id, url = item
+    observation_date = observed[:10]
+    result.update(itemId=item_id, url=url, name=name, observationDate=observation_date)
+    currency = field("currency").upper()
+    currency_matched = currency in {"", "USD"} and len(fields.get("currency", {})) <= 1
+    pack_value = field("pack size")
+    pack_size = capture_count(pack_value, 100000) if pack_value else None
+    if pack_value and not pack_size:
+        issues.append("Pack size must state how many pieces make up one listed unit.")
+    dimensions = {"source":"User-provided eBay listing capture", "recordUrl":url, "listingUrl":url, "itemId":item_id,
+                  "checkedAt":stamp, "observationDate":observation_date, "capturedAt":observed, "status":"user-provided",
+                  "country":"USA storefront", "condition":condition, "unit":"listing unit", "packSize":pack_size,
+                  "useForCost":False, "actionablePrice":False, "displayOnly":True}
+
+    def row(key, label, value, role, conditions, **extra):
+        line_no = next(iter(fields[key].values()))
+        result["rows"].append({**dimensions, "label":label, "value":value, "priceRole":role,
+                               "recordLocator":f"eBay item {item_id} · capture line {line_no} · {key}",
+                               "conditions":conditions, "variant":f"{name} · {variant}" if variant else name, **extra})
+
+    price = field("asking price")
+    if price:
+        amount = capture_amount(price, currency) if currency_matched else None
+        if amount is not None and Decimal(amount) > 0:
+            row("asking price", "Captured eBay asking price", "USD " + amount, "captured-ebay-ask",
+                "Seller’s displayed offer in the dated capture. Accepted selling price, tax and current availability require separate evidence.",
+                currency="USD", amount=amount)
+        else:
+            issues.append("The asking price needs one currency-qualified USD amount.")
+
+    shipping = field("buyer shipping")
+    if shipping:
+        amount = None
+        if currency_matched:
+            amount = "0.00" if shipping.casefold() in {"free", "free shipping"} else capture_amount(shipping, currency)
+        location = re.fullmatch(r"(?:US|USA|United States)\s+(\d{5}(?:-\d{4})?)", field("buyer destination"), re.I)
+        quantity = capture_count(field("buyer quantity"), 100000)
+        if amount is not None and location and quantity:
+            row("buyer shipping", "Captured eBay buyer shipping to ZIP " + location[1], "USD " + amount,
+                "captured-ebay-buyer-shipping", f"Displayed buyer delivery for {quantity} listed unit(s) to US ZIP {location[1]}. Import freight needs a separate carrier quote.",
+                currency="USD", amount=amount, quantity=quantity, postalCode=location[1])
+        else:
+            issues.append("Buyer shipping needs an explicit amount or free shipping, a US destination ZIP and the number of listed units.")
+
+    sold = field("listing sold")
+    if sold:
+        count = capture_count(sold, 2147483647)
+        if count is not None:
+            row("listing sold", "Captured eBay listing sold count", f"{count:,}", "captured-ebay-listed-sold",
+                "Displayed count for the listing as a whole. The capture does not establish a measurement period, units sold by variant or paid prices.",
+                quantity=count, variant=name)
+        else:
+            issues.append("Listing sold requires one exact count from the listing’s own quantity panel.")
+    if not result["rows"]:
+        issues.append("Copy the stated asking price, buyer shipping or listing sold count from the exact record.")
+    return result
 
 
 def access_guard(url):

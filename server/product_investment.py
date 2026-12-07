@@ -47,6 +47,10 @@ AMOUNTS=(
 )
 CALCULATOR={"quantity","sellable","unitPrice","sellingPrice","freight","insurance","fees","dutyRate","taxRate","sellingFee","fulfillment","budget","fx","target"}
 ORDER_CHARGES={"freight","insurance","fees","duty","extraDuty","tax","allEntry","customs","taxBase"}
+BUYER_SHIPPING=re.compile(r"\b(?:buyer(?:'s)?(?: pays| paid)?|listing|domestic|outbound)\s+(?:[\w-]+\s+)?(?:shipping|freight)\b|"
+                          r"\b(?:shipping|delivery)\s+(?:to|for|charged to|paid by)\s+(?:the )?buyer\b|买家运费|境内运费",re.I)
+MARKET_SALES=re.compile(r"\b(?:listing|ebay|amazon|seller|marketplace)\b.{0,30}\b(?:sold|sales count|purchases?|units sold)\b|平台销量|商品销量",re.I)
+ONE_ORDER_PARCEL=re.compile(r"\b(?:entire|whole|full|this) order (?:in|fits in|ships in|is packed in) (?:one|1) parcel\b|\b(?:one|1) parcel for (?:the |this )?(?:entire |whole |full )?order\b",re.I)
 ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
 START_COST=re.compile(r"\b(?:costs?|profits?|profitable|landed|import(?:ing)?|margins?|how much (?:i|we) could make)\b|成本|利润|进口|盈利",re.I)
 ASK_TO_START=re.compile(
@@ -197,15 +201,17 @@ def field_matches(q):
         target_words=r"(?:target(?:ed)? (?:profit |contribution )?margin|(?:profit |contribution )?margin target|目标(?:利润率|毛利率))"
         target=re.search(target_words+r"\s*(?:is|of|at|=|[:：])?\s*"+FIG+r"\s*%",clause,re.I) or re.search(FIG+r"\s*%\s*"+target_words,clause,re.I)
         if target:put("target",target[1],"%",clause)
-        qtys=re.finditer(FIG+r"\s*(?:(sellable|sold|saleable)\s+)?(?:units?|pieces?|pcs|phones?|items?|件|台|个)(?![a-z])",clause,re.I)
+        market_sales=bool(MARKET_SALES.search(clause))
+        qtys=() if market_sales else re.finditer(FIG+r"\s*(?:(sellable|sold|saleable)\s+)?(?:units?|pieces?|pcs|phones?|items?|件|台|个)(?![a-z])",clause,re.I)
         for m in qtys:
             if re.search(r"(?:per|/|pack of|box of|carton of|卖出|预计销售)\s*$",clause[:m.start()],re.I):continue
             sold=m[2] or re.search(r"(?:sell(?:able)?|sold|expect to sell)\s*$",clause[:m.start()],re.I) or re.match(r"\s*(?:sold|sellable|sell)\b",clause[m.end():],re.I)
             if not re.match(r"\s*(?:per|/)\s*(?:box|pack|carton)",clause[m.end():],re.I):
                 put("sellable" if sold else "quantity",m[1],"units",clause)
         for key,pattern in (("sellable",r"(?:sellable(?: units)?|units sold|expected (?:sales|units sold)|预计售出数量)"),("quantity",r"(?:order (?:size|quantity)|quantity|订量|数量)")):
+            if market_sales:continue
             if m:=re.search(pattern+r"\s*(?:is|of|=|[:：])?\s*"+FIG,clause,re.I):put(key,m[1],"units",clause)
-        if re.search(r"(?:sell|sold|sellable)\s+all(?:\s+(?:of )?(?:them|the units))?|all (?:are |units (?:are )?)?sellable|\ball \d[\d,]* (?:units?|pieces?|items?) (?:sell\b|(?:are |were )?(?:sellable|sold)\b)|全部售出",clause,re.I):values["allSold"]={"amount":"1","text":clipped(clause,240),"currency":"assumption"}
+        if not market_sales and re.search(r"(?:sell|sold|sellable)\s+all(?:\s+(?:of )?(?:them|the units))?|all (?:are |units (?:are )?)?sellable|\ball \d[\d,]* (?:units?|pieces?|items?) (?:sell\b|(?:are |were )?(?:sellable|sold)\b)|全部售出",clause,re.I):values["allSold"]={"amount":"1","text":clipped(clause,240),"currency":"assumption"}
         if (m:=re.search(r"\ball (?:other|remaining) (?:costs|charges|expenses) (?:are |will be |= )?(?:zero|0)\b|其[他余]费用(?:均|都)?为零",clause,re.I)) and not re.search(r"\b(?:if|whether|assume that only if|unless|not|are)\s*$",clause[:m.start()],re.I) and not re.match(r"\s*\?",clause[m.end():]):
             values["otherZero"]={"amount":"0","text":m[0],"currency":"assumption"}
         if m:=re.search(FIG+r"\s*USD\s*(?:/|per)\s*CNY|(?:USD\s+per\s+CNY|汇率\s*USD/CNY)\s*[:=]?\s*"+FIG,clause,re.I):
@@ -225,6 +231,7 @@ def field_matches(q):
             elif re.search(r"(?:seller|selling|marketplace|platform|ebay) fees?.{0,25}%\s*(?:plus|and|\+)\s*$",before,re.I):key="flatFee"
             elif re.search(r"(?:\bat|costing)\s*$",before,re.I) and re.match(r"\s*(?:each|per (?:unit|piece)|/unit)",after,re.I):key="unitPrice"
             else:continue
+            if key=="freight" and BUYER_SHIPPING.search(clause):continue
             if re.search(r"[-−~]\s*$|\bbetween\s*$",before) or re.match(r"\s*(?:[-−~]|/\s*(?:box|pack|carton)|per\s+(?:box|pack|carton))",after,re.I):
                 ambiguous.add(key);continue
             if key=="flatFee" and not re.match(r"\s*(?:each|apiece|/\s*(?:unit|item|sale)|per (?:unit|item|sale|piece))\b",after,re.I) and not re.search(r"(?:flat|fixed|per sale|per unit|每件)",before,re.I):
@@ -235,6 +242,7 @@ def field_matches(q):
                 ambiguous.add(key);continue
             put(key,m["amount"],currency,clause)
         for key,words in (("freight",SHIPPING),("insurance","insurance|保险"),("fees","(?:other )?entry fees?|报关费"),("allEntry","all (?:entry|import) charges")):
+            if key=="freight" and BUYER_SHIPPING.search(clause):continue
             if re.search(r"(?:"+words+r")\s*(?:is |are )?(?:included|free|waived)|\bno\s+(?:"+words+r")\b",clause,re.I):
                 put(key,0,"USD",clause)
     for key in ambiguous:values[key]={"amount":None,"currency":"","text":"Conflicting amounts or an incompatible per-unit/order basis. Confirm this field."}
@@ -428,6 +436,52 @@ def product_intake(payload,previous=None):
     return None
 
 
+def capture_estimate(payload,previous=None):
+    from ebay_listings import CAPTURE_MARKER, captured_offer
+
+    query=payload.get("query","")
+    marker=CAPTURE_MARKER.search(query)
+    if not marker or payload.get("image"):return None
+    stamp=now()
+    capture=captured_offer(query,as_of=stamp)
+    question=query[:marker.start()].strip()
+    end=re.search(r"^[ \t]*end eBay listing (?:capture|record)[ \t]*\r?$",query[marker.end():],re.I|re.M)
+    if end:question+="\n"+query[marker.end()+end.end():]
+    name=capture["name"]
+    named=requested_names(question)
+    if name and named and not any(identity(subject)==identity(name) for subject in named):
+        capture["issues"].append(f"The question and listing capture name different products. Confirm which product to estimate for {name}.")
+        name=None
+    if not name:
+        answer="\n\n".join(capture["issues"])
+        return result(payload,"eBay listing capture",answer,[],stamp,answer)
+    old=(previous or {}).get("investmentContext") or {}
+    old_candidates=old.get("candidates",[])
+    selected=old.get("selected")
+    old_item=old_candidates[selected] if isinstance(selected,int) and 0<=selected<len(old_candidates) else {}
+    same_listing=old_item.get("productUrl")==capture["url"] and old_item.get("itemId")==capture["itemId"]
+    def variants(rows):
+        return {(row.get("variant"),row.get("condition"),row.get("packSize")) for row in rows
+                if row.get("priceRole") in ("captured-ebay-ask","captured-ebay-buyer-shipping")}
+    old_variants=variants((old.get("ebayCapture") or {}).get("rows",[]))
+    carries=same_listing and (old_variants==variants(capture["rows"]) if old.get("ebayCapture") else
+                             identity(old_item.get("name")) in (identity(name),"ebay item "+capture["itemId"]))
+    channel=marketplace_channel(question) or (old.get("channel") if carries else None)
+    destination=destination_for(question,(old.get("destination") if carries else None) or ("USA" if payload["direction"]=="CN_US" else "China"))
+    same_scope=carries and destination==old.get("destination") and channel==old.get("channel")
+    incoming=field_matches(question)
+    fields={**with_order_scope(old.get("fields") or {}),**incoming} if same_scope else incoming
+    if "sellable" in incoming and "allSold" not in incoming:fields.pop("allSold",None)
+    product={"name":name,"kind":"user-provided listing capture","productUrl":capture["url"],"itemId":capture["itemId"]}
+    goal="profit" if COST_INTENT.search(question) else "landed-cost" if COST_QUESTION.search(question) else (old.get("goal") if same_scope else None) or "profit"
+    state={"candidates":[product],"selected":0,"destination":destination,"fields":fields,
+           "chatDirection":payload["direction"],"goal":goal,
+           "channel":channel,"ebayCapture":capture}
+    report=estimate({**payload,"query":question},state,product,None,stamp,bool(re.search(r"[\u3400-\u9fff]",question)))
+    report["query"]=query
+    return report
+
+
 def analyze(payload,previous=None):
     q=(payload.get("query") or "").strip()
     old=(previous or {}).get("investmentContext") or {}
@@ -466,7 +520,8 @@ def analyze(payload,previous=None):
     old_subject=old_rows[old_index] if isinstance(old_index,int) and 0<=old_index<len(old_rows) else {}
     new_subject=candidates[selected] if isinstance(selected,int) and 0<=selected<len(candidates) else {}
     same_subject=bool(old_subject and new_subject and identity(new_subject["name"])==identity(old_subject["name"]) and
-                      identity(new_subject.get("sku"))==identity(old_subject.get("sku")) and new_subject.get("recordLocator")==old_subject.get("recordLocator"))
+                      identity(new_subject.get("sku"))==identity(old_subject.get("sku")) and new_subject.get("recordLocator")==old_subject.get("recordLocator") and
+                      new_subject.get("productUrl")==old_subject.get("productUrl"))
     goal="landed-cost" if cost_ask else "profit" if COST_INTENT.search(q) or profit_followup else old.get("goal") or "profit"
     channel=marketplace_channel(q) or (old.get("channel") if (not named_products or same_subject) and old.get("destination")==dest else None)
     state={"candidates":candidates,"selected":selected,"destination":dest,"fields":{},"chatDirection":payload["direction"],"goal":goal,"channel":channel}
@@ -483,7 +538,9 @@ def analyze(payload,previous=None):
     if active and same_subject and old.get("destination")==dest:
         state["fields"].update(with_order_scope(old.get("fields") or {}))
         state["observations"]=old.get("observations") or []
-        if old.get("channel")==channel:state["dossier"]=old.get("dossier")
+        if old.get("channel")==channel:
+            state["dossier"]=old.get("dossier")
+            if old.get("ebayCapture"):state["ebayCapture"]=old["ebayCapture"]
         else:
             for key in ("sellingPrice","sellingFee","flatFee","fulfillment","sellable","allSold","otherZero"):
                 state["fields"].pop(key,None)
@@ -592,6 +649,10 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     cost_only=state["goal"]=="landed-cost"
     channel=state.get("channel")
     route="CN_US" if destination=="USA" else "US_CN"
+    from postal_rates import lookup_usps
+
+    shipment_query=(payload.get("question") if payload.get("_freshSources") else None) or payload.get("query","")
+    postage=lookup_usps(shipment_query,route,variant=name)
     corridor="China → USA" if route=="CN_US" else "USA → China"
     if channel:inputs["channel"]=channel
     peer="美国" if destination=="USA" else "中国"
@@ -683,6 +744,14 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
                 if cost_only:lines.append(f"每件已购商品的已知成本为 {money(known_cash/q)}。" if zh else f"{unit_label}: {money(known_cash/q)}.")
     elif cost is not None:
         lines.append(f"给定采购报价为每件 {money(cost)}。" if zh else f"The quoted purchase cost is {money(cost)} per unit. Order quantity determines the goods total.")
+    if postage:
+        if postage.get("reason"):lines.append(postage["reason"])
+        base=next((decimal(row.get("amount")) for row in postage.get("rows",[]) if row.get("label")=="USPS published base postage"),None)
+        if (goods is not None and base is not None and "freight" not in basis and
+            (q==1 or ONE_ORDER_PARCEL.search(shipment_query))):
+            subtotal=goods+base
+            calculated("Goods plus published USPS base postage",subtotal,f"{money(goods)} goods + {money(base)} retail base postage for one parcel")
+            lines.append(f"Goods plus published USPS base postage would be {money(subtotal)} for this single-parcel order. Add any additional transport charges, insurance, duty and tax for the landed total.")
     fee,fulfillment,flat=val("sellingFee"),val("fulfillment"),val("flatFee")
     missing_fixed_fee=channel=="eBay" and flat is None
     if flat is not None and fulfillment is not None:
@@ -784,6 +853,13 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     price_rows=dossier.get("observations",[])
     if dossier.get("facts"):sections.append({"title":"Product and market evidence","items":dossier["facts"]})
     if price_rows:sections.append({"title":"Published asking prices · comparison only","items":price_rows})
+    if postage and postage.get("rows"):sections.append({"title":"Official USPS parcel rate","items":postage["rows"]})
+    if capture:=state.get("ebayCapture"):
+        if capture["rows"]:
+            sections.append({"title":"Dated eBay listing capture","items":capture["rows"]})
+            figures=" · ".join(f"{row['label']} {row['value']}" for row in capture["rows"])
+            lines.insert(1,f"Your eBay capture for item {capture['itemId']} on {capture['observationDate']} shows {figures}. These are listing observations.")
+        lines.extend(capture["issues"])
     state["observations"]=price_rows
     if new_check:
         lines[1:1]=[str(line) for line in (dossier.get("summary") or []) if line]
@@ -801,13 +877,24 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     state["chatDirection"]=payload["direction"]
     from investment_checks import add_cost_checks
     report.update(investmentContext=state,productEvidence=dossier,productCandidates=[product],description=name)
+    from evidence_prices import ebay_host, ebay_references
+
+    ebay_link=product.get("productUrl") or product.get("recordUrl") or ""
+    if (route=="CN_US" and channel in (None,"eBay")) or ebay_host(ebay_link):
+        report["referenceChecks"]=ebay_references(product)
+        report["referenceTopics"]=["selling-price"]
+        if not state.get("ebayCapture") and not any(row.get("priceRole")=="ebay-browse-observation" for row in dossier.get("facts",[])):
+            report["answer"]+="\n\n"+("商品报告含 eBay 上架和成交查询链接。请附对应商品的带日期记录，以核对标价、销量和买家运费。" if zh else
+                "The product report includes eBay active and completed listing links. Add a dated listing capture or authorized Product Research export for its asking price, sold count and buyer shipping.")
     if "international freight" in missing_import:
         from reference_checks import reference_plan
 
         carrier_checks=reference_plan(route,["shipping-fees"],"freight shipping "+payload.get("query",""))
-        report["referenceChecks"]=[check for check in carrier_checks if check.get("shippingModes")]
-        report["referenceTopics"]=["shipping-fees"]
+        report.setdefault("referenceChecks",[]).extend(check for check in carrier_checks if check.get("shippingModes"))
+        report.setdefault("referenceTopics",[]).append("shipping-fees")
     report=add_cost_checks(report,payload)
+    if postage and postage.get("attempts"):
+        report.setdefault("costSourceChecks",[]).extend(postage["attempts"])
     target=val("target")
     if target is None or cost_only:return report
     indicative=next((r for section in report["sections"] if section["title"]=="Indicative quote conversion"

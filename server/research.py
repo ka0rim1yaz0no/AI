@@ -631,16 +631,23 @@ def generate(payload):
     align_existing_records(report)
     attach_user_reference(report,fields)
     cat=category_hint(report["title"])
-    if cat:
-        report["productCategory"]=cat
-        zh=marketplace.chinese(report["title"])
-        link=cat["zhUrl"] if zh else cat["url"]
-        name=cat["zh"] if zh else cat["label"]
-        report["sources"].append({"url":link,"title":"Shopify Product Taxonomy","checkedAt":cat["checkedAt"],
-                                  "text":f"{cat['id']} · {cat['label']} · {cat['zh']}","evidenceRole":"specific record"})
-        report["sections"][0]["items"].append({"label":"商品类目" if zh else "Retail category","value":name,"checkedAt":cat["checkedAt"],
-                    "source":link,"status":"sourced","variant":report["title"],"recordLocator":cat["id"],"conditions":"Retail taxonomy. Classification and exact model require separate evidence."})
+    if cat:attach_product_category(report,cat,report["title"],report["sections"][0]["items"])
     return report
+
+
+def attach_product_category(report, category, subject, items=None):
+    report["productCategory"]=category
+    zh=marketplace.chinese(subject)
+    link=category["zhUrl"] if zh else category["url"]
+    name=category["zh"] if zh else category["label"]
+    report["sources"].append({"url":link,"title":"Shopify Product Taxonomy","checkedAt":category["checkedAt"],
+                              "text":f"{category['id']} · {category['label']} · {category['zh']}","evidenceRole":"specific record"})
+    if items is None:
+        items=[]
+        report["sections"].insert(0,{"title":"商品分类" if zh else "Product classification","items":items})
+    items.append({"label":"商品类目" if zh else "Retail category","value":name,"checkedAt":category["checkedAt"],
+                  "source":link,"status":"sourced","variant":subject,"recordLocator":category["id"],
+                  "conditions":"Retail taxonomy. Classification and exact model require separate evidence."})
 
 
 def attach_fx(report, rate, expired):

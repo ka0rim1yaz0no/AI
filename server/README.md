@@ -60,6 +60,24 @@ Public eBay category charts and newly listed searches work without operator cred
 
 The optional eBay US sample checks new, fixed-price listings. Prices refer to active seller offers. Buyer shipping, when available, covers one listing unit to ZIP 10001. Estimated sold quantity has no published sales window or accepted sale price. Import costing uses the user’s supplier quote, order size, shipping, duty and resale assumptions. A dated Product Research export can support comparisons over a specific period. [eBay Product Research](https://www.ebay.com/help/selling/selling-tools/product-research?id=4853)
 
+For the free listing evidence path, paste the following block in chat using the real item and capture date. Include the `var` parameter when the exact eBay variant has one. Place the planned order, supplier quote and resale assumptions before the block.
+
+```text
+eBay listing capture
+Item URL: <exact item URL>
+Product: <listing title>
+Condition: <seller’s condition>
+Capture date: <YYYY-MM-DD>
+Pack size: <pieces per listing unit>
+Asking price: <USD amount shown>
+Listing sold: <listing-wide count shown>
+Buyer shipping: <USD amount or free>
+Buyer destination: US <ZIP>
+Buyer quantity: <number of listing units>
+```
+
+For the USA → China direction, the USPS lookup checks the current public postage schedule alongside the country’s service and parcel limits. Ask for `USPS First-Class Package International Service; 1 parcel for the entire order; packed weight 1 lb; dimensions 10 x 6 x 4 in; declared value USD 80` with the actual packed measurements and value. [USPS postage schedule](https://pe.usps.com/text/dmm300/Notice123.htm) · [China service conditions](https://pe.usps.com/text/imm/ce_009.htm)
+
 Install [Ollama for Windows](https://ollama.com/download/windows) and start it. In PowerShell:
 
 ```powershell

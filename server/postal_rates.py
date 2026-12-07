@@ -1,0 +1,235 @@
+"""Read the USPS retail small-packet tariff for a specified US-to-China parcel."""
+import http.client
+import os
+import re
+import time
+from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_CEILING
+from html import unescape
+from urllib.parse import quote, urlsplit
+
+from sources import SourceError, clipped, in_parallel, now, read_public
+
+
+COUNTRY = "https://pe.usps.com/text/imm/ce_009.htm"
+NOTICE = "https://pe.usps.com/text/dmm300/Notice123.htm"
+PHYSICAL = "https://pe.usps.com/text/imm/immc2_022.htm"
+ELIGIBILITY = "https://pe.usps.com/text/imm/immc2_023.htm"
+SERVICE = "First-Class Package International Service"
+SERVICE_NAME = re.compile(r"\b(?:first[- ]class package international(?: service)?|FCPIS)\b", re.I)
+POSTAL = re.compile(r"\b(?:USPS|US Postal Service|U\.S\. Postal Service)\b|美国邮政", re.I)
+NUMBER = r"(?:\d{1,6}(?:\.\d{1,6})?|\.\d{1,6})"
+PACKAGES = re.compile(r"(?<![\w.-])(\d{1,4}|one)\s+(?:parcels?|packages?|boxes|box|cartons?)\b", re.I)
+WEIGHT = re.compile(
+    rf"\b(?:packed weight|gross weight|(?:parcel|package|carton) weight)\s*[:=]?\s*({NUMBER})\s*"
+    rf"(pounds?|lbs?|ounces?|oz|kilograms?|kgs?|grams?|g)\b(?:\.?\s+({NUMBER})\s*(?:ounces?|oz)\b)?", re.I,
+)
+DIMENSIONS = re.compile(
+    rf"(?:^|[;,\n]\s*|\b(?:packed|parcel|package|carton)\s+)dimensions\s*[:=]?\s*"
+    rf"({NUMBER})\s*(?:x|×|by)\s*({NUMBER})\s*(?:x|×|by)\s*({NUMBER})\s*(inches?|in|cm)\b", re.I,
+)
+VALUE = re.compile(rf"\bdeclared value\s*[:=]?\s*(?:US\$|USD|\$)\s*({NUMBER})(?!\d|[.,]\d)", re.I)
+WEIGHT_TO_OZ = {"lb": Decimal(16), "oz": Decimal(1), "kg": Decimal(1000) / Decimal("28.349523125"),
+                "g": Decimal(1) / Decimal("28.349523125")}
+DESTINATION_EXCEPTIONS = re.compile(
+    r"\b(?:Hong Kong|Maca[ou]|Taiwan|(?:from|origin:?) (?:mainland )?China|"
+    r"(?:from|to) (?:Canada|Mexico|Japan|Australia|Philippines|Vietnam|South Korea|United Kingdom|Europe)|"
+    r"China to (?:the )?U\.?S\.?)\b|香港|澳门|澳門|台湾|臺灣", re.I,
+)
+UNSUPPORTED = re.compile(r"\b(?:commercial (?:base|plus|rate)|DDP|roll(?:ed)? (?:tube|package)|(?:tube|cylinder) packaging)\b", re.I)
+ALTERNATIVE = re.compile(rf"\s*(?:[-–—±/]|\b(?:to|or|and)\b)\s*(?:\$|USD\s*)?{NUMBER}", re.I)
+
+
+def plain(html):
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+def only_value(values, message):
+    if len(values) != 1:
+        raise SourceError(message)
+    return next(iter(values))
+
+
+def shipment_matches(pattern, query):
+    for match in pattern.finditer(query):
+        if ALTERNATIVE.match(query, match.end()):
+            raise SourceError("Supply a single parcel specification instead of a range or alternatives.")
+        yield match.groups()
+
+
+def shipment(query):
+    counts = {1 if m[1].lower() == "one" else int(m[1]) for m in PACKAGES.finditer(query)}
+    if counts != {1} or re.search(r"\b(?:or|to|and)\s+(?:one|1)\s+(?:parcel|package|box|carton)\b", query, re.I):
+        raise SourceError("Confirm that the shipment is one parcel.")
+    weights = set()
+    for first, unit, rest in shipment_matches(WEIGHT, query):
+        unit = unit.lower()
+        basis = ("lb" if unit.startswith(("pound", "lb")) else "oz" if unit.startswith(("ounce", "oz")) else
+                 "kg" if unit.startswith(("kilo", "kg")) else "g")
+        if rest and basis != "lb":
+            raise SourceError("Confirm one packed weight including the packaging.")
+        weights.add(Decimal(first) * WEIGHT_TO_OZ[basis] + Decimal(rest or 0))
+    weight = only_value(weights, "Supply one packed parcel weight with units.")
+    sizes = set()
+    for length, width, height, unit in shipment_matches(DIMENSIONS, query):
+        factor = Decimal("2.54") if unit.lower() == "cm" else Decimal(1)
+        sizes.add(tuple(sorted((Decimal(n) / factor for n in (length, width, height)), reverse=True)))
+    size = only_value(sizes, "Supply one set of packed dimensions with inches or cm.")
+    value = only_value({Decimal(n) for n, in shipment_matches(VALUE, query)}, "Supply the parcel's declared value in USD.")
+    if weight <= 0 or min(size) <= 0:
+        raise SourceError("The packed weight and dimensions must be positive.")
+    return weight, size, value
+
+
+def country_group(html):
+    body = plain(html)
+    if not re.search(r"<title[^>]*>\s*China\s*\|\s*Postal Explorer\s*</title>", html, re.I):
+        raise SourceError("The publisher response did not identify the China country listing.")
+    lines = set(re.findall(
+        re.escape(SERVICE) + r"\s*\(\s*250\s*\)\s*Price Group (\d+)\s*"
+        r"Refer to Notice 123\s*,\s*Price List\s*,\s*for the applicable retail, Commercial Base, or Commercial Plus price\.\s*"
+        r"Weight Limit:\s*(\d+(?:\.\d+)?)\s*(?:lbs?\.?|pounds?)",
+        body, re.I,
+    ))
+    group, pounds = only_value(lines, "The China country record did not expose one service price group and weight limit.")
+    return group, Decimal(pounds) * 16
+
+
+def physical_limits(html):
+    body = plain(html)
+    part = re.search(r"251\.22 Dimensions\s*[^\w]*\s*Other Than Rolls\b(.*?)251\.23 Dimensions", body, re.I)
+    if not part:
+        raise SourceError("USPS did not expose its rectangular parcel dimensions.")
+    limits = []
+    for field in ("minimum length", "minimum height", "maximum length", "combined"):
+        numbers = re.findall(r"\b"+field+r":\s*(\d+(?:\.\d+)?) inches", part[1], re.I)
+        limits.append(Decimal(only_value(set(numbers), "The published dimension limit could not be matched: "+field+".")))
+    return tuple(limits)
+
+
+def value_limit(html):
+    body = plain(html)
+    limits = re.findall(r"(?:the maximum value cannot exceed|maximum value is)\s*\$([\d,]+(?:\.\d{2})?)\b", body, re.I)
+    value = only_value({Decimal(n.replace(",", "")) for n in limits}, "USPS did not confirm the service's value limit.")
+    return value
+
+
+def rate(html, group, weight, checked):
+    html = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", html, flags=re.I | re.S)
+    dates = set(re.findall(r"\bNotice 123\s*[^\w ]{0,8}\s*Effective\s+([A-Za-z]+ \d{1,2}, \d{4})\b", plain(html), re.I))
+    date_text = only_value(dates, "USPS Notice 123 did not expose a unique effective date.")
+    effective = datetime.strptime(date_text, "%B %d, %Y").date()
+    # On a transition date, wait until the published day has started across US origins.
+    if effective > (checked - timedelta(hours=10)).date():
+        raise SourceError("The published tariff is future-dated for a US-origin parcel.")
+    has_service = retail = False
+    anchor = ""
+    matches = set()
+    for node in re.finditer(r"<(h[1-6]|table)\b[^>]*>(.*?)</\1>", html, re.I | re.S):
+        tag, markup = node[1].lower(), node[2]
+        if tag in ("h1", "h2", "h3", "h4"):
+            has_service = plain(markup).strip(" ®") == SERVICE
+            retail = False
+        elif tag == "h5":
+            retail = has_service and plain(markup) == "Retail Packages"
+            if retail:
+                anchor_match = re.search(r"<a\b[^>]*\bid\s*=\s*([\"'])([A-Za-z0-9_. -]{1,100})\1", markup, re.I)
+                anchor = quote(anchor_match[2]) if anchor_match else ""
+        elif tag == "table" and retail:
+            matches.update((band, amount, anchor) for band, amount in tariff_cells(markup, group, weight))
+    band, amount, anchor = only_value(matches, "The USPS retail table did not identify an unambiguous postage row.")
+    return effective.isoformat(), band, amount, NOTICE + ("#" + anchor if anchor else "")
+
+
+def tariff_cells(markup, group, weight):
+    rows = re.findall(r"<tr\b[^>]*>(.*?)</tr>", markup, re.I | re.S)
+    headings = [
+        [plain(cell) for cell in re.findall(r"<th\b[^>]*>(.*?)</th>", row, re.I | re.S)]
+        for row in rows[:2]
+    ]
+    if (len(headings) != 2 or headings[0] != ["Weight Not Over (oz.)", "Price Groups"]
+            or group not in headings[1] or len(headings[1]) != len(set(headings[1]))):
+        return set()
+    column = headings[1].index(group) + 1
+    matches = set()
+    for row in rows[2:]:
+        cells = [plain(cell) for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.I | re.S)]
+        if len(cells) != len(headings[1]) + 1:
+            continue
+        band = re.fullmatch(r"(\d+)\s*[-–—\ufffd]\s*(\d+)", cells[0])
+        amount = re.fullmatch(r"\$?(\d+\.\d{2})", cells[column])
+        if band and amount and int(band[1]) <= weight <= int(band[2]):
+            matches.add((f"{band[1]}–{band[2]}", Decimal(amount[1])))
+    return matches
+
+
+def fetch_record(url, deadline):
+    expected = urlsplit(url)
+
+    def guard(value):
+        actual = urlsplit(value)
+        if (actual.scheme != "https" or actual.netloc != expected.netloc or actual.path.lower() != expected.path.lower()
+                or actual.query):
+            raise SourceError("The USPS source redirected away from its official record.")
+
+    try:
+        return read_public(url, guard=guard, limit=2_500_000, until=deadline)[1]
+    except (OSError, UnicodeError, ValueError, LookupError, http.client.HTTPException) as exc:
+        raise SourceError("The USPS publisher record could not be opened.") from exc
+
+
+def lookup_usps(query, direction, variant=None):
+    """Return evidence for base postage only. Leave the all-in freight input pending."""
+    if not (POSTAL.search(query) or SERVICE_NAME.search(query)):
+        return None
+    result = {"rows": [], "attempts": [], "reason": ""}
+    try:
+        if direction != "US_CN" or DESTINATION_EXCEPTIONS.search(query):
+            raise SourceError("The public USPS tariff lookup covers US-origin parcels to mainland China.")
+        if UNSUPPORTED.search(query) or not SERVICE_NAME.search(query):
+            raise SourceError("Specify USPS First-Class Package International Service retail postage for one rectangular parcel.")
+        weight, size, declared = shipment(query)
+        if os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
+            raise SourceError("Live USPS rate lookup is disabled.")
+        deadline = time.monotonic() + 6
+        endpoints = (COUNTRY, NOTICE, PHYSICAL, ELIGIBILITY)
+        checked = now()
+        bodies = {}
+        for url, html, error in in_parallel([(url, fetch_record, (url, deadline)) for url in endpoints], workers=4):
+            result["attempts"].append({"sourceName": "USPS Postal Explorer", "url": url, "checkedAt": checked,
+                                       "status": "unavailable" if error else "opened",
+                                       "reason": clipped(error, 200) if error else "Opened the official USPS record."})
+            if not error:
+                bodies[url] = html
+        if len(bodies) != len(endpoints):
+            raise SourceError("A required USPS tariff or mailing-standards record could not be verified.")
+        group, maximum = country_group(bodies[COUNTRY])
+        min_length, min_height, max_length, max_combined = physical_limits(bodies[PHYSICAL])
+        if weight > maximum or not min_length <= size[0] <= max_length or size[1] < min_height or sum(size) > max_combined:
+            raise SourceError("The parcel falls outside the published USPS weight or size limits for this service.")
+        if declared > value_limit(bodies[ELIGIBILITY]):
+            raise SourceError("The parcel exceeds the published USPS declared-value limit for this service.")
+        day, band, amount, notice_record = rate(
+            bodies[NOTICE], group, weight.to_integral_value(rounding=ROUND_CEILING), datetime.fromisoformat(checked))
+        scope = "United States → mainland China"
+        result["rows"] = [
+            {"label": "USPS published base postage", "value": f"USD {amount:,.2f}", "amount": str(amount),
+             "currency": "USD", "unit": "USD per parcel", "quantity": "1 parcel", "country": "China",
+             "sourceName": "USPS Notice 123", "source": notice_record, "recordUrl": notice_record, "status": "sourced",
+             "checkedAt": checked, "effectiveDate": day, "variant": variant, "shippingTerms": f"{scope}, retail base postage",
+             "recordLocator": f"Notice 123 > International > {SERVICE} > Retail Packages > Price Group {group} > {band} oz",
+             "conditions": (f"One rectangular parcel at {weight:.3f} oz, "
+                            f"{' × '.join(format(n, '.3f') for n in size)} in and USD {declared:,.2f} declared value. "
+                            "Base postage only. Confirm contents, customs eligibility, taxes and extra services separately."),
+             "displayOnly": True, "useForCost": False},
+            {"label": "USPS China retail service price group", "value": group, "quantity": "1 parcel",
+             "unit": "USPS price group", "country": "China", "sourceName": "USPS China Country Listing",
+             "source": COUNTRY, "recordUrl": COUNTRY, "status": "sourced", "checkedAt": checked, "variant": variant,
+             "recordLocator": f"China > {SERVICE} (250) > Price Group {group}",
+             "conditions": "Mainland China country service record. Check its contents restrictions and customs instructions."},
+        ]
+        result["reason"] = (f"USPS lists USD {amount:,.2f} in retail base postage for this one parcel to mainland China "
+                            f"under Notice 123 effective {day}. Import charges and contents acceptance remain separate.")
+    except (SourceError, ValueError) as exc:
+        result["reason"] = f"USPS postage is pending verification. {clipped(exc, 220)}"
+    return result
