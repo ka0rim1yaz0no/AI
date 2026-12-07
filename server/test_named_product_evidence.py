@@ -105,6 +105,34 @@ class NamedEvidence(unittest.TestCase):
         self.assertTrue(ep.shareable_model("Huawei Mate 60 Pro 512GB Black"))
         self.assertFalse(ep.acceptable_model("Huawei Mate 60 Pro Black","Huawei Mate 60 Pro Silver"))
 
+    def test_adafruit_name_and_pronoun_cost_followup_use_the_exact_product(self):
+        from conversation import respond
+        from test_site_crawl import Publisher, html
+
+        name="Adafruit 4313 display"
+        ask="give me the base price of it and the profit that i can make when i sell it to us including the tax and shipping fees"
+        url="https://www.adafruit.com/product/4313"
+        variant='Adafruit 1.3" 240x240 Wide Angle TFT LCD Display with MicroSD'
+        listing={"@type":"Product","name":variant,"sku":"4313","url":url,
+                 "offers":{"@type":"Offer","price":"16.95","priceCurrency":"USD","availability":"https://schema.org/InStock"}}
+        fetch=Publisher({"https://www.adafruit.com/robots.txt":"User-agent: *\nAllow: /",
+                         url:html(variant,'<script type="application/ld+json">'+json.dumps(listing)+'</script>')})
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("site_crawl.read_public",side_effect=fetch), \
+             patch("site_crawl.pace"),patch("conversation.interpret_name") as model, \
+             patch("investment_checks.add_cost_checks",side_effect=lambda report,_:report):
+            product=respond({"query":name,"direction":"CN_US"})
+            recovered=respond({"query":ask,"direction":"CN_US","messages":[{"role":"user","content":name},
+                              {"role":"assistant","content":"It is a monochrome OLED display."}]},
+                              {"kind":"general","title":name,"direction":"CN_US"})
+            followup=respond({"query":ask,"direction":"CN_US"},product)
+        model.assert_not_called()
+        for result in (product,recovered,followup):
+            self.assertIn("USD 16.95",result["answer"])
+            self.assertIn(variant,result["answer"])
+            self.assertNotIn("monochrome OLED",result["answer"])
+            self.assertEqual(result["productEvidence"]["observations"][0]["recordUrl"],url)
+            self.assertNotIn("unitPrice",result["economicInputs"])
+
     def test_name_only_lookup_keeps_merchant_price_shipping_and_sales_separate(self):
         from conversation import respond
         from test_site_crawl import Publisher, SHOP, html

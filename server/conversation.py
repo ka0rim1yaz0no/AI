@@ -347,6 +347,13 @@ def bare_name(q):
             and not re.search(r"[\n@?!？!:：=]|是什么|为什么|怎么|如何|是谁|请问",q) and q.lower() not in ("hello","hi","hey","thanks","thank you"))
 
 
+def known_product_name(name):
+    from evidence_prices import merchant_search_identity
+    from open_prices import eligible as grocery_product
+
+    return bool(merchant_search_identity(name) or grocery_product(name))
+
+
 def estimate_state(payload, previous, product=None):
     from product_investment import COST_INTENT, COST_QUESTION, destination_for, field_matches, identity, marketplace_channel, with_order_scope
 
@@ -418,9 +425,7 @@ def explicit_product(q):
         if label and not re.search(r"\b(?:eBay|Amazon|the market|our|your|that|this)\b|\b(?:product demand|prices?|profit|sales|shipping|import (?:fees|charges))\b",label,re.I):
             explicit=re.search(r"(?:analy[sz]e|research)\s+(?:the\s+)?product\s+|\b(?:for import(?:ing)?|on eBay)\b|商品|产品",first,re.I)
             if ebay_lookup or explicit or product_investment.COST_INTENT.search(first):return label
-            from evidence_prices import merchant_search_identity
-            from open_prices import eligible as grocery_product
-            if merchant_search_identity(label) or grocery_product(label):return label
+            if known_product_name(label):return label
     return ""
 
 
@@ -975,7 +980,8 @@ def respond(payload,previous=None):
                     question=m["content"].strip()
                     if RECHECK.fullmatch(question) or proof_request(question) or product_investment.refers_to_estimate(question):continue
                     names=product_investment.requested_names(question)
-                    literal=marketplace.named_rank_question(question) or research.split_fields(question).get("product")
+                    literal=(marketplace.named_rank_question(question) or research.split_fields(question).get("product") or
+                             (question if bare_name(question) and known_product_name(question) else None))
                     if names or literal:
                         choices=[{"name":name,"kind":"user-named"} for name in names or [literal]]
                         dest=product_investment.destination_for(question,"USA" if payload["direction"]=="CN_US" else "China")
@@ -1057,11 +1063,7 @@ def respond(payload,previous=None):
              "query":q,"checkedAt":now(),"sources":[],"warnings":[],"clarifications":[]}
     bare=not image and bare_name(q) and not topics_for(q,payload["direction"]) and not research.URL.search(q)
     cat=category_hint(q) if bare else None
-    recognized=False
-    if bare and not cat:
-        from evidence_prices import merchant_search_identity
-        from open_prices import eligible as grocery_product
-        recognized=merchant_search_identity(q) or grocery_product(q)
+    recognized=bare and not cat and known_product_name(q)
     if bare and (cat or recognized or not messages):
         try:
             if cat:

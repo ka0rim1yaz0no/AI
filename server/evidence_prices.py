@@ -68,7 +68,8 @@ def site_observations(report,subject,as_of):
         if o.get("expiresAt"):terms.append("Published offer end: "+str(o["expiresAt"])+".")
         else:terms.append("Offer expiration was unpublished.")
         terms.append("Pack, destination delivery and transaction price require separate evidence.")
-        rows.append({"label":"Observed merchant asking price","value":f"{currency} {value:f}","amount":str(value),"currency":currency,
+        displayed=format(value,".2f") if value==round(value,2) else format(value,"f")
+        rows.append({"label":"Observed merchant asking price","value":f"{currency} {displayed}","amount":str(value),"currency":currency,
                      "unit":"listed offer","variant":item["name"],"sku":item.get("sku"),"source":url,"recordUrl":url,"recordLocator":locator,
                      "checkedAt":stamp,"observationDate":stamp[:10],"effectiveDate":o.get("effectiveDate"),"expiresAt":o.get("expiresAt"),
                      "status":"sourced","priceRole":"merchant-retail-ask","useForCost":False,"actionablePrice":False,
@@ -174,7 +175,9 @@ SIZES = re.compile(r"(\d+)\s*(GB|TB)\b", re.I)
 RESTRICTED_MERCHANTS = {
     "abbeybiketools.com","breville.com","kingarthurbaking.com","lego.com","moccamaster.com","pimoroni.com","thermos.com",
 }
-ADAFRUIT_ID = re.compile(r"Adafruit\s+(?:(?:product|SKU|PID)\s*[:#]?\s*|#\s*)?([1-9]\d{0,5})",re.I)
+ADAFRUIT_ID = re.compile(
+    r"Adafruit\s+(?:(?:product|SKU|PID)\s*[:#]?\s*|#\s*)?([1-9]\d{0,5})"
+    r"(?:\s+(?:(?:TFT|LCD|OLED|colo[u]r)\s+){0,3}display(?:\s+(?:module|breakout))?)?",re.I)
 CATALOG_BRAND = re.compile(
     r"(?<!\w)(?:Adafruit|Anker|Bosch|Breville|Brother|Canon|Casio|Cuisinart|DeWalt|Epson|Fujifilm|Garmin|Keurig|Klean Kanteen|"
     r"Makita|Milwaukee|Nikon|Nite Ize|OXO|Pimoroni|Pololu|Rubbermaid|Shimano|Shure|Sony|SparkFun|Stanley|Thermos|Yeti)(?!\w)",re.I)
@@ -557,7 +560,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             dossier["attempts"].append(checked("Public product-page discovery",None,"unavailable",str(exc)))
     if not dossier["observations"] or refresh:
         for url in links[:3]:
-            tasks.append((urlsplit(url).hostname,url,"merchant",lambda u=url:(merchant_record(u,u if adafruit else name,direction),[])))
+            tasks.append((urlsplit(url).hostname,url,"merchant",lambda u=url:(merchant_record(u,name,direction),[])))
     from ebay_auto import configured as browse_configured
     if direction=="CN_US" and browse_configured() and merchant_search_identity(name):
         tasks.append(("eBay Browse listings",EBAY,"facts",lambda:browse_offers(name)))

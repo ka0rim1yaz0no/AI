@@ -107,7 +107,8 @@ def requested_names(query):
 
 def refers_to_estimate(query):
     return bool((COST_INTENT.search(query) or COST_QUESTION.search(query)) and
-                (REFER.search(query) or re.search(r"\bimport it\b|\bimport them\b",query,re.I)))
+                (REFER.search(query) or re.search(r"\b(?:import|export|sell|resell) (?:it|them)\b|"
+                                                 r"\b(?:price|cost|profit|margin) (?:of|on|for) (?:it|them)\b",query,re.I)))
 
 
 def keeps_product_context(query):
@@ -865,8 +866,9 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
             lines.insert(1,f"Your eBay capture for item {capture['itemId']} on {capture['observationDate']} shows {figures}. These are listing observations.")
         lines.extend(capture["issues"])
     state["observations"]=price_rows
-    if new_check:
+    if new_check or re.search(r"\b(?:base price|asking price|shipping (?:costs?|fees?|rates?)|sold counts?)\b|标价|运费|销量",payload.get("query",""),re.I):
         lines[1:1]=[str(line) for line in (dossier.get("summary") or []) if line]
+    if new_check:
         if channel=="eBay" and not cost_only and sale is None and dossier.get("nextStep"):lines.append(dossier["nextStep"])
     guidance=handset_checks(name,destination)
     if guidance:
