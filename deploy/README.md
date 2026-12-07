@@ -109,3 +109,5 @@ node deploy/check-marketplace.mjs
 
 This Hostinger deployment locks chat and photo inference to its existing VPS. The application reports its local-only policy at `/api/status`. The repository also documents the inactive adapter for separately operated installations. [Deployment cost policy](OPENAI.md)
 
+For eBay, use the [Browse approval and live verification guide](EBAY.md). Public eBay category charts are available while the application is under review.
+

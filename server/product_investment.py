@@ -801,6 +801,12 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     state["chatDirection"]=payload["direction"]
     from investment_checks import add_cost_checks
     report.update(investmentContext=state,productEvidence=dossier,productCandidates=[product],description=name)
+    if "international freight" in missing_import:
+        from reference_checks import reference_plan
+
+        carrier_checks=reference_plan(route,["shipping-fees"],"freight shipping "+payload.get("query",""))
+        report["referenceChecks"]=[check for check in carrier_checks if check.get("shippingModes")]
+        report["referenceTopics"]=["shipping-fees"]
     report=add_cost_checks(report,payload)
     target=val("target")
     if target is None or cost_only:return report

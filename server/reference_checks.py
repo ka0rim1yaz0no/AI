@@ -4,7 +4,7 @@ from datetime import datetime
 from html import unescape
 from urllib.parse import urljoin, urlsplit
 
-from directory import directory_entries
+from directory import CARRIER_QUOTES, carrier_quote_entries, directory_entries
 from sources import SourceError, SourceHTTPError, clipped, discover, now, open_source, public
 
 
@@ -19,7 +19,7 @@ SIGNS = {
     "selling-price": r"\b(?:selling prices?|retail prices?|comparable (?:price|sale)s?|asking prices?|completed sales?|sold (?:price|listing|comparable)s?|accepted offers?|coupons?|eBay Product Research|JD(?:\.com)?|best offers?)\b|成交价|售价|京东|券后价",
     "demand": r"\b(?:demand|trends?|trending|seasonality|competition|search interest|sales rank|BSR|Baidu Index|Google Trends|NBS|Census|bilateral trade|market size)\b|需求|趋势|百度指数|零售额",
     "supplier": r"\b(?:suppliers?|manufacturers?|sourcing|RFQs?|factories|factory|registry|registered name|legal identity|bank beneficiary|payee|Thomasnet|NASS|Alibaba|business registration)\b|供应商|工厂|海关注册|信用代码|收款人",
-    "shipping-fees": r"\b(?:freight|shipping|fulfill?ment|fulfilment|marketplace fees?|referral fees?|selling fees?|DHL|myDHLi|sea freight|air freight|door.to.door|delivery quote|dimensional weight|FBA)\b|运费|海运|空运|佣金|履约",
+    "shipping-fees": r"\b(?:freight|shipping|fulfill?ment|fulfilment|marketplace fees?|referral fees?|selling fees?|DHL|myDHLi|sea freight|air freight|door.to.door|delivery quote|dimensional weight|FBA|couriers?|postage)\b|运费|海运|空运|佣金|履约|承运商|物流公司|快递公司",
     "compliance": r"\b(?:compliance|certificat(?:e|es|ion|ions)|restrictions?|safety standards?|CPSC|FDA|CNCA|CCC|BIS|EAR|ECCN|CSL|screen(?:ing|ed)? (?:the |our )?(?:supplier|parties)|restricted parties|end.use|export controls?)\b|认证|强制性|出口管制|标准|合规",
     "ip": r"\b(?:intellectual property|IP (?:rights|risks?|clearance)|trademarks?|patents?|USPTO|CNIPA|WIPO|PATENTSCOPE|brand (?:rights|registration)|design rights?)\b|商标|专利|知识产权",
 }
@@ -46,7 +46,16 @@ NEXT = {
 }
 
 ACCESS_HELP = "Supply an authorized export, pasted record or screenshot with its date and conditions."
-QUOTE_HELP = "Supply a dated quote, or paste or upload its terms, validity and coverage."
+QUOTE_HELP = "Paste or upload the dated quote with carrier, service, route, carton or container details, chargeable weight, currency, validity and included charges."
+SHIPPING_REQUEST = re.compile(r"\b(?:freight|shipping|parcels?|shipping lines?|couriers?|postage|carrier quotes?|delivery quotes?|ship(?:ment)? costs?|cost to ship|LCL|FCL)\b|运费|海运|空运|物流|快递|承运商",re.I)
+CARRIER_ALIASES = {key: aliases for key, name, aliases, *_ in CARRIER_QUOTES}
+CARRIER_ALIASES.update(freight_express=r"\bDHL(?: Express)?\b(?! Global Forwarding)|敦豪(?!货运)",
+                       freight_air_sea=r"\b(?:myDHLi|DHL Global Forwarding)\b|敦豪货运")
+CARRIER_MENTION = re.compile("|".join(aliases for key, aliases in CARRIER_ALIASES.items() if key not in {"freight_ups","freight_ems"}),re.I)
+PARCEL = re.compile(r"\b(?:express parcel|express shipping|express delivery|parcels?|small packages?|postal|postage)\b|小包|邮寄|快递",re.I)
+AIR = re.compile(r"\b(?:air (?:freight|cargo)|airlift)\b|空运",re.I)
+OCEAN = re.compile(r"\b(?:sea (?:freight|cargo)|ocean|LCL|FCL|shipping lines?|(?:shipping|freight) containers?)\b|海运|集装箱|拼箱|整柜",re.I)
+ORIGINAL_CARRIER_MODES = {"freight_express":("parcel",),"freight_air_sea":("air","ocean")}
 MANUAL = {"us_trade_orders","cn_customs","us_safety","cn_cert","cn_enterprise","cn_customs_firm","us_entity",
           "supply_cn","supply_us","us_sold","cn_asking","us_bsr","us_google","cn_baidu","freight_express",
           "freight_air_sea","fee_amazon","ip_us_mark","ip_us_patent","ip_cn","ip_wipo_tm","ip_wipo_pat"}
@@ -58,6 +67,8 @@ def topics_for(text, direction):
     for key, pattern in SIGNS.items():
         if re.search(pattern+"|"+NATURAL[key], query, re.I):
             result.append(("us-duty" if direction == "CN_US" else "cn-duty") if key == "duty" else key)
+        elif key=="shipping-fees" and CARRIER_MENTION.search(query):
+            result.append(key)
     if "ip" in result and "supplier" in result:
         supplier_asked=re.search(NATURAL["supplier"]+r"|\b(?:supplier|vendor|factory).{0,18}(?:registry|legitimate|legal (?:name|entity)|registration|registered|verified|verification|real\b)|供应商.{0,8}(?:注册|核实|是否真实)",query,re.I)
         if not supplier_asked and re.search(r"\b(?:supplier|vendor|manufacturer)(?:['’]s|s['’])\s+(?:[a-z-]{1,20}\s+){0,2}(?:logo|brand|mark|design|label|name)\b|供应商的(?:标志|标识|商标|品牌|设计)",query,re.I):
@@ -94,6 +105,8 @@ def belongs(url, entry):
 
 def source_matches(entry, query):
     """A named source takes priority within the chosen topic, including fee schedules."""
+    if (aliases:=CARRIER_ALIASES.get(entry.get("id"))):
+        return bool(re.search(aliases,query,re.I))
     name = entry["name"].lower()
     tokens = [s for s in re.findall(r"[a-z][a-z0-9]+",name) if len(s)>2 and s not in {
         "china","united","states","national","office","product","research","with","international","trade",
@@ -104,6 +117,8 @@ def source_matches(entry, query):
 
 
 def manual_reason(entry):
+    if entry.get("modes"):
+        return QUOTE_HELP
     access = str(entry.get("access","")).lower()
     if entry["id"] in MANUAL or re.search(r"manual|login|sign.in|account|quote|captcha|export required|javascript|interactive|credential|request", access):
         return QUOTE_HELP if re.search(r"quote|rfq",access+" "+entry["name"].lower()) else ACCESS_HELP
@@ -116,14 +131,21 @@ def reference_plan(direction, topics, query, focus=""):
         demand_route="US_CN"
     if focus=="buyers" and re.search(r"in (?:the )?(?:USA|United States)|American buyers",query,re.I):
         demand_route="CN_US"
-    entries = [e for e in directory_entries() if e.get("route","both") in
+    catalog=directory_entries()
+    if "shipping-fees" in topics and (SHIPPING_REQUEST.search(query) or CARRIER_MENTION.search(query)):
+        modes={mode for mode,pattern in (("parcel",PARCEL),("air",AIR),("ocean",OCEAN)) if pattern.search(query)}
+        catalog=[e for e in [*catalog,*carrier_quote_entries()]
+                 if not modes or not (services:=e.get("modes") or ORIGINAL_CARRIER_MODES.get(e["id"])) or
+                 modes.intersection(services) or source_matches(e,query)]
+    entries = [e for e in catalog if e.get("route","both") in
                (demand_route if e["topic"]=="demand" else direction,"both") and (not topics or e["topic"] in topics)]
     active = [dict(id=e["id"], topic=LABELS.get(e["topic"],e["topic"]), topicKey=e["topic"], sourceName=e["name"],
                    url=e["url"], recordUrl=e.get("recordUrl"), checks=list(e["checks"]), access=e.get("access",""), status="Manual check" if manual_reason(e) else "Not checked",
-                   reason=manual_reason(e) or "Starting point for the check. A matching dated record is still needed.")
+                   reason=manual_reason(e) or "Starting point for the check. A matching dated record is still needed.",
+                   **({"shippingModes":list(modes)} if (modes:=e.get("modes") or ORIGINAL_CARRIER_MODES.get(e["id"])) else {}))
               for e in entries]
     active.sort(key=lambda e: (topics.index(e["topicKey"]) if topics else (list(LABELS)+[e["topicKey"]]).index(e["topicKey"]),
-                              not source_matches({"name":e["sourceName"]},query)))
+                              not source_matches({"id":e["id"],"name":e["sourceName"]},query)))
     return active
 
 
@@ -476,9 +498,8 @@ def topic_answer(report):
         "demand":("Google Trends measures relative search interest. Amazon BSR ranks comparable items within a category."
                   if us else "Baidu Index measures search interest. NBS publishes category and national retail values.")+
                   " Compare the same geography and period. Census bilateral trade and HS-category flows cover broader markets than a single SKU.",
-        "shipping-fees":("Price express service with DHL Express and comparable air or ocean freight with myDHLi using the same origin, destination, cartons and coverage. "
-                         +("Check the Amazon or eBay category, fee base, seller plan and fulfillment method." if us else
-                           "Obtain the destination channel's fee schedule, category and fulfillment method for China.")),
+        "shipping-fees":("Check the Amazon or eBay category, fee base, seller plan and fulfillment method." if us else
+                         "Obtain the destination channel's fee schedule, category and fulfillment method for China."),
         "compliance":("Match the exact model, materials and intended use to CPSC requirements and confirm FDA jurisdiction where relevant."
                       if us else "Check the Chinese standard's mandatory status, scope and effective date. Match any CNCA certificate to the model and manufacturer, and screen U.S. export classification, end use and named parties through BIS and the CSL."),
         "ip":("Send the exact mark text or logo image, and the owner if known. Cross-check WIPO Global Brand and PATENTSCOPE records against "+("USPTO" if us else "CNIPA")+
@@ -498,7 +519,19 @@ def topic_answer(report):
             answers.append(f"{record['sourceName']}: {fact} {record['reason']}")
         else:
             answers.append(f"{LABELS[topic]} is pending verification.")
-        answers.append(prompts[topic])
+        if topic=="shipping-fees" and SHIPPING_REQUEST.search(report.get("query","")):
+            modes={mode for check in checks for mode in check.get("shippingModes",[])}
+            if "parcel" in modes:
+                answers.append("For parcels, check DHL Express, UPS and FedEx. " +
+                               ("SF Express and China Post EMS also have China-origin rate tools." if us else
+                                "USPS has a U.S.-origin retail postage calculator."))
+            if "air" in modes:
+                answers.append("For air freight or consolidated cargo, compare myDHLi, DSV and Kuehne+Nagel.")
+            if "ocean" in modes:
+                answers.append("For ocean freight, compare full-container or consolidated quotes in the carrier references, including Maersk, MSC, CMA CGM and COSCO.")
+            answers.append("Compare the same shipping date, origin, destination, cargo and door or port coverage. Confirm fuel, local handling, duty and taxes separately.")
+        if topic!="shipping-fees" or re.search(r"\b(?:marketplace|fees?|FBA|fulfill?ment|Amazon|eBay)\b|佣金|履约",report.get("query",""),re.I):
+            answers.append(prompts[topic])
         if any(c["status"] in ("Manual check","Unavailable") for c in checks):
             answers.append(QUOTE_HELP if topic=="shipping-fees" else ACCESS_HELP)
     return " ".join(answers)
