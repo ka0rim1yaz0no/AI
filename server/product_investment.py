@@ -884,8 +884,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         report["referenceChecks"]=ebay_references(product)
         report["referenceTopics"]=["selling-price"]
         if not state.get("ebayCapture") and not any(row.get("priceRole")=="ebay-browse-observation" for row in dossier.get("facts",[])):
-            report["answer"]+="\n\n"+("商品报告含 eBay 上架和成交查询链接。请附对应商品的带日期记录，以核对标价、销量和买家运费。" if zh else
-                "The product report includes eBay active and completed listing links. Add a dated listing capture or authorized Product Research export for its asking price, sold count and buyer shipping.")
+            report["answer"]+="\n\n"+("商品报告含 eBay 上架和成交查询链接。公开零售商记录可提供标价及适用的运费；销量以商家已公布的统计区间为准。" if zh else
+                "The product report includes matching eBay active and completed listing links. Verified merchant offers, delivery terms and dated sales records appear under their own sources when published.")
     if "international freight" in missing_import:
         from reference_checks import reference_plan
 

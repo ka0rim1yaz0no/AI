@@ -174,6 +174,12 @@ START_FIELDS=("validFrom","availabilityStarts")
 END_FIELDS=("priceValidUntil","validThrough","availabilityEnds","validUntil")
 QUALIFIERS=("priceType","validForMemberTier","eligibleQuantity","eligibleRegion","eligibleTransactionVolume","referenceQuantity","billingDuration","billingIncrement","businessFunction","itemCondition","condition","eligibleCustomerType","ineligibleRegion","discountCode","couponCode")
 INHERITED_FIELDS={*START_FIELDS,*END_FIELDS,*QUALIFIERS,"seller","sku","availability","currency"}
+SALES_LABELS={"units sold","completed units sold","quantity sold","units purchased","unitssold","quantitysold","completedunitssold"}
+PACK_LABELS={"pack size","units per pack","pieces per pack","unitsperpack","piecesperpack","packsize"}
+UNIT_NAMES={"unit","units","item","items","piece","pieces","each","EA","C62","H87"}
+RATE_RESTRICTIONS={"shippingSettingsLink","hasShippingService","freeShippingThreshold","eligibleTransactionVolume","validForMemberTier",
+                   "handlingFee","shippingRateSettings","ineligibleRegion","eligibleCustomerType","appliesToDeliveryMethod","discountCode","couponCode",
+                   "weight","width","height","depth"}
 
 
 def boundary(raw, end=False):
@@ -194,6 +200,76 @@ def amount_key(raw):
         return amount if amount.is_finite() and amount>=0 else None
     except (InvalidOperation,ValueError):
         return None
+
+
+def exact_text(value):
+    return text(value) if isinstance(value,(str,int,Decimal)) and not isinstance(value,bool) else ""
+
+
+def exact_count(value):
+    token=exact_text(value)
+    if re.fullmatch(r"(?:[0-9]{1,9}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2})",token):
+        return int(token.replace(",",""))
+    return None
+
+
+def sales_period(node,as_of):
+    def endpoint(keys,end=False):
+        raw={exact_text(node[key]) for key in keys if key in node}
+        if len(raw)!=1:return None,None
+        label=next(iter(raw))
+        point=boundary(label,end)
+        if end and re.fullmatch(r"\d{4}-\d\d-\d\d",label) and as_of and label==as_of.date().isoformat():
+            point=as_of
+        return point,label
+    starts,first=endpoint(("startDate","periodStart","startTime"))
+    ends,last=endpoint(("endDate","periodEnd","endTime"),True)
+    if as_of and starts and ends and starts<=ends<=as_of:return first,last
+    return None
+
+
+def observation_conflicts(rows):
+    scopes=defaultdict(list)
+    for row in rows:
+        if row.get("field") in ("buyerShipping","soldQuantity"):
+            scope=tuple(row.get(key) for key in ("field","variant","sku","packSize","condition","seller","country","destinationRegion",
+                       "postalCode","destinationPostalScope","shippingOrigin","shippingTerms","currency","periodStart","periodEnd","quantityScope"))
+            scopes[scope].append(row)
+    for observations in scopes.values():
+        if len({amount_key(row["amount"]) if "amount" in row else row["value"] for row in observations})>1:
+            for row in observations:
+                row.update(status="unverified",conditions=row["conditions"]+" Conflicting publisher figures for this same scope.")
+
+
+def shipping_region(node):
+    fields={"@type","@id","name","addressCountry","addressRegion","postalCode","postalCodePrefix","postalCodeRange"}
+    if set(node)-fields:return None
+    country=exact_text(node.get("addressCountry")).upper()
+    if not re.fullmatch(r"[A-Z]{2}",country):return None
+    scope={"country":country}
+    for source,dest in (("addressRegion","destinationRegion"),("postalCode","postalCode"),("postalCodePrefix","destinationPostalScope")):
+        if source not in node:continue
+        raw=values(node[source])
+        if not 1<=len(raw)<=12 or not all(exact_text(v) and len(exact_text(v))<=60 for v in raw):return None
+        scope[dest]=(", ".join(exact_text(v) for v in raw) if source!="postalCodePrefix" else
+                     "prefix "+", ".join(exact_text(v) for v in raw))
+    if ranges:=node.get("postalCodeRange"):
+        records=values(ranges)
+        if len(records)>8:return None
+        spans=[]
+        for item in records:
+            if not isinstance(item,dict) or set(item)-{"@type","postalCodeBegin","postalCodeEnd"}:return None
+            first,last=(exact_text(item.get(k)) for k in ("postalCodeBegin","postalCodeEnd"))
+            if not first or not last or max(len(first),len(last))>20:return None
+            spans.append(first+"–"+last)
+        scope["destinationPostalScope"]="; ".join(filter(None,[scope.get("destinationPostalScope"),", ".join(spans)]))
+    return scope
+
+
+def shipping_quantity(node):
+    if not isinstance(node,dict) or set(node)-{"@type","value","unitCode","unitText"}:return None
+    unit=exact_text(node.get("unitCode") or node.get("unitText"))
+    return exact_count(node.get("value")) if unit in UNIT_NAMES or unit.lower() in UNIT_NAMES else None
 
 
 def offer_quality(offer, stamp, inherited=()):
@@ -377,7 +453,88 @@ class Records:
                         if row:rows.append(row)
         return rows
 
-    def offer(self,node,variant,spec=False,inherited=()):
+    def buyer_shipping(self,node,variant,scope,offer):
+        if offer["type"]!="Offer" or offer["validityStatus"] not in {"unknown","within-window"} or offer["availabilityStatus"]=="reported-unavailable":
+            return []
+        rows=[]
+        for details in self.related(node.get("shippingDetails")):
+            excluded=details.get("doesNotShip")
+            if excluded not in (None,False,"false","0") or RATE_RESTRICTIONS.intersection(details) or RATE_RESTRICTIONS.intersection(node):continue
+            rates=list(self.related(details.get("shippingRate")))
+            # Each independent shippingDetails element can describe a different service.
+            # Multiple prices inside one element require a separately scoped record.
+            if len(rates)!=1:continue
+            rate=rates[0]
+            if set(rate)-{"@type","@id","value","currency"}:continue
+            if types(rate)-{"MonetaryAmount"}:continue
+            amount=exact_text(rate.get("value"))
+            currency=exact_text(rate.get("currency")).upper()
+            if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?",amount) or not re.fullmatch(r"[A-Z]{3}",currency):continue
+            origins=list(self.related(details.get("shippingOrigin")))
+            origin=shipping_region(origins[0]) if len(origins)==1 else None
+            if details.get("shippingOrigin") and not origin:continue
+            destinations=list(self.related(details.get("shippingDestination")))
+            for destination in destinations:
+                region=shipping_region(destination)
+                if not region:continue
+                service=exact_text(details.get("shippingLabel") or details.get("name")) or human(details.get("provider"))
+                timing=[]
+                for record in self.related(details.get("deliveryTime")):
+                    timing.extend(f"{term}: {value}" for term in ("handlingTime","transitTime")
+                                  if (value:=human(record.get(term))))
+                service="; ".join(filter(None,[service,*timing]))
+                quantity=shipping_quantity(details.get("eligibleQuantity") or node.get("eligibleQuantity"))
+                if (details.get("eligibleQuantity") or node.get("eligibleQuantity")) and not quantity:continue
+                coverage=", ".join(region.values())
+                where=self.loc[id(rate)]+".value and .currency → "+self.loc[id(destination)]
+                conditions=f"Merchant-published buyer shipping to {coverage}."
+                if origin:
+                    conditions+=f" Published shipping origin: {', '.join(origin.values())}."
+                    where+="; "+self.loc[id(origins[0])]
+                if quantity:conditions+=f" Published quantity scope is {quantity} listed unit(s)."
+                else:conditions+=" The publisher does not specify a purchased quantity."
+                if node.get("eligibleRegion") or offer.get("conditionalPrice"):
+                    conditions+=" Review offer restrictions before relying on this rate."
+                if row:=self.observed("buyerShipping","Merchant-published buyer shipping",currency+" "+amount,where,variant,
+                                      **{**scope, "sku":offer.get("sku") or scope.get("sku"),
+                                         "condition":offer.get("itemCondition") or scope.get("condition"),"seller":offer.get("seller")},
+                                      **region,amount=amount,currency=currency,shippingTerms=service,shippingOrigin=", ".join(origin.values()) if origin else None,
+                                      quantity=quantity,quantityScope=str(quantity or "unspecified"),
+                                      unit="published shipping rate",conditions=conditions,
+                                      effectiveDate=offer.get("effectiveDate"),expiresAt=offer.get("expiresAt"),
+                                      priceRole="merchant-buyer-shipping",displayOnly=True):
+                    row["useForCost"]=False
+                    rows.append(row)
+        return rows
+
+    def published_sales(self,node,variant,scope):
+        rows=[]
+        as_of=boundary(self.stamp)
+        properties=[entry for entry in self.related(node.get("additionalProperty")) if "PropertyValue" in types(entry) and
+                    {exact_text(entry.get(k)).casefold() for k in ("name","propertyID")} & SALES_LABELS]
+        # A count with no measurement window is not a dated units-sold observation.
+        for key in ("unitsSold","quantitySold","completedUnitsSold"):
+            properties.extend(self.related(node.get(key)))
+        for entry in properties:
+            if any(key in entry for key in ("minValue","maxValue","estimated","estimate","estimatedValue")):continue
+            count=exact_count(entry.get("value"))
+            unit=exact_text(entry.get("unitCode") or entry.get("unitText"))
+            period=sales_period(entry,as_of)
+            if count is None or not period or unit and unit not in UNIT_NAMES and unit.lower() not in UNIT_NAMES:continue
+            country=exact_text(entry.get("country") or entry.get("addressCountry")).upper()
+            if not re.fullmatch(r"[A-Z]{2}",country):country=None
+            first,last=period
+            conditions=(f"Merchant reported units sold for {first} through {last}. "
+                        + (f"Published market: {country}." if country else "Buyer market is undisclosed."))
+            where=self.loc[id(entry)]+".value and published period bounds"
+            if row:=self.observed("soldQuantity","Merchant-reported units sold",f"{count:,}",where,variant,**scope,country=country,
+                                  periodStart=first,periodEnd=last,observationDate=last[:10],unit="units sold",
+                                  conditions=conditions,displayOnly=True,priceRole="merchant-reported-sold-units"):
+                row.update(quantity=count,useForCost=False)
+                rows.append(row)
+        return rows
+
+    def offer(self,node,variant,spec=False,inherited=(),product_scope=None):
         if self.noffers>=MAX_OFFERS:return []
         self.noffers+=1
         scope="Published price specification" if spec else "Merchant listing; observed asking price or availability"
@@ -399,7 +556,13 @@ class Records:
             result["url"]=u
             r=self.observed("url","Declared offer URL",u,self.loc[id(node)]+".url",variant)
             if r:rows.append(r)
-        return [tag_offer(result,self.stamp,inherited)] if rows else []
+        result=tag_offer(result,self.stamp,inherited)
+        if product_scope and variant and result["type"]=="Offer":
+            rows.extend(self.buyer_shipping(node,variant,product_scope,result))
+            scope={**product_scope,"sku":result.get("sku") or product_scope.get("sku"),
+                   "condition":result.get("itemCondition") or product_scope.get("condition"),"seller":result.get("seller")}
+            rows.extend(self.published_sales(node,variant,scope))
+        return [result] if rows else []
 
     def product(self,node,as_variant=False):
         self.nproducts+=1
@@ -408,6 +571,12 @@ class Records:
         sku=next(iter(skus)) if len(skus)==1 else None
         variant=sku or name or None
         rows=self.fields(node,PRODUCT,variant,"Merchant product declaration")+self.policies(node,variant)
+        pack_sizes={exact_count(record.get("value")) for record in self.related(node.get("additionalProperty"))
+                    if {exact_text(record.get(k)).casefold() for k in ("name","propertyID")} & PACK_LABELS}
+        product_scope={"sku":sku,"packSize":next(iter(pack_sizes)) if len(pack_sizes)==1 else None,
+                       "condition":exact_text(node.get("itemCondition"))}
+        if variant and "ProductGroup" not in types(node) and not node.get("hasVariant"):
+            rows.extend(self.published_sales(node,variant,product_scope))
         for rating in self.related(node.get("aggregateRating")):
             rows+=self.fields(rating,RATING,variant,"Published customer feedback; counts measure ratings or reviews")
         for review in list(self.related(node.get("review")))[:4]:
@@ -432,7 +601,8 @@ class Records:
         def add_offer(offer,depth=0,inherited=()):
             if id(offer) in seen or depth>4 or self.noffers>=MAX_OFFERS:return
             seen.add(id(offer)); self.offered.add(id(offer))
-            added=self.offer(offer,variant,inherited=inherited)
+            scope=None if "ProductGroup" in types(node) or node.get("hasVariant") else product_scope
+            added=self.offer(offer,variant,inherited=inherited,product_scope=scope)
             result["offers"]+=added
             context=[*inherited,*(r for o in added for r in o["fields"] if r["field"] in INHERITED_FIELDS)]
             if added and added[0].get("conditionalPrice") and added[0]["type"]!="AggregateOffer":
@@ -441,6 +611,7 @@ class Records:
             for spec in self.related(offer.get("priceSpecification")):result["offers"]+=self.offer(spec,variant,True,context)
             for child in self.related(offer.get("offers")):add_offer(child,depth+1,context)
         for offer in list(self.related(node.get("offers")))+self.offers_by_item.get(id(node),[]):add_offer(offer)
+        observation_conflicts([*rows,*(r for offer in result["offers"] for r in offer["fields"])])
         if not as_variant:
             refs=list(self.related(node.get("hasVariant")))
             if isinstance(node.get("@id"),str):refs+=self.inverses[self.identity(node["@id"])]

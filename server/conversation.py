@@ -418,8 +418,9 @@ def explicit_product(q):
         if label and not re.search(r"\b(?:eBay|Amazon|the market|our|your|that|this)\b|\b(?:product demand|prices?|profit|sales|shipping|import (?:fees|charges))\b",label,re.I):
             explicit=re.search(r"(?:analy[sz]e|research)\s+(?:the\s+)?product\s+|\b(?:for import(?:ing)?|on eBay)\b|商品|产品",first,re.I)
             if ebay_lookup or explicit or product_investment.COST_INTENT.search(first):return label
-            from evidence_prices import shareable_model
-            if shareable_model(label):return label
+            from evidence_prices import merchant_search_identity
+            from open_prices import eligible as grocery_product
+            if merchant_search_identity(label) or grocery_product(label):return label
     return ""
 
 
@@ -1058,8 +1059,9 @@ def respond(payload,previous=None):
     cat=category_hint(q) if bare else None
     recognized=False
     if bare and not cat:
-        from evidence_prices import shareable_model
-        recognized=shareable_model(q)
+        from evidence_prices import merchant_search_identity
+        from open_prices import eligible as grocery_product
+        recognized=merchant_search_identity(q) or grocery_product(q)
     if bare and (cat or recognized or not messages):
         try:
             if cat:

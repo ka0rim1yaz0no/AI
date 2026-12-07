@@ -105,6 +105,38 @@ class NamedEvidence(unittest.TestCase):
         self.assertTrue(ep.shareable_model("Huawei Mate 60 Pro 512GB Black"))
         self.assertFalse(ep.acceptable_model("Huawei Mate 60 Pro Black","Huawei Mate 60 Pro Silver"))
 
+    def test_name_only_lookup_keeps_merchant_price_shipping_and_sales_separate(self):
+        from conversation import respond
+        from test_site_crawl import Publisher, SHOP, html
+
+        url=SHOP+"/products/folding-laptop-stand"
+        name="Folding laptop stand"
+        today=datetime.now(timezone.utc).date().isoformat()
+        listing={"@type":"Product","name":name,"sku":"LS100","url":url,
+                 "additionalProperty":{"@type":"PropertyValue","name":"Units sold","value":12,
+                                       "periodStart":today,"periodEnd":today,"country":"US"},
+                 "aggregateRating":{"@type":"AggregateRating","ratingCount":900},
+                 "offers":{"@type":"Offer","price":"24.95","priceCurrency":"USD","availability":"https://schema.org/InStock",
+                           "shippingDetails":{"@type":"OfferShippingDetails",
+                                              "shippingDestination":{"@type":"DefinedRegion","addressCountry":"US","addressRegion":"WA"},
+                                              "shippingRate":{"@type":"MonetaryAmount","value":"5.25","currency":"USD"}}}}
+        fetch=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /",
+                         url:html(name,'<script type="application/ld+json">'+json.dumps(listing)+'</script>')})
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("site_crawl.read_public",side_effect=fetch), \
+             patch("site_crawl.pace"),patch("evidence_prices.discover_exact",return_value=[url]) as find, \
+             patch("investment_checks.add_cost_checks",side_effect=lambda report,_:report):
+            r=respond({"query":name,"direction":"CN_US"})
+        find.assert_called_once_with(name,"CN_US")
+        dossier=r["productEvidence"]
+        self.assertEqual(dossier["observations"][0]["value"],"USD 24.95")
+        delivery=next(row for row in dossier["facts"] if row["priceRole"]=="merchant-buyer-shipping")
+        sales=next(row for row in dossier["facts"] if row["priceRole"]=="merchant-reported-sold-units")
+        self.assertEqual((delivery["value"],delivery["country"],delivery["destinationRegion"]),("USD 5.25","US","WA"))
+        self.assertEqual((sales["quantity"],sales["periodStart"],sales["periodEnd"]),(12,today,today))
+        self.assertTrue(all(row["recordUrl"]==url and row["recordLocator"] and not row["useForCost"] for row in (delivery,sales)))
+        for field in ("unitPrice","sellingPrice","freight","sellable"):
+            self.assertNotIn(field,r["economicInputs"])
+
     def test_failed_refresh_preserves_only_a_dated_previous_public_observation(self):
         rows=ep.xtechz_offers(MODEL,shop([offer()]),STAMP)
         ep.remember_xtechz(MODEL,rows,STAMP)
