@@ -21,7 +21,7 @@ try {
     $serverFiles = @(
         'server/app.py', 'server/chat_history.py', 'server/conversation.py', 'server/directory.py',
         'server/evidence.py', 'server/source_quality.py', 'server/reference_checks.py', 'server/research.py',
-        'server/product_grounding.py', 'server/product_investment.py', 'server/evidence_prices.py', 'server/investment_checks.py', 'server/record_math.py', 'server/marketplace.py', 'server/ebay_listings.py', 'server/manufacturer_releases.py',
+        'server/product_grounding.py', 'server/product_investment.py', 'server/evidence_prices.py', 'server/investment_checks.py', 'server/record_math.py', 'server/marketplace.py', 'server/ebay_listings.py', 'server/ebay_bestsellers.py', 'server/manufacturer_releases.py',
         'server/analyst_model.py', 'server/analyst_advice.py', 'server/AISSISTLY_Analyst_Model.json',
         'server/site_crawl.py', 'server/site_products.py', 'server/site_analysis.py', 'server/offer_language.py', 'server/china_trends.py',
         'server/trend_roundup.py', 'server/retail_scope.py', 'server/retail_taxonomy.py', 'server/cn_market_charts.py', 'server/cn_retail_charts.py', 'server/cn_weekly_charts.py',

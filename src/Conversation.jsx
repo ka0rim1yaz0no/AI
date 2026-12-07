@@ -117,6 +117,42 @@ function SavedAnswer({report}) {
   const archived=day&&day!==new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(new Date())
   return <>{archived&&<p><strong>Saved observation for {day}.</strong> Recheck sources for a current result.</p>}<Answer value={report.answer || report.decision?.reason}/></>
 }
+function EbayCategoryAnswer({report,onEstimate,onCategory,busy}) {
+  const {categoryRanking:scan,highlights=[],language}=report.marketplace
+  const zh=language==='zh'
+  const clock=new Intl.DateTimeFormat(zh?'zh-CN':undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})
+  if(!scan.records?.length || !scan.intro)return <SavedAnswer report={report}/>
+  const broad=scan.options?.length>1
+  const otherCategories=(scan.options||[]).filter(category=>!scan.records.some(row=>row.category===category))
+  const note=scan.scopeNote??scan.note
+  function categoryLink(category){
+    return <button type="button" className="ebay-category-link" disabled={busy} aria-label={zh?'查看 '+category:'Explore '+category} onClick={()=>onCategory(category)}>{category}</button>
+  }
+  return <div className="chat-answer ebay-ranks">
+    <p>{scan.intro}</p>
+    <ul aria-label={zh?'eBay 分类榜单':'eBay category results'}>{scan.records.map(record=>{
+      const ranked=record.rankType==='publisher-rank' && Number(record.rank)>0
+      const stamp=Date.parse(record.checkedAt)
+      const product=verifiedURL(record.productUrl)
+      const chart=verifiedURL(record.chartUrl)
+      const evidence=highlights.find(item=>item.recordLocator===record.recordLocator && (item.recordUrl===record.chartUrl || item.source===record.chartUrl))
+      const candidate=(report.productCandidates||[]).findIndex(item=>item.name===record.product && (item.productUrl===record.productUrl || item.recordUrl===record.chartUrl))
+      return <li key={[record.chartUrl,record.recordLocator,record.productUrl].join('|')}>
+        <div className="ebay-rank-scope">{broad?categoryLink(record.category):<span>{record.category}</span>}{ranked && <b>#{record.rank}</b>}</div>
+        <strong className="ebay-rank-name">{product?<a href={product} target="_blank" rel="noreferrer">{record.product} <ArrowUpRight size={13}/></a>:record.product}</strong>
+        <p className="ebay-rank-time">{!ranked && (zh?'榜单展示顺序 · ':'Bestselling display order · ')}
+          {Number.isFinite(stamp) && <time dateTime={record.checkedAt}>{zh?'核查时间 ':'Checked '}{clock.format(stamp)}</time>}</p>
+        <div className="ebay-rank-links">
+          {chart && <a href={chart} target="_blank" rel="noreferrer">{zh?'查看 eBay 榜单':'Open eBay chart'} <ArrowUpRight size={12}/></a>}
+          {evidence && <EvidencePanel item={evidence} label={zh?'查看依据':'View evidence'}/>}
+          {candidate!==-1 && <button type="button" className="chat-action" disabled={busy} onClick={()=>onEstimate(candidate+1)}>{zh?'估算进口成本和利润':'Estimate cost and profit'}</button>}
+        </div>
+      </li>
+    })}</ul>
+    {note&&<p>{note}</p>}
+    {otherCategories.length>0&&<details className="trend-support"><summary>{zh?'其他已查询类目':'Other categories checked'}</summary><ul>{otherCategories.map(category=><li key={category}>{categoryLink(category)}</li>)}</ul></details>}
+  </div>
+}
 function MarketplaceEvidence({market}){
   function sourceLabel(source){
     const href=verifiedURL(source.url)
@@ -133,7 +169,7 @@ function MarketplaceEvidence({market}){
   }
   const searches=(market.attempts||[]).filter(s=>verifiedURL(s.url)&&new URL(s.url).searchParams.get('_sop')==='10')
   return <>
-    {market.highlights?.map((row,i)=><div className="web-fact" key={row.recordLocator||i}><small>{row.label}</small><strong>{String(row.value)}</strong><EvidencePanel item={row}/></div>)}
+    {!(market.categoryRanking?.intro&&market.categoryRanking.records?.length>0)&&market.highlights?.map((row,i)=><div className="web-fact" key={row.recordLocator||i}><small>{row.label}</small><strong>{String(row.value)}</strong><EvidencePanel item={row}/></div>)}
     {market.status==='pending'&&searches.length>0&&<p>{searches.slice(0,3).map((s,i)=><span key={s.url}>{i>0?' · ':''}<a href={verifiedURL(s.url)} target="_blank" rel="noreferrer">{sourceLabel(s)}</a></span>)}</p>}
     {market.attempts?.length>0&&<details className="trend-support"><summary>Sources checked · {market.attempts.length}</summary><ul>{market.attempts.map((source,i)=><li key={i}>
       {verifiedURL(source.url)?<a href={verifiedURL(source.url)} target="_blank" rel="noreferrer">{sourceLabel(source)}</a>:source.publisher}
@@ -170,12 +206,12 @@ function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
     <Sources items={result.sources}/>
   </div>
 }
-export default function Conversation({turns,queue,onReport,onRetry,onEvidence,onScanMore,onRecheck,onEstimate,onChinaProducts,busy}) {
+export default function Conversation({turns,queue,onReport,onRetry,onEvidence,onScanMore,onRecheck,onEstimate,onCategory,onChinaProducts,busy}) {
   return <section className="conversation" aria-label="Conversation"><h1>Analyst chat</h1>
     {turns.map(turn=><article key={turn.id} className="chat-turn" aria-label="Conversation turn">
       <div className="user-message">{turn.attachment&&<div className="chat-file">{turn.attachment.data?<img alt={turn.attachment.name||'Uploaded photo'} src={turn.attachment.data}/>:<><FileText size={16}/>{turn.attachment.name}</>}</div>}{turn.query&&<p>{turn.query}</p>}</div>
       <div className="assistant-message"><img className="chat-avatar" src="/AISSISTLY.svg" alt=""/><div className="answer-body"><strong className="speaker">AI/SSISTLY</strong>
-        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:<SavedAnswer report={turn.result}/>}
+        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
           {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace}/>}
           {turn.result.investmentContext?.selected!=null && <InvestmentEvidence report={turn.result}/>}
           {turn.result.marketplace?.platform==='eBay'&&turn.result.marketplace.status==='pending'&&turn.result.marketplace.marketTimeZone==='Asia/Shanghai'&&<button className="chat-action" disabled={busy} onClick={()=>onChinaProducts(turn)}>See today’s Taobao, Tmall and JD products <ArrowUpRight size={12}/></button>}

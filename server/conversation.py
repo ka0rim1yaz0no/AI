@@ -776,7 +776,9 @@ def recheck_previous(payload,previous,messages):
     venue=marketplace.request(original)
     result=None
     rank_context=previous.get("rankContext") or previous
-    if (rank_context.get("marketplace") or {}).get("platform")=="eBay" and marketplace.named_rank_question(original):
+    if (rank_context.get("marketplace") or {}).get("categoryRanking"):
+        result=marketplace.analyze(request,rank_context)
+    elif (rank_context.get("marketplace") or {}).get("platform")=="eBay" and marketplace.named_rank_question(original):
         result=marketplace.analyze(request,rank_context)
     elif previous.get("investmentContext") and previous["investmentContext"].get("selected") is not None:
         goal=previous["investmentContext"].get("goal")
@@ -875,6 +877,10 @@ def respond(payload,previous=None):
         if market_context.get("marketplace",{}).get("platform")=="eBay" and marketplace.named_rank_question(q):
             named=marketplace.analyze(payload,market_context)
             if named:return named
+        if marketplace.EBAY.search(q[:450]) or market_context.get("marketplace",{}).get("categoryRanking"):
+            venue=marketplace.request(q,market_context)
+            if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):
+                return marketplace.analyze(payload,market_context)
     metric=None
     if not image and not payload.get("marketFocus") and len(q)<700 and not research.URL.search(q) and "\n" not in q and not WRITING.search(q):
         if proof_request(q):
@@ -883,7 +889,7 @@ def respond(payload,previous=None):
             if candidates:
                 reply["productCandidates"]=candidates
                 venue=(previous.get("rankContext") or previous).get("marketplace")
-                if venue:reply["rankContext"]={"marketplace":{k:venue[k] for k in ("platform","entity","geography","scope","marketTimeZone","candidate","category","modes") if k in venue}}
+                if venue:reply["rankContext"]={"marketplace":{k:venue[k] for k in ("platform","entity","geography","scope","marketTimeZone","candidate","category","modes","categoryRanking") if k in venue}}
                 if previous.get("investmentContext"):reply["investmentContext"]=previous["investmentContext"]
             return reply
         if volume:=prior_export_quantity(payload,previous):return volume

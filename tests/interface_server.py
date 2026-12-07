@@ -11,6 +11,7 @@ import app
 import conversation
 import china_trends
 import trend_roundup
+import ebay_bestsellers
 import research
 import site_crawl
 from test_site_crawl import Publisher
@@ -98,6 +99,21 @@ def ranked_chart(spec):
 trend_roundup.catalog=lambda:[({"id":key,"platform":platform,"category":category,"url":url,"metricType":"sales"},ranked_chart)
     for key,platform,category,url in [("first","Taobao","lighting","https://fixture.example/taobao/lighting"),
                                       ("second","JD","stationery","https://fixture.example/jd/stationery")]]
+
+def fixture_ebay_category(spec, deadline, mode, rank=1):
+    category,path=spec
+    samples={
+        "Sewing Machines & Sergers":("Test household sewing machine","9100000001","publisher-rank"),
+        "Espresso & Cappuccino Machines":("Test countertop espresso machine","9100000002","module-order"),
+    }
+    if category not in samples:return [],[]
+    name,product_id,kind=samples[category]
+    chart=ebay_bestsellers.ORIGIN+("/t/" if kind=="publisher-rank" else "/b/")+path
+    locator=category+(" > Rank 1" if kind=="publisher-rank" else " > Best selling > first card")
+    row=ebay_bestsellers.product_record(category,name,ebay_bestsellers.ORIGIN+"/p/"+product_id,chart,locator,kind,1,1)
+    return [row],[ebay_bestsellers.checked(category,chart,"opened","Synthetic publisher fixture.")]
+
+ebay_bestsellers.read_category=fixture_ebay_category
 app.initialize()
 with make_server("127.0.0.1", int(sys.argv[1]), app.application, server_class=app.ThreadedServer) as server:
     server.serve_forever()
