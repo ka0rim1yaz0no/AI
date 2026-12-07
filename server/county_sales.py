@@ -174,9 +174,14 @@ def evidence(item, url, row_id, column, stamp):
 
 
 def catalog_price(item, url, stamp, day):
+    published = item.get(":updated_at")
+    if not isinstance(published, str):
+        return None
+    if published.endswith("Z"):
+        published = published[:-1] + "+00:00"
     try:
-        observed = datetime.fromisoformat(item[":updated_at"]).date()
-    except (KeyError, TypeError, ValueError):
+        observed = datetime.fromisoformat(published).date()
+    except ValueError:
         return None
     level, price = amount(item.get("totalinventory")), amount(item.get("price"))
     age = (day - observed).days

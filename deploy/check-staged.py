@@ -2,6 +2,7 @@
 import importlib
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 import sys
 import tarfile
@@ -26,6 +27,12 @@ def main(archive, online=False):
         app.initialize()
         for module in ("china_trends","trend_roundup","cn_market_charts","cn_retail_charts","cn_weekly_charts","cn_taoke_charts","cn_affiliate_boards","cn_diuji_charts","retail_scope","manufacturer_releases","ebay_listings","ebay_auto","postal_rates","openai_provider","site_analysis","site_products","site_crawl","open_prices","municipal_sales","pololu_shipping","county_sales","county_sales_cache","offer_language","source_quality"):
             importlib.import_module(module)
+        county = importlib.import_module("county_sales")
+        catalog = county.catalog_price({":id":"row-stage.case.price", ":updated_at":"2026-11-27T13:00:40.886Z",
+                                        "code":"12345", "description":"Staged example", "size":"750ML",
+                                        "price":"12.99", "totalinventory":"0"},
+                                       county.INVENTORY, "2026-12-07T22:00:00+00:00", date(2026,12,7))
+        assert catalog and catalog["priceRole"] == "county-catalog-price" and catalog["value"] == "USD 12.99"
         cases = [
             ("workspace-a", "100 mugs at $3 each plus $45 shipping: what is the goods and shipping cost per mug?", "$3.45"),
             ("workspace-b", "50 bottles at $4 each plus $15 shipping: what is the goods and shipping cost per bottle?", "$4.30"),
