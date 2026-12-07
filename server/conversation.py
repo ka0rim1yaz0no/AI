@@ -13,7 +13,7 @@ import site_analysis
 import china_trends
 import trend_roundup
 import openai_provider
-from analyst_advice import evidence_gap, scoped_comparison
+from analyst_advice import evidence_gap, evidence_requirements, scoped_comparison
 from analyst_model import supplied_calculation, trained_response
 from product_grounding import category_hint, practice_response
 from reference_checks import customs_fx_report, topic_answer, topics_for
@@ -364,9 +364,17 @@ def bare_name(q):
 
 
 def known_product_name(name):
-    from evidence_prices import merchant_search_identity, specialist_sources
+    from evidence_prices import CATALOG_BRAND, catalog_phrase, merchant_search_identity, specialist_sources
 
-    return bool(merchant_search_identity(name) or any(eligible(name) for _,_,eligible,_ in specialist_sources()))
+    if merchant_search_identity(name) or any(eligible(name) for _,_,eligible,_ in specialist_sources()):
+        return True
+    # A brand plus a taxonomy noun is a product search even when its line has no model number.
+    # The report retains the full supplied identity for matching actual listing variants.
+    brand = CATALOG_BRAND.match(name) if catalog_phrase(name) else None
+    if brand:
+        words = name[brand.end():].strip().split()
+        return any(category_hint(" ".join(words[i:])) for i in range(len(words)))
+    return False
 
 
 def standalone_product_name(name):
@@ -871,6 +879,8 @@ def trade_answer(report, q, previous=None):
         return f"A product name is enough to start checking what fits within {money(budget)}."
     if report["title"]==q and len(q.split())>8:
         return "I couldn’t identify a product from this message. A product name or a numbered choice from this chat is enough to start."
+    if research.value(research.split_fields(q), "product", "product name", "name"):
+        return f"The records checked did not establish a purchase price and shipment charges for {report['title']}."
     return "The records checked did not establish a purchase price and shipment charges for this item."
 
 
@@ -940,6 +950,12 @@ def revised_order(payload, previous):
 
 
 def recheck_previous(payload,previous,messages):
+    from offer_comparison import from_message
+
+    if previous and previous.get("offerComparison") and (previous.get("offerRefreshQuery") or not previous.get("investmentContext")):
+        imported = from_message({**payload, "query": previous.get("offerRefreshQuery") or previous.get("query", "")})
+        if imported:
+            return imported
     """Reopen the original user request using source adapters only."""
     previous=previous or {}
     history=[turn.get("content") for turn in reversed(messages) if turn.get("role")=="user"]
@@ -959,7 +975,10 @@ def recheck_previous(payload,previous,messages):
     venue=marketplace.request(original)
     result=None
     rank_context=previous.get("rankContext") or previous
-    if (rank_context.get("marketplace") or {}).get("categoryRanking"):
+    if (previous.get("marketplaceResearch") or {}).get("route")=="made-in-china":
+        from marketplace_directory import sourcing_request
+        result=sourcing_request(request,previous)
+    elif (rank_context.get("marketplace") or {}).get("categoryRanking"):
         result=marketplace.analyze(request,rank_context)
     elif (rank_context.get("marketplace") or {}).get("platform")=="eBay" and marketplace.named_rank_question(original):
         result=marketplace.analyze(request,rank_context)
@@ -1026,6 +1045,14 @@ def recheck_previous(payload,previous,messages):
 
 
 def respond(payload,previous=None):
+    from freight_worksheet import answer as freight_answer
+    from offer_comparison import from_message
+    from trade_knowledge import knowledge_answer
+
+    if not payload.get("image") and (offers := from_message(payload)) is not None:
+        return offers
+    if advice := freight_answer(payload) or knowledge_answer(payload) or evidence_requirements(payload):
+        return advice
     q=payload.get("query","").strip()
     image=payload.get("image")
     messages=payload.get("messages",[])
@@ -1039,6 +1066,12 @@ def respond(payload,previous=None):
 
         if wants_product_memory(q) and not product_investment.candidate_rows(previous):
             previous=reference
+    if not image:
+        from offer_comparison import identifier_reply, select_quote
+        if identified := identifier_reply(payload, previous):
+            return identified
+        if chosen_quote := select_quote(payload, previous):
+            return chosen_quote
     if not image and previous and re.match(r"^(?:please\s+)?(?:which|what) (?:product|item|model) did (?:we|i) (?:choose|pick|select)\b",q,re.I):
         rows=product_investment.candidate_rows(previous)
         selection=(previous.get("investmentContext") or {}).get("selected")
@@ -1061,6 +1094,9 @@ def respond(payload,previous=None):
     if not image:
         if capture:=product_investment.capture_estimate(payload,previous):
             return capture
+        from marketplace_directory import platform_reference_request, sourcing_request
+        if supplier_route:=sourcing_request(payload, previous) or platform_reference_request(payload, previous):
+            return supplier_route
         if linked:=product_link_request(payload,previous):
             return linked
     if intake:=product_investment.product_intake(payload,previous):

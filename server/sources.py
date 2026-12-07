@@ -144,9 +144,9 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
     raise SourceError("The listing redirected too many times.")
 
 
-def public(url, json_data=False):
+def public(url, json_data=False, *, guard=None):
     try:
-        return read_public(url, json_data=json_data)
+        return read_public(url, json_data=json_data, guard=guard) if guard else read_public(url, json_data=json_data)
     except (OSError, UnicodeError, ValueError, LookupError, http.client.HTTPException) as exc:
         raise SourceError(f"Unable to open this source ({type(exc).__name__}).") from exc
 
@@ -250,7 +250,12 @@ def products(blocks):
 
 
 def open_source(url, subject=""):
-    final_url, body = public(url)
+    from marketplace_directory import record_restriction
+    def access_check(target):
+        if reason:=record_restriction(target):
+            raise SourceError(reason)
+    access_check(url)
+    final_url, body = public(url, guard=access_check)
     page = Page()
     page.feed(body)
     if re.search(r"captcha|just a moment|robot check|access denied|verify you are human|security verification", page.title, re.I):

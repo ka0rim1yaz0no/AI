@@ -489,6 +489,8 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
             if not canonical or origin_of(canonical)!=origin:
                 raise PageSkip("scope","Redirect left the supplied public origin.")
             if purpose!="robots":
+                if restriction:=record_restriction(canonical):
+                    raise PageSkip("access",restriction)
                 if not viable(canonical,seed,scope,in_sitemap=purpose=="sitemap"):
                     if re.search(r"/(?:login|sign-?in|accounts?)(?:/|$)",urlsplit(canonical).path,re.I):
                         raise PageSkip("login","The page redirected to a sign-in or account area.")
@@ -589,6 +591,9 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
     try:
         if not seed or not viable(seed,seed,scope):
             raise PageSkip("scope","Supply an ordinary public HTTP or HTTPS shop page.")
+        from marketplace_directory import record_restriction
+        if restriction:=record_restriction(seed):
+            raise PageSkip("access",restriction)
         if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","yes","true"):
             raise PageSkip("offline","Live website retrieval is disabled.")
         try:

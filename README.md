@@ -7,7 +7,11 @@ AI/SSISTLY, pronounced “AI Assistly,” is a browser-based trade research and 
 
 [Open AI/SSISTLY online](https://aissistly.srv1624366.hstgr.cloud/)
 
+The marketplace development branch includes Made-in-China supplier discovery, a 101-reference directory, dated supplier and retail offer comparison, and editable opportunity scoring. See [Marketplace analysis and CSV fields](docs/marketplace-analysis.md) and [source integration status](server/MARKETPLACES.md).
+
 ### From a product shortlist to an import estimate
+
+For freight quote coverage, customs and marketplace fee schedules, itemized costs, inventory and profit formulas, see the [order economics guide](docs/order-economics.md).
 
 Name a product, paste a listing, or select an item in a previous answer. Ask “What would it cost to import that product?” to see the quote subtotal, relevant public cost records and the charges still needed. With an order quantity, selling price and fees, the analyst calculates projected order contribution and break-even price. Open **View evidence** beside a figure to check its source and terms.
 
@@ -153,7 +157,7 @@ Render's free service sleeps after 15 idle minutes and the first request can tak
 
 The chat uses a small supervised English–Chinese model to recognize questions about margins and break-even prices, supplier quotes, demand, product comparisons and market validation. You can ask “My landed cost is USD 9 and I sell for USD 15. What are my gross margin and markup?” The answer shows 40% gross margin and 66.67% markup on those figures and identifies costs still to confirm. In the same chat, “What if the selling price drops to USD 12 instead?” reuses the stated unit cost and shows 25% gross margin. Live market questions, product images and dated source records continue through their dedicated research paths.
 
-The fitted model ships with the app and runs offline on a CPU. To reproduce it, install NumPy in your development Python environment, then run the commands below. The training program uses 416 authored examples and tunes its confidence threshold on a separate 60. Private chat history is excluded. The scoring instructions and observations are in [the first independent evaluation](tests/analyst-holdout/README.md) and [the release evaluation](tests/analyst-release-holdout/README.md).
+The fitted model ships with the app and runs offline on a CPU. The development-branch model uses 440 original labeled examples and a separate calibration set of 66, including mixed English–Chinese questions. Fitting needs NumPy only on the development machine. A separate candidate file is produced for evaluation. The review workflow, candidate setup and results are in [Analyst training and evidence](tools/ANALYST.md).
 
 ```powershell
 py -3 tools/train-analyst.py

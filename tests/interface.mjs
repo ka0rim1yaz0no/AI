@@ -1,4 +1,5 @@
 import {checkChatDeletion,openTool} from './chat-navigation.mjs'
+import {checkSupplierOffers} from './offers-ui.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {existsSync} from 'node:fs'
@@ -358,6 +359,8 @@ try {
   await expect(savedCount.getByText(/Last verified .+ Current recheck unavailable/).first()).toBeVisible()
   await expect(savedCount).not.toContainText('No dated sales count verified')
   pass('The chat table shows alternate county sales, a source-linked break-even ceiling and saved records during an outage')
+  await checkSupplierOffers(a)
+  pass('Attached supplier quotes display evidence and pack arithmetic, persist in chat and fit mobile; score weights save in the report')
   assert.deepEqual(problems,[])
   }
   console.log(checks.length+' workflow checks passed.')

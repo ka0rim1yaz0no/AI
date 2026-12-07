@@ -1,7 +1,7 @@
 """Turn an identified product and explicitly scoped quotes into an import estimate."""
 import re
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 
 from product_grounding import result
 from sources import SourceError, clipped, now
@@ -706,6 +706,8 @@ def quote_scope_issue(quote,quantity,stamp):
         return "The supplier quote dates conflict. Confirm which dated quote applies before using its price."
     if expires and expires<today:
         return f"The supplier quote expired on {expires.isoformat()}. A current quote is needed before estimating the order."
+    if quote.get("packMultiple") and quantity is not None and quantity % quote["packMultiple"]:
+        return f"This quote is sold in whole packs of {quote['packMultiple']} units."
     minimum=quote.get("moq","")
     match=re.fullmatch(r"\s*(\d+(?:,\d{3})*)\s*(?:units?|pieces?|items?|pcs|件|个|套|台)?\s*",minimum,re.I)
     moq=decimal(match[1]) if match else None
@@ -783,7 +785,25 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
             rate=decimal(fields.get("fx",{}).get("amount"))
             return amount*rate if amount is not None and rate is not None and rate>0 else None
         return amount
-    def money(n):return f"USD {n:,.2f}"
+    def money(n):
+        # Match the displayed currency precision used by report and calculator.
+        with localcontext() as context:
+            context.rounding = ROUND_HALF_UP
+            return f"USD {n:,.2f}"
+    for key in ("freight", "insurance", "fees", "sellingPrice", "budget", "fulfillment"):
+        field = basis.get(key) or {}
+        if field.get("currency") != "CNY" or val(key) is None:
+            continue
+        amount = val(key)
+        formula = f"CNY {field['amount']} × {basis['fx']['amount']} USD per CNY = {money(amount)}"
+        inputs[key] = float(amount)
+        bindings[key] = {"label": LABELS[key] + " at the supplied exchange rate", "value": money(amount),
+                         "source": "User’s scenario", "status": "user-provided", "checkedAt": stamp,
+                         "currency": "USD", "variant": name, "recordLocator": "Scenario input · " + LABELS[key],
+                         "unit": "per item" if key in ("sellingPrice", "fulfillment") else "per shipment" if key != "budget" else "budget",
+                         "conditions": formula, "conversion": {"formula": formula, "sourceAmount": field["amount"],
+                         "sourceCurrency": "CNY", "rate": basis["fx"]["amount"], "rateRecord": basis["fx"].get("text")},
+                         "orderQuantity": field.get("orderQuantity")}
     destination=state["destination"]
     cost_only=state["goal"]=="landed-cost"
     channel=state.get("channel")
@@ -832,7 +852,9 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         bindings["sellable"]={"label":LABELS["sellable"],"value":fields["allSold"]["text"],"status":"user-provided","source":"User’s sell-through assumption","checkedAt":stamp,"unit":"units"}
     if fields.get("otherZero"):
         lines.append("其余未列明费用按用户给定情景设为零。" if zh else "Your scenario explicitly sets all other unlisted costs to zero.")
-    goods=q*cost if q is not None and cost is not None else None
+    with localcontext() as context:
+        context.prec=64
+        goods=(q*cost).quantize(Decimal("0.01"),rounding=ROUND_HALF_UP) if q is not None and cost is not None else None
     missing=[]
     if cost is None:
         missing.append("a current supplier quote for the requested quantity" if quote_blocker else
@@ -890,9 +912,10 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     known_cash=None
     if goods is not None:
         known_cash=goods+sum(v for v in costs.values() if v is not None)
-        calculated("Goods cost",goods,f"{q} × {money(cost)}")
+        unit_quote=f"USD {cost:,.{max(2,-cost.normalize().as_tuple().exponent)}f}"
+        calculated("Goods cost",goods,f"{q} × {unit_quote}, rounded to USD cents for the order")
         unit="unit" if q==1 else "units"
-        lines.append((f"{q} 件货款为 {money(goods)}（每件 {money(cost)}）。" if zh else f"Goods cost {money(goods)} for {q} {unit} at {money(cost)} each."))
+        lines.append((f"{q} 件货款为 {money(goods)}（每件 {money(cost)}）。" if zh else f"Goods cost {money(goods)} for {q} {unit} at {unit_quote} each."))
         known=[k for k,v in costs.items() if v is not None]
         if known:
             label="Known upfront subtotal" if missing_import else "Projected landed cash cost"
@@ -1045,6 +1068,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         carrier_checks=reference_plan(route,["shipping-fees"],"freight shipping "+payload.get("query",""))
         report.setdefault("referenceChecks",[]).extend(check for check in carrier_checks if check.get("shippingModes"))
         report.setdefault("referenceTopics",[]).append("shipping-fees")
+    from marketplace_directory import attach_plan
+    attach_plan(report,name,payload.get("query",""),links=dossier.get("supplierLinks",[]),budget=budget)
     report=add_cost_checks(report,payload)
     if not cost_only:
         report=add_market_break_even(report)

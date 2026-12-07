@@ -1,0 +1,53 @@
+{
+  "reviewedOn": "2026-12-08",
+  "records": [
+    {
+      "id": "gtin", "aliases": ["GTIN", "UPC", "全球贸易项目代码", "商品条码"],
+      "title": ["Product identifiers", "商品识别码"],
+      "text": ["A GTIN identifies a specific trade item across companies. A UPC-A barcode carries a 12-digit GTIN. Check the variant and packaging level when matching two listings.", "GTIN 用于跨企业识别特定贸易项目。UPC-A 条码承载 12 位 GTIN。匹配商品时应核对变体及包装层级。"],
+      "publisher": "GS1 US", "url": "https://www.gs1us.org/upcs-barcodes-prefixes/what-is-a-gtin", "locator": "What is a GTIN? / GTIN vs. SKU"
+    },
+    {
+      "id": "sku", "aliases": ["SKU", "stock keeping unit", "库存单位"],
+      "title": ["Seller SKU", "卖家 SKU"],
+      "text": ["A seller assigns a SKU within its inventory system. To match another seller’s SKU, look for a common GTIN and confirm the exact model and pack.", "SKU 是商家在自身库存系统内使用的货号。跨店匹配时，应查找共同的 GTIN，并确认型号和包装件数。"],
+      "publisher": "GS1 US", "url": "https://www.gs1us.org/upcs-barcodes-prefixes/what-is-a-gtin", "locator": "How is a GTIN different from a serial number or a SKU?"
+    },
+    {
+      "id": "bsr", "aliases": ["BSR", "Amazon BSR", "Amazon Best Sellers Rank", "亚马逊畅销排名", "亚马逊销量排名"],
+      "title": ["Amazon sales rank", "亚马逊畅销排名"],
+      "text": ["BSR places a product relative to other products in an Amazon store and category using sales activity. A rank alone gives no unit count. Record the store, category and observation date before comparing ranks.", "BSR 根据销售表现衡量商品在某个亚马逊站点和品类内的相对位置。仅有名次无法推算售出件数。比较时需记录站点、品类和观察日期。"],
+      "publisher": "Amazon", "url": "https://sell.amazon.com/blog/amazon-best-sellers-rank", "locator": "How is Amazon Best Sellers Rank calculated?", "publishedOn": "2025-09-03"
+    },
+    {
+      "id": "search_interest", "aliases": ["Google Trends", "Google search interest", "谷歌趋势", "谷歌搜索热度"],
+      "title": ["Google search interest", "谷歌搜索热度"],
+      "text": ["Trends reports relative interest in a search term using a sample of searches for the selected geography and period. Compare like periods and locations. Sales volume needs a separate transaction record.", "Google Trends 按所选地区和时间段，用搜索样本衡量关键词的相对关注度。比较时需统一地区和期间，销量则需要独立的成交记录。"],
+      "publisher": "Google", "url": "https://support.google.com/trends/answer/4365533?hl=en", "locator": "How is Google Trends data normalized?"
+    },
+    {
+      "id": "dimensional_weight", "aliases": ["dimensional weight", "volumetric weight", "chargeable weight", "体积重量", "体积重", "计费重量"],
+      "title": ["DHL dimensional and chargeable weight", "DHL 体积重和计费重量"],
+      "text": ["DHL’s calculation compares the packed shipment’s actual weight with its volume divided by the applicable dimensional divisor. The higher weight is used for pricing. Confirm the service, units and rounding before costing an order.", "DHL 将包裹实重与按外箱体积及适用除数计算的体积重进行比较，以较高者计价。核算订单前需确认具体服务、单位和进位规则。"],
+      "publisher": "DHL", "url": "https://dct.dhl.com/help", "locator": "Volumetric weight"
+    },
+    {
+      "id": "us_value", "aliases": ["US customs value", "US customs valuation", "US transaction value", "美国完税价格", "美国海关估价"],
+      "title": ["U.S. customs transaction value", "美国海关成交价格"],
+      "text": ["When the U.S. transaction-value method applies, start with the price paid or payable on the sale for export to the United States and include applicable statutory additions. If the method is unavailable, the valuation rules provide alternatives. An entry-specific amount requires the actual sale and supporting records.", "适用美国成交价格法时，以出口至美国的实付或应付价格为起点，计入法定适用的调整项。若该方法不适用，则按估价规则采用其他方法。具体申报金额需要实际成交及佐证记录。"],
+      "publisher": "U.S. Customs and Border Protection", "url": "https://www.cbp.gov/sites/default/files/documents/icp089_3.pdf#page=6", "locator": "Acceptability of transaction value for related party transactions, opening explanation of 19 USC 1401a"
+    },
+    {
+      "id": "incoterms", "aliases": ["Incoterms", "Incoterms 2020", "国际贸易术语", "贸易术语"],
+      "title": ["Incoterms rules", "国际贸易术语"],
+      "text": ["Incoterms allocate delivery responsibilities, costs and risk between buyer and seller. Record the rule, named place or port and edition when comparing supplier offers. Ownership and payment terms belong in the sales contract.", "国际贸易术语分配买卖双方的交货责任、成本和风险。比较报价时应记录所选规则、指定地点或港口及版本。货物所有权和付款条款由买卖合同约定。"],
+      "publisher": "International Chamber of Commerce", "url": "https://iccwbo.org/business-solutions/incoterms-rules/", "locator": "Incoterms rules / What do Incoterms rules not cover?"
+    },
+    {
+      "id": "amazon_us_fee", "aliases": ["Amazon US referral fee", "Amazon US referral fees", "美国亚马逊销售佣金", "亚马逊美国站销售佣金"],
+      "title": ["Amazon US referral fee", "亚马逊美国站销售佣金"],
+      "text": ["Amazon’s US fee schedule uses product categories, and some categories have tiers or minimums. Match the item to the fee category and price basis. Selling plans, fulfillment and storage have separate charges.", "亚马逊美国站按收费品类确定销售佣金，部分品类设有阶梯或最低收费。应先核对商品品类与计费价格口径。销售计划、履约和仓储费用需分别核算。"],
+      "publisher": "Amazon", "url": "https://sell.amazon.com/pricing", "locator": "Referral fees by category"
+    }
+  ]
+}

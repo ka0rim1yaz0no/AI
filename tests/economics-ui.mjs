@@ -42,7 +42,21 @@ export async function testCalculator(page) {
     const overflow=await page.evaluate(()=>[...document.querySelectorAll('body *')].filter(el=>el.getBoundingClientRect().right>391).slice(0,15).map(el=>[el.tagName,el.className,el.getBoundingClientRect().right]));throw new Error('Mobile overflow '+JSON.stringify(overflow));
   }
   rows.push('Calculator fits a 390px mobile viewport');
-  await page.setViewportSize({width:1366,height:900});await page.getByRole('button',{name:'Return to live inputs'}).click();assert.equal(await metric('Upfront cash'),'Quote needed');rows.push('Leaving test data restores the live inputs');return rows;
+  await page.setViewportSize({width:1366,height:900});
+  await expanded(page,'Dated customs and marketplace schedules');
+  const rule={source:'Synthetic seller statement, row 2',country:'US',currency:'USD',marketplace:'Direct retail',
+    category:'Household',plan:'Individual',fulfillment:'Self',start:'2020-01-01',checked:'2020-01-01',
+    includeBuyerShipping:true,includeSalesTax:true,tierMode:'marginal',tiers:[{upTo:10,rate:10},{upTo:null,rate:5}],fixed:.3};
+  for(const [label,value] of Object.entries({'Marketplace fee category':'Household','Selling plan':'Individual',
+    'Fulfillment method':'Self','Shipping collected per sale':'3','Sales tax collected per sale':'2','Marketplace fee schedule':JSON.stringify(rule)}))
+    await page.getByLabel(label,{exact:true}).fill(value);
+  assert.equal(await result('Marketplace fee per sale'),'$2.05');
+  assert.equal(await result('Profit per unit'),'$7.45');
+  const feeEvidence=page.locator('.ec-results > div').filter({has:page.getByText('Marketplace fee per sale',{exact:true})}).locator('.ec-evidence-panel');
+  await feeEvidence.locator(':scope > summary').click();
+  await expect(feeEvidence).toContainText('$20.00 item price + $3.00 buyer shipping + $2.00 collected tax = $25.00');
+  rows.push('A dated tier schedule prices the order and exposes buyer shipping, collected tax and the exact fee basis');
+  await page.getByRole('button',{name:'Return to live inputs'}).click();assert.equal(await metric('Upfront cash'),'Quote needed');rows.push('Leaving test data restores the live inputs');return rows;
 }
 
 export async function testReport(page) {
@@ -65,6 +79,17 @@ export async function testReport(page) {
   await expanded(page,'Express, air and sea quotes');await page.getByRole('button',{name:'Edit air shipment quote'}).click();const q=page.locator('form.ec-editor');
   for(const [label,value] of Object.entries({'Shipment cost':'145','Purchased units in shipment':'100','Shipment weight and dimensions':'1 carton, 10 kg, 40×30×25 cm','Full route':'Shenzhen to Los Angeles','Delivery range':'7–10 days','Door-to-door or covered legs':'Door-to-door','Quote date':'2025-12-01','Valid through':'2099-12-31','Carrier or forwarder quote reference':'Air quote test fixture'})) await q.getByLabel(label,{exact:true}).fill(value);
   await q.getByRole('button',{name:'Save shipment quote'}).click();assert.ok((await page.locator('.ec-report').innerText()).includes('$1.45 per purchased unit'));await page.getByRole('button',{name:'Use air quote in calculator'}).click();assert.ok(await page.getByText('Quote applied to the active scenario.',{exact:true}).isVisible());rows.push('Dated air shipment quote calculates per-unit cost and transfers to matched scenario');
+  await page.getByRole('button',{name:'Calculate a carrier rate'}).click();
+  const worksheet=['Freight worksheet','service: Fixture express','mode: Express','direction: CN_US','origin: Shenzhen','destination: Chicago',
+    'source: Operator test quote fixture FR1','date: 2025-12-01','expiry: 2099-12-31','scope: Port-to-port','units: 100','cartons: 2',
+    'dimensions: 40.1 x 30 x 25 cm','weight: 4.1 kg','divisor: 5000 cm3/kg','dimension rounding: up 1 cm','weight rounding: up 0.5 kg',
+    'billing: per carton','rate: USD 3.50/kg','minimum charge: 0','coverage: base only','conditions: Line haul only.'].join('\n');
+  await page.getByRole('textbox',{name:'Carrier rate record'}).fill(worksheet);
+  await page.getByRole('button',{name:'Calculate and save comparison'}).click();
+  await expect(page.getByRole('status').filter({hasText:'Saved as a partial freight comparison'})).toContainText('USD 45.50');
+  await page.getByRole('button',{name:'Use express quote in calculator'}).click();
+  await expect(page.getByText('This comparison covers part of the route.',{exact:false})).toBeVisible();
+  rows.push('A dated dimensional-rate record calculates a freight subtotal and keeps a partial route out of landed cost');
   await page.getByRole('button',{name:'Save report',exact:true}).click();
   await page.getByText('Saved report · Version 1',{exact:true}).waitFor();
   await openTool(page,'Saved reports');

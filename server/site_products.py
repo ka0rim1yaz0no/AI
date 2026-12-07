@@ -558,6 +558,8 @@ class Records:
             if r:rows.append(r)
         result=tag_offer(result,self.stamp,inherited)
         if product_scope and variant and result["type"]=="Offer":
+            if product_scope.get("packSize"):
+                result["packQuantity"] = product_scope["packSize"]
             rows.extend(self.buyer_shipping(node,variant,product_scope,result))
             scope={**product_scope,"sku":result.get("sku") or product_scope.get("sku"),
                    "condition":result.get("itemCondition") or product_scope.get("condition"),"seller":result.get("seller")}

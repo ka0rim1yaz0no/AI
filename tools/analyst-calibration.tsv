@@ -59,3 +59,9 @@ supplier	How much of my cash will each vendor's minimum purchase tie up?
 supplier	按每家不同的起订量分别算，两家哪个更占资金？
 margin	Show the profit percentage relative to the selling price.
 demand	When two marketplaces report unequal measurement periods, how should I compare completed sales?
+margin	算 markup 时，我该用进货成本还是 sales revenue 作分母？
+supplier	Two factories have different MOQ 和交货地点，哪份报价划算？
+validation	小额 pilot 成功以后，怎么验证再进货值得？
+demand	收藏和页面浏览都在涨，how can I tell if paid demand grew?
+comparable	Should a two-pack 和单件的 offer 直接比价？
+other	查一下这款电脑的 latest 美元价格。

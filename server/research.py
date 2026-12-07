@@ -433,7 +433,20 @@ def launch_report(payload, previous=None):
 
 
 def generate(payload):
+    from analyst_advice import evidence_requirements
+    from offer_comparison import from_message, identifier_reply
+    from trade_knowledge import knowledge_answer
+
+    if not payload.get("image"):
+        if supplied := from_message(payload) or identifier_reply(payload, None):
+            return supplied
+    if advice := knowledge_answer(payload) or evidence_requirements(payload):
+        return advice
     query, direction = payload["query"].strip(), payload["direction"]
+    if not payload.get("_routed"):
+        from marketplace_directory import platform_reference_request, sourcing_request
+        if coverage := sourcing_request(payload) or platform_reference_request(payload):
+            return coverage
     launch = launch_report(payload)
     if launch: return launch
     if not payload.get("_routed"):
@@ -632,6 +645,9 @@ def generate(payload):
     attach_user_reference(report,fields)
     cat=category_hint(report["title"])
     if cat:attach_product_category(report,cat,report["title"],report["sections"][0]["items"])
+    if intent in ("product","budget") and (not topic_keys or {"supplier","selling-price"}.intersection(topic_keys)):
+        from marketplace_directory import attach_plan
+        attach_plan(report,subject,question,budget=report.get("budget"))
     return report
 
 

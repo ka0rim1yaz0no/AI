@@ -1,13 +1,14 @@
 """CPU inference for the locally trained bilingual product-analysis method selector."""
 import json
 import math
+import os
 import re
 import unicodedata
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
-MODEL_PATH=Path(__file__).with_name("AISSISTLY_Analyst_Model.json")
+MODEL_PATH=Path(os.environ.get("AISSISTLY_ANALYST_MODEL") or Path(__file__).with_name("AISSISTLY_Analyst_Model.json"))
 STOP=set("a an the is are was be i my in at and or for it me to do of is this that what how can if with from on should does would have you as which they want need there our we much using use".split())
 LIVE=re.compile(r"https?://|\b(?:e[ -]?bay|amazon best sellers|today|right now|currently trending|latest|look (?:it|them|this|that) up|look up|search (?:the web|online)|fetch|real.time|official tariff|entry date|commodity code)\b|今天|目前热销|实时|最新|请查询|帮我查|上网查|海关编码|关税税率",re.I)
 NON_ANALYSIS=re.compile(r"^\s*(?:(?:can|could|would) you (?:please )?)?(?:translat\w*|rephrase|rewrite|proofread|write a (?:poem|story|song)|spell|summari[sz]e (?:this|the) (?:letter|document|article))\b|请?翻译|(?:帮我)?写(?:诗|歌)|\b(?:css|html|xml|markup language|margin of error|email address|form validation|page margin|unit vector|demand valve|pilot light|electrical (?:resistance|current))\b",re.I)

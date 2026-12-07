@@ -18,7 +18,8 @@ class AnalystIntegrationTests(unittest.TestCase):
         meta = fitted()["training"]
         for name, key in (("analyst-training.tsv", "trainingSHA256"),
                           ("analyst-calibration.tsv", "developmentSHA256")):
-            self.assertEqual(hashlib.sha256((tools / name).read_bytes()).hexdigest(), meta[key])
+            canonical = (tools / name).read_text(encoding="utf-8").encode("utf-8")
+            self.assertEqual(hashlib.sha256(canonical).hexdigest(), meta[key])
 
     def test_chat_and_report_share_the_same_cost_basis(self):
         payload = request("My landed cost is USD 9 per unit and my selling price is USD 15. What are my gross margin and markup?")

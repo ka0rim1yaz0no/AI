@@ -3,6 +3,8 @@ import WebsiteEvidence from './WebsiteEvidence'
 import { EvidencePanel, chinaCheckTime, verifiedURL } from './EvidencePanel'
 import SourceQuality from './SourceQuality'
 import ProductDataTable from './ProductDataTable'
+import OfferComparison from './OfferComparison'
+import PlatformCoverage from './PlatformCoverage'
 
 function Inline({text}) {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part,i)=>{
@@ -224,8 +226,11 @@ function InvestmentEvidence({report}) {
 function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
   const result=turn.result
   const openCheck=result.referenceTopics?.length ? result.referenceChecks?.find(check=>['Manual check','Unavailable'].includes(check.status)) : null
+  const supplierSearch=verifiedURL(result.referenceChecks?.find(check=>check.id==='mic_supplier_discovery')?.url)
   return <div className="answer-actions">
     {result.kind!=='general'&&<button className="chat-action" onClick={()=>onReport(turn)}>Open product report<ArrowUpRight size={14}/></button>}
+      {supplierSearch?.startsWith('https://www.made-in-china.com/') && <a className="chat-action" href={supplierSearch} target="_blank" rel="noreferrer">Find suppliers on Made-in-China<ArrowUpRight size={14}/></a>}
+      {(result.offerComparison || result.marketplaceResearch?.route==='made-in-china') && <a className="chat-action" download href="/AISSISTLY-offer-template.csv"><FileText size={14}/>Download offer template</a>}
       {(unbackedMarketClaim(result) || result.investmentContext?.selected!=null || result.referenceTopics?.length>0 || result.trendRoundup || result.chinaTrend || result.pendingChart || result.launchSearch || result.marketplace?.modes?.length || result.websiteScan || result.sources?.some(s=>s.evidenceRole==='record')) && <button className="chat-action" disabled={busy} onClick={()=>onRecheck(turn)}><RefreshCw size={14}/>Recheck sources</button>}
     {openCheck&&<button className="chat-action" onClick={()=>onEvidence(turn,openCheck)}><FileText size={14}/>Add a source record</button>}
     <Sources items={result.sources}/>
@@ -246,6 +251,8 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
           </details>
         </>:turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
           {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>}
+          {turn.result.offerComparison && <OfferComparison comparison={turn.result.offerComparison}/>}
+          {turn.result.platformCoverage && <PlatformCoverage entries={turn.result.platformCoverage}/>}
           {turn.result.inlineEstimate && <Answer value={turn.result.inlineEstimate}/>}
           {turn.result.marketplace?.platform==='eBay'&&turn.result.marketplace.status==='pending'&&turn.result.marketplace.marketTimeZone==='Asia/Shanghai'&&<button className="chat-action" disabled={busy} onClick={()=>onChinaProducts(turn)}>See today’s Taobao, Tmall and JD products <ArrowUpRight size={12}/></button>}
           {turn.result.launchResearch && !turn.result.marketplace && <MarketplaceEvidence market={{highlights:turn.result.launchResearch.records,attempts:turn.result.launchResearch.attempts}}/>}

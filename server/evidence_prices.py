@@ -73,6 +73,7 @@ def site_observations(report,subject,as_of):
                      "unit":"listed offer","variant":item["name"],"sku":item.get("sku"),"source":url,"recordUrl":url,"recordLocator":locator,
                      "checkedAt":stamp,"observationDate":stamp[:10],"effectiveDate":o.get("effectiveDate"),"expiresAt":o.get("expiresAt"),
                      "status":"sourced","priceRole":"merchant-retail-ask","useForCost":False,"actionablePrice":False,
+                     "seller":o.get("seller"),"condition":o.get("itemCondition"),"packQuantity":o.get("packQuantity"),
                      "conditions":" ".join(terms)})
     return rows[:1] if len(amounts)==1 else []
 
@@ -92,12 +93,13 @@ def original_product_urls(previous,subject):
 
 def merchant_url(value, *, collection_terms=(), china_sellers=False):
     from site_crawl import SHARED_HOST, normalize, path_kind
+    from marketplace_directory import record_restriction
 
     url=normalize(value)
     if not url:return ""
     parts=urlsplit(url)
     host=parts.hostname or ""
-    if parts.scheme!="https" or SHARED_HOST.search(host) or any(host==domain or host.endswith("."+domain) for domain in RESTRICTED_MERCHANTS):
+    if parts.scheme!="https" or SHARED_HOST.search(host) or record_restriction(url) or any(host==domain or host.endswith("."+domain) for domain in RESTRICTED_MERCHANTS):
         return ""
     path=unquote(parts.path)
     if re.search(r"/(?:manuals?|support|learn|help|reviews?|used|refurbished|blogs?|news|downloads?|search)(?:/|$)",path,re.I):
@@ -406,7 +408,7 @@ def acceptable_model(name,title,*,identifiers=(),published_brand="",published_co
     if colors and not all(re.search(r"\b"+color+r"\b",title,re.I) for color in colors):return False
     requested_pack={first or second for first,second in PACK_COUNT.findall(name)}
     offer_pack={first or second for first,second in PACK_COUNT.findall(title)}
-    if requested_pack and requested_pack!=offer_pack:return False
+    if (requested_pack or offer_pack) and (requested_pack or {"1"})!=(offer_pack or {"1"}):return False
     if not capacities(name)<=capacities(title) or not size_set(name)<=size_set(title):return False
     for pattern in (r"\b(?:pre-owned|used)\b", r"\b(?:renewed|refurbished)\b", r"\b(?:open[- ]box)\b"):
         if bool(re.search(pattern,name,re.I))!=bool(re.search(pattern,title,re.I)):return False
@@ -469,6 +471,9 @@ def shareable_model(name):
 
 def merchant_search_identity(name):
     """Return a named public product, or only its supported brand and exact model code."""
+    from open_prices import GTIN, sku_key
+    if sku_key(name):
+        return '"'+GTIN.fullmatch(name.strip())[1]+'"'
     if not catalog_phrase(name):return ""
     if shareable_model(name) or ADAFRUIT_ID.fullmatch(name) or CATALOG_KIND.fullmatch(name):return '"'+name+'"'
     for brand,family in CATALOG_FAMILIES:
@@ -487,6 +492,7 @@ def sales_search_identity(subject):
     import pololu_shipping
 
     name=subject_name(subject).strip()
+    if open_prices.sku_key(name):return merchant_search_identity(name)
     if not catalog_phrase(name):return ""
     if part:=pololu_shipping.PART_NUMBER.fullmatch(name):return f'"Pololu" "{part[1]}"'
     if term:=merchant_search_identity(name):return term
@@ -546,12 +552,17 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
     terms=set(comparable_terms(name))
     for item in pages["products"][:12]:
         fields=[row for row in sections.get(item["id"],[]) if row.get("recordUrl") in records and row.get("recordLocator")]
-        identifiers=[row["value"] for row in fields if row.get("field") in ("brand","sku","model","mpn","gtin","gtin13","gtin14")]
+        identifiers=[row["value"] for row in fields if row.get("field") in ("brand","sku","model","mpn","gtin","gtin8","gtin12","gtin13","gtin14")]
+        from open_prices import sku_key
+        wanted_gtin = sku_key(name)
+        gtins = {sku_key(r["value"]) for r in fields if r.get("field") in ("gtin","gtin8","gtin12","gtin13","gtin14")}
+        if wanted_gtin and gtins != {wanted_gtin}:
+            continue
         brands={row["value"] for row in fields if row.get("field")=="brand"}
         codes={row["value"] for row in fields if row.get("field") in ("model","mpn")}
         exact_url=requested and (product_url(item.get("productUrl"))==requested or not item.get("productUrl") and
             item.get("sku") and name in item.get("pageUrls",[]) and len(pages["products"])==1)
-        if not exact_url and not acceptable_model(name,item.get("name",""),identifiers=identifiers,
+        if not exact_url and not wanted_gtin and not acceptable_model(name,item.get("name",""),identifiers=identifiers,
                                                   published_brand=next(iter(brands)) if len(brands)==1 else "",
                                                   published_codes=codes):
             title=item.get("name","")
@@ -683,11 +694,18 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
-    if sales_search_identity(subject):
+    if term:=sales_search_identity(subject):
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links])
         tasks.append(("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts)))
+        from woo_products import observations as woo_observations, stores as woo_stores
+        buyer_market="US" if direction=="CN_US" else "CN"
+        for origin in [origin for origin,market in woo_stores().items() if market==buyer_market][:2]:
+            tasks.append(("WooCommerce · "+urlsplit(origin).hostname,origin,"merchant",lambda host=origin:(woo_observations(host,name,buyer_market,query=term.replace('"',"")),[])))
         if direction=="CN_US" and isinstance(subject,dict):
             tasks.append(("Mainland China seller search",None,"facts",lambda:china_merchants()))
+            from marketplace_directory import MIC_DISCOVERY, supplier_links
+            dossier["supplierLinks"]=[]
+            tasks.append(("Made-in-China supplier discovery",MIC_DISCOVERY,"supplierLinks",lambda:(supplier_links(term,discover,refresh=refresh),[])))
     scanned=previous.get("websiteScan") or {}
     scanned_urls={product_url(page.get("url")) for page in scanned.get("pages",[])
                   if (checked_at:=boundary(page.get("checkedAt"))) and 0<=(clock-checked_at).total_seconds()<=86400}
@@ -699,6 +717,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         label,url,key,read=task
         try:
             rows,details=read()
+            if key=="supplierLinks":
+                reason=f"Public search returned {len(rows)} candidate listing links. Product terms require an authorized quote."
+                return key,rows,[checked(label,url,"discovery-only",reason),*details]
             if any(row.get("priceRole")=="county-reported-sold-units" and row.get("salesEvidenceMode")=="saved-publisher-record" for row in rows):
                 reason="The live county sales check could not be completed. The report shows the last verified monthly sales records."
                 if any(row.get("priceRole")=="county-retail-ask" for row in rows):

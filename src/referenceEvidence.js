@@ -75,11 +75,15 @@ const positive=value=>value!=='' && Number.isFinite(Number(value)) && Number(val
 
 export function currentRecordIssue(record={},entryDate='',at=new Date(),field='') {
   const quality=record.quality || record.evidence?.quality || {}
+  const financialField=itemMoney.has(field) || shipmentMoney.has(field) || percentages.has(field) ||
+    ['fx','customsValue','taxBase','recoveryRate','recoveryAmount'].includes(field)
+  if (record.useForCost===false || record.displayOnly===true || (financialField && quality.useForCurrentCost===false))
+    return 'This record is retained for reference. Its terms do not establish a current cost.'
   if (['expired','future','stale','historical','directory','unverified','date-unknown'].includes(quality.status))
     return quality.detail || 'Recheck the original record before using it for a current cost.'
   if (record.actionablePrice===false || ['unavailable','reported-unavailable'].includes(record.availabilityStatus || quality.availabilityStatus))
     return 'This displayed price has unresolved availability or conditions. Add a quote applicable to your order.'
-  const expires=record.validUntil || record.expiry || quality.validUntil
+  const expires=record.validUntil || record.expiry || record.expiresAt || quality.validUntil
   const starts=record.validFrom || quality.validFrom
   const end=expires && Date.parse(/^\d{4}-\d\d-\d\d$/.test(expires)?expires+'T23:59:59.999Z':expires)
   const start=starts && Date.parse(starts)

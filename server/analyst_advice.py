@@ -881,15 +881,17 @@ def scoped_comparison(payload):
     q=payload.get("query","")
     if payload.get("image") or len(q)>750 or not contains(r"comparable|compare|valid price|use.{0,30}(?:price|listing)|同款|可比|成交价|挂牌价|比价",q):
         return None
-    cut=re.search(r"\b(?:the (?:comparison|other) listing|the linked product|the website sells|the listing (?:shows|is))\b|网页卖的|网页显示|挂牌的是|而网店",q,re.I)
+    cut=re.search(r"\b(?:the (?:comparison|other) listing|the linked product|the website sells|the listing (?:shows|is)|(?:found|saw) (?:an? |one )?(?:sold |completed )?listing)\b|网页卖的|网页显示|挂牌的是|而网店|(?:搜到|找到|看到)(?:了)?(?:一条|一个)?(?=[^。！？]{0,24}(?:单卖|只卖|仅售|替换件))",q,re.I)
     if not cut:return None
     target=q[:cut.start()]
     other=q[cut.start():]
     target_capacity=capacities(target)
     listed=re.split(r"[。！？?!]|(?<!\d)\.(?=\s|$)",other,maxsplit=1)[0]
     other_capacity=capacities(listed)
-    accessory=bool(ACCESSORY.search(listed) and not ACCESSORY.search(target) and
-                   contains(r"only|just|replacement|仅|单卖|配件|替换",listed))
+    accessory=bool(not ACCESSORY.search(target) and (
+        ACCESSORY.search(listed) and contains(r"only|just|replacement|仅|单卖|配件|替换",listed) or
+        contains(r"\b(?:full|complete)\b|整套|整机|整件",target)
+        and contains(r"(?:只卖|单卖|仅售)(?:的)?(?:替换|更换用|备用)|\b(?:only|just) (?:a |the )?replacement\b",listed)))
     if not (accessory or len(target_capacity)==len(other_capacity)==1 and target_capacity.isdisjoint(other_capacity)):
         return None
     zh=contains(r"[\u3400-\u9fff]",q)
@@ -925,6 +927,21 @@ def cancelled_orders(q,zh,stamp):
     return answer,[row]
 
 
+def evidence_requirements(payload):
+    """An explicit request for cost and demand evidence, before starting a product search."""
+    q=payload.get("query","")
+    if (payload.get("image") or len(q)>900 or contains(r"https?://|^\s*(?:translate|rewrite|proofread|翻译|改写)|\b(?:today|right now|latest)\b|最新|今天|实时",q)
+            or not contains(r"\b(?:collect|gather|what (?:records|evidence|data|documents)|which (?:records|evidence|data|documents))\b|收集|需要哪些|哪些资料",q)):
+        return None
+    if (contains(r"\b(?:before (?:judging|deciding|estimating)|what evidence (?:would|do))\b|判断前|先收集|先核查",q)
+            and contains(r"\b(?:demand|buyers?|first order)\b|需求|买家|试单",q)
+            and contains(r"\b(?:margin|costs?|quote|freight|budget)\b|成本|运费|利润|报价",q)):
+        message=("先收集两类资料。第一，拿到同规格、对应订量和目的地的供应商报价及运费，以便估算到岸成本。第二，找目标客户的同款实际成交价和销量，或进行小规模付费试销。" if contains(r"[\u3400-\u9fff]",q) else
+                 "Collect two records first. Get a supplier quote for the exact variant and order quantity, with freight and delivery terms for your destination. Then get completed sales or paid trial orders from the intended buyers, with the amount paid, dates and returns. Together those let you estimate margin at an observed selling price.")
+        return result(payload,"Cost and demand evidence",message,[],now(),message)
+    return None
+
+
 def evidence_gap(payload):
     q=payload.get("query","")
     if payload.get("image") or len(q)>900 or contains(r"https?://",q):return None
@@ -949,12 +966,6 @@ def evidence_gap(payload):
                       " Run a small test with paying customers to validate the selling price before committing to a larger order."+cap+
                       " Set the order quantity from a supplier quote and the remaining cash after landed costs.")
         return result(payload,"Purchases and market signals",message,[],now(),message)
-    if (contains(r"\b(?:before (?:judging|deciding|estimating)|what evidence (?:would|do))\b|判断前|先收集|先核查",q)
-            and contains(r"\b(?:demand|buyers?|first order)\b|需求|买家|试单",q)
-            and contains(r"\b(?:margin|costs?|quote|freight|budget)\b|成本|运费|利润|报价",q)):
-        message=("先收集两类资料。第一，拿到同规格、对应订量和目的地的供应商报价及运费，以便估算到岸成本。第二，找目标客户的同款实际成交价和销量，或进行小规模付费试销。" if zh else
-                 "Collect two records first. Get a supplier quote for the exact variant and order quantity, with freight and delivery terms for your destination. Then get completed sales or paid trial orders from the intended buyers, with the amount paid, dates and returns. Together those let you estimate margin at an observed selling price.")
-        return result(payload,"Cost and demand evidence",message,[],now(),message)
     return None
 
 

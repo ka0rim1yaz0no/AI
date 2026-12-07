@@ -362,6 +362,19 @@ def limit_report_saves(owner):
 
 
 def api(method, path, owner, env):
+    if method=="POST" and path=="/api/freight-worksheet":
+        from freight_worksheet import Incomplete, calculate
+        data = json_body(env,limit=24_000)
+        if not isinstance(data.get("worksheet"),str) or data.get("direction") not in ("CN_US","US_CN"):
+            raise Problem(400,"Supply a text carrier worksheet and its trade direction.")
+        try:
+            mode,quote = calculate(data["worksheet"],data["direction"])
+        except Incomplete as exc:
+            raise Problem(400,str(exc)) from exc
+        return 200,{"mode":mode,"quote":quote}
+    if method=="GET" and path=="/api/marketplaces":
+        from marketplace_directory import catalog
+        return 200, catalog()
     if method == "GET" and path == "/api/status":
         offline = os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "yes", "true")
         return 200, {"searchConfigured": not offline, "searchProvider": "SearXNG" if os.getenv("AISSISTLY_SEARXNG_URL") else "DuckDuckGo HTML",

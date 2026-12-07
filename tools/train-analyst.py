@@ -1,4 +1,5 @@
 """Fit and calibrate a supervised bilingual classifier. No downloaded weights or private chats."""
+import argparse
 import hashlib
 import json
 import math
@@ -13,7 +14,7 @@ import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"server"))
-from analyst_model import MODEL_PATH, classify, features
+from analyst_model import classify, features
 
 LABELS=["margin","supplier","validation","demand","comparable","other"]
 
@@ -25,6 +26,11 @@ def examples(path):
     if len({p.casefold() for _,p in data})!=len(data):
         raise ValueError(f"Duplicate question in {path.name}")
     return data
+
+
+def dataset_hash(path):
+    # universal newlines keep the provenance hash reproducible after Windows/Linux checkouts.
+    return hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
 
 
 def fit(data):
@@ -56,7 +62,7 @@ def fit(data):
         m=.9*m+.1*grad
         v=.999*v+.001*grad**2
         w-=.065*(m/(1-.9**step))/(np.sqrt(v/(1-.999**step))+1e-9)
-    return {"version":"2026-12-07.3","architecture":"TF-IDF word and character features, multinomial logistic regression",
+    return {"version":"2026-12-08.1","architecture":"TF-IDF word and character features, multinomial logistic regression",
             "labels":LABELS,"threshold":.60,"minLead":.20,"bias":np.round(w[0],5).tolist(),
             "features":{k:[round(float(idf[i]),5),*np.round(w[i+1],5).tolist()] for i,k in enumerate(keys)}}
 
@@ -73,10 +79,15 @@ def assess(data,model):
 
 
 if __name__=="__main__":
+    parser=argparse.ArgumentParser(description="Fit an offline analyst candidate for evaluation.")
+    parser.add_argument("--output", type=Path, default=ROOT/".aissistly"/"analyst-candidate.json")
+    args=parser.parse_args()
+    if args.output.resolve()==(ROOT/"server"/"AISSISTLY_Analyst_Model.json").resolve():
+        parser.error("Write a separate candidate, evaluate it, then explicitly promote the evaluated file.")
     train_path=Path(__file__).with_name("analyst-training.tsv")
     dev_path=Path(__file__).with_name("analyst-calibration.tsv")
     train,dev=examples(train_path),examples(dev_path)
-    if {p for _,p in train} & {p for _,p in dev}:
+    if {p.casefold() for _,p in train} & {p.casefold() for _,p in dev}:
         raise ValueError("Calibration prompts overlap the training data")
     model=fit(train)
     choices=[]
@@ -86,7 +97,9 @@ if __name__=="__main__":
         choices.append((stats["wrong"],-stats["correct"],cutoff))
     _,_,model["threshold"]=min(choices)
     model["training"]={"trainingRows":len(train),"developmentRows":len(dev),"examplesPerClass":dict(Counter(k for k,_ in train)),
-                       "trainingSHA256":hashlib.sha256(train_path.read_bytes()).hexdigest(),"developmentSHA256":hashlib.sha256(dev_path.read_bytes()).hexdigest(),
+                       "trainingSHA256":dataset_hash(train_path),"developmentSHA256":dataset_hash(dev_path),
+                       "hashFormat":"UTF-8 with LF newlines",
                        "development":assess(dev,model),"fit":assess(train,model),"optimizer":"full-batch Adam, 210 steps"}
-    MODEL_PATH.write_text(json.dumps(model,ensure_ascii=False,separators=(",",":")),encoding="utf-8")
+    args.output.parent.mkdir(parents=True,exist_ok=True)
+    args.output.write_text(json.dumps(model,ensure_ascii=False,separators=(",",":")),encoding="utf-8")
     print(json.dumps({"features":len(model["features"]),"threshold":model["threshold"],**model["training"]},ensure_ascii=False))

@@ -1,6 +1,12 @@
 import React, {useState} from 'react';
 import WebsiteEvidence from './WebsiteEvidence'
 import SourceQuality from './SourceQuality'
+import ProductDataTable from './ProductDataTable'
+import OfferComparison from './OfferComparison'
+import SupplierRequest from './SupplierRequest'
+import PlatformCoverage from './PlatformCoverage'
+import Opportunity from './Opportunity'
+import FreightWorksheet from './FreightWorksheet'
 import {ArrowUpRight, BookOpen, Calculator as CalculatorIcon, Check, ChevronDown, ClipboardCheck, Download, ExternalLink, FileSearch, Pencil, RefreshCw, Save, ShieldCheck} from 'lucide-react';
 import {activeInputs, assess, calculate, currencyText, editInput, economicsOf, fieldNames, verificationChecks} from './economics';
 import './economics.css';
@@ -106,7 +112,7 @@ function Findings({report,inputs}) {
   </section>;
 }
 
-const freightModes=['Express','Air','Sea'];
+const freightModes=['Express','Air','Sea','Standard parcel','LCL','FCL','Dropshipping'];
 function FreightQuotes({report,direction,onChange}) {
   const [mode,setMode]=useState(''),[form,setForm]=useState({}),[error,setError]=useState('');
   const i=activeInputs(report,direction),quotes=report.freightQuotes || {},route=direction==='US_CN'?'USA → China':'China → USA';
@@ -114,20 +120,38 @@ function FreightQuotes({report,direction,onChange}) {
   const money=(v,currency)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(v);
   function save(ev) {
     ev.preventDefault();const old=quotes[mode];
-    const data={...form,status:'user-provided',checkedAt:dateOnly(),history:old?[...(old.history||[]),{...old,history:undefined}]:[]};
+    const data=Object.fromEntries(['cost','currency','route','units','size','delivery','scope','exclusions','date','expiry','source'].map(key=>[key,form[key]]));
+    Object.assign(data,{status:'user-provided',checkedAt:dateOnly(),history:old?[...(old.history||[]),{...old,history:undefined}]:[]});
     onChange({...report,freightQuotes:{...quotes,[mode]:data}});setMode('');
   }
   function select(name) {
     const quote=quotes[name];
+    if (i.includeFreight) {setError('The supplier price already includes freight. Check the supplier terms before selecting a separate transport charge.');return;}
+    if ((quote.worksheet && (!quote.completeTransport || quote.direction!==direction)) || !/door[ -]to[ -]door/i.test(quote.scope||'')) {
+      setError('This comparison covers part of the route. Use a complete door-to-door freight amount for this shipment in the calculator.');return;
+    }
+    if(quote.worksheet && i.shippingOrigin && i.shippingOrigin.trim().toLowerCase()!==quote.rules.origin.trim().toLowerCase()) {
+      setError('The carrier worksheet and the scenario specify different shipping origins. Match the shipment before applying the rate.');return;
+    }
+    if (quote.date>dateOnly()) {setError('This quote has a future issue date.');return;}
     if (quote.currency!==i.currency || Number(quote.units)!==Number(i.quantity)) {setError('Match this quote’s currency and shipment quantity to the active calculator scenario first.');return;}
     if (!quote.expiry || quote.expiry<(i.entryDate>dateOnly()?i.entryDate:dateOnly())) {setError('Obtain a quote valid through the intended entry before applying the freight cost.');return;}
     let next=editInput(report,direction,'freight',quote.cost);
-    next=editInput(next,direction,'includeFreight',false);
+    const origin=quote.worksheet?quote.rules.origin:i.shippingOrigin;
+    if (quote.worksheet && !i.shippingOrigin) next=editInput(next,direction,'shippingOrigin',origin);
     if (!i.expiry || quote.expiry<i.expiry) next=editInput(next,direction,'expiry',quote.expiry);
     const e=economicsOf(next,direction),nameKey=e.scenario;
-    onChange({...next,economics:{...e,evidence:{...e.evidence,[nameKey]:{...e.evidence[nameKey],freight:{value:quote.cost,status:'user-provided',checkedAt:dateOnly(),effectiveDate:quote.date,expiry:quote.expiry,source:quote.source,currency:quote.currency,unit:'shipment',conditions:`${name}, ${quote.route}, ${quote.units} units, ${quote.size}, ${quote.scope}`}}}}});setError('Quote applied to the active scenario.');
+    onChange({...next,economics:{...e,evidence:{...e.evidence,[nameKey]:{...e.evidence[nameKey],freight:{value:quote.cost,orderQuantity:Number(quote.units),shipmentQuote:{...Object.fromEntries(['route','units','size','scope','currency','cost','date','expiry','exclusions','source','ruleSignature'].map(key=>[key,quote[key]])),service:name,direction,origin:i.shippingOrigin || origin},status:'user-provided',checkedAt:dateOnly(),effectiveDate:quote.date,expiry:quote.expiry,source:quote.source,currency:quote.currency,unit:'shipment',conditions:`${name}, ${quote.route}, ${quote.units} units, ${quote.size}, ${quote.scope}`}}}}});setError('Quote applied to the active scenario.');
   }
   return <details className="ec-panel"><summary><ArrowUpRight size={17}/>Express, air and sea quotes<ChevronDown size={15}/></summary><p className="ec-hint">Compare shipment quotes for {route}. A partial-leg quote still needs the remaining route costs.</p>
+    {onChange&&<FreightWorksheet direction={direction} onSave={(name,quote)=>{const old=quotes[name];
+      onChange({...report,freightQuotes:{...quotes,[name]:{...quote,history:old?[...(old.history||[]),{...old,history:undefined}]:[]}}});}}/>}
+    {Object.entries(quotes).filter(([,quote])=>quote.worksheet).map(([name,quote])=><details className="ec-ledger" key={name}>
+      <summary>{name} · {quote.serviceName} · {quote.completeTransport?'Door-to-door rate':'Partial freight subtotal'}</summary>
+      <p>{quote.formula}</p><p>{quote.observations.map(([label,value])=>label+' '+value).join(' · ')}</p>
+      <EvidencePanel item={{...quote,kind:'user-evidence',value:quote.cost,recordLocator:quote.source,effectiveDate:quote.date,conditions:quote.exclusions}}>
+        <dl>{Object.entries(quote.rules).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
+      </EvidencePanel></details>)}
     {freightModes.map(name=>{const q=quotes[name];return <div className="ec-ledger" key={name}><div className="ec-row-title"><strong>{name}</strong><span>{q?money(q.cost,q.currency):'Quote needed'}</span>{onChange && <button className="ec-icon" aria-label={`Edit ${name.toLowerCase()} shipment quote`} onClick={()=>open(name)}><Pencil size={13}/></button>}</div>{q?<><p>{money(q.cost/q.units,q.currency)} per purchased unit ({money(q.cost,q.currency)} ÷ {q.units}) · {q.delivery} · {q.scope}</p><EvidencePanel item={{...q,kind:'user-evidence',quantity:q.units,recordLocator:q.source,shippingTerms:q.scope,effectiveDate:q.date,conditions:`${q.route}, ${q.size}, ${q.units} units`,unit:'per shipment'}}><p>{money(q.cost,q.currency)} ÷ {q.units} = {money(q.cost/q.units,q.currency)} per purchased unit. Exclusions: {q.exclusions || 'not recorded'}.</p></EvidencePanel>{onChange && <button className="ec-link" onClick={()=>select(name)}>Use {name.toLowerCase()} quote in calculator</button>}</>:<span className="ec-hint">Delivery range, shipment size, service coverage and quote date pending.</span>}</div>;})}
     {mode && <form className="ec-editor" onSubmit={save}><h4>{mode} shipment quote</h4><div className="ec-grid">{[['cost','Shipment cost','number'],['units','Purchased units in shipment','number'],['size','Shipment weight and dimensions'],['route','Full route'],['delivery','Delivery range'],['scope','Door-to-door or covered legs'],['exclusions','Quote exclusions or surcharges'],['date','Quote date','date'],['expiry','Valid through','date'],['source','Carrier or forwarder quote reference']].map(([key,label,type])=><label className="ec-field" key={key}><span>{label}</span><input type={type||'text'} required={key!=='exclusions'} min={type==='number'?(key==='units'?1:0):key==='expiry'?form.date:undefined} max={key==='date'?dateOnly():undefined} step={key==='cost'?'any':undefined} value={form[key]||''} onChange={ev=>setForm({...form,[key]:ev.target.value})}/></label>)}<label className="ec-field"><span>Quote currency</span><select value={form.currency} onChange={ev=>setForm({...form,currency:ev.target.value})}><option>USD</option><option>CNY</option></select></label></div><div className="ec-actions"><button className="ec-primary" type="submit">Save shipment quote</button><button type="button" onClick={()=>setMode('')}>Cancel</button></div></form>}{error&&<p role="status" className="ec-hint">{error}</p>}</details>;
 }
@@ -178,8 +202,13 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     <section className="ec-decision"><div className="ec-decision-title"><ShieldCheck size={20}/><span>Decision summary</span></div><h2>{decision.verdict}</h2><p>{decision.reason}</p><dl><div><dt>Biggest risk</dt><dd>{decision.risk}</dd></div><div><dt>Next fact to verify</dt><dd>{decision.next}</dd></div></dl></section>
     <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
     {results.maxFreight!==null && <section className="ec-panel"><h3>Maximum freight at target margin</h3><p>{results.maxFreight<0?'The target margin is missed even with zero freight.':`${currencyText(results.maxFreight,inputs.currency)} per shipment at a ${results.target}% target margin.`}</p><FigureEvidence name="Maximum freight at target margin" report={report} direction={direction}/></section>}
+    {report.investmentContext && <ProductDataTable report={report}/>}
     <Conflicts report={report} direction={direction} onChange={onChange}/>
     <Findings report={report} inputs={inputs}/>
+    <OfferComparison comparison={report.offerComparison}/>
+    <PlatformCoverage entries={report.platformCoverage}/>
+    <SupplierRequest report={report}/>
+    <Opportunity report={report} economics={econ} results={results} onChange={onChange}/>
     {(report.warnings||[]).length>0 && <details className="ec-panel"><summary><FileSearch size={16}/>Research limitations<ChevronDown size={15}/></summary><ul>{report.warnings.map((w,j)=><li key={j}>{w}</li>)}</ul></details>}
     {(report.clarifications||[]).length>0 && <section className="ec-panel"><h3>Details to clarify</h3><ul>{report.clarifications.map((w,j)=><li key={j}>{w}</li>)}</ul></section>}
     <div className="ec-section-head"><h2>Research evidence</h2>{onCalculator && <button className="ec-link" onClick={()=>onCalculator(report)}><CalculatorIcon size={16}/>Edit costs <ArrowUpRight size={13}/></button>}</div>
@@ -189,8 +218,12 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
         {editing===key && <EvidenceEditor original={current} sources={sources} directory={report.referenceChecks||[]} allowBinding inputs={inputs} onCommit={(...args)=>apply(key,current,...args)} onCancel={()=>setEditing('')}/>}</div>;})}</details>)}
     <FreightQuotes report={report} direction={direction} onChange={onChange}/>
     <details className="ec-panel"><summary><ClipboardCheck size={17}/>Checks completed by you<ChevronDown size={15}/></summary><p className="ec-hint">Record the document, result, and any limits for each completed check. Leave unresolved checks blank. The decision uses these user-provided records.</p><div className="ec-grid">{verificationChecks.map(([key,label])=>{
-      const record=econ.checks[key] || {};
-      function recordReview(change) { onChange?.({...report,economics:{...econ,checks:{...econ.checks,[key]:{...record,outcome:'unconfirmed',...change,checkedAt:dateOnly(),reviewRequired:false,status:'user-provided'}}}}); }
+      const checks=(econ.scenario==='Base' ? econ.checks : econ.scenarioChecks?.[econ.scenario] || econ.checks);
+      const record=checks[key] || {};
+      function recordReview(change) {
+        const updated={...checks,[key]:{...record,outcome:'unconfirmed',...change,checkedAt:dateOnly(),reviewRequired:false,status:'user-provided'}};
+        onChange?.({...report,economics:{...econ,checks:econ.scenario==='Base'?updated:econ.checks,scenarioChecks:{...econ.scenarioChecks,[econ.scenario]:updated}}});
+      }
       return <div className="ec-review" key={key}><h4>{label}</h4>
         <label className="ec-field"><span>Exact document, capture or quote reference</span><input value={record.reference||''} onChange={ev=>recordReview({reference:ev.target.value})}/></label>
         <label className="ec-field"><span>Product-specific result and scope</span><textarea value={record.finding||''} onChange={ev=>recordReview({finding:ev.target.value})}/></label>

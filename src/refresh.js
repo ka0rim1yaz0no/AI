@@ -1,4 +1,4 @@
-import { economicsOf } from './economics'
+import { economicsOf } from './economics.js'
 
 // Keep manual edits attached to the same claim even if the new search reorders its results.
 export function refreshedReport(previous, next) {
@@ -22,6 +22,13 @@ export function refreshedReport(previous, next) {
     ...s,title:s.title.startsWith('Earlier evidence · ')?s.title:'Earlier evidence · '+s.title,
   }))
   const result = {...next,sections,details,freightQuotes:previous.freightQuotes,referenceEvidence:previous.referenceEvidence,referenceFiles:previous.referenceFiles,evidenceResolutions:previous.evidenceResolutions,sources:[...(next.sources || []),...older]}
+  if(previous.opportunity && previous.direction===next.direction && previous.title===next.title) {
+    result.opportunity=Object.fromEntries(Object.entries(previous.opportunity).map(([scenario,settings])=>[
+      scenario,Object.fromEntries(Object.entries(settings||{}).map(([key,record])=>[
+        key,record?.reference ? {...record,reviewRequired:true} : {...record},
+      ])),
+    ]))
+  }
   if(!previous.economics)return result
   const state = structuredClone(previous.economics)
   if(!state.testData) {

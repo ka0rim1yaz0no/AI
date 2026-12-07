@@ -349,4 +349,6 @@ def annotate_report(report, *, as_of=None):
             counts[row["quality"]["status"]] += 1
     report["sourceQuality"] = {"assessedAt":as_of.isoformat(timespec="seconds"),"counts":dict(counts),
                                "recordCount":sum(counts.values()),"excludedInputs":withheld}
+    from offer_comparison import attach_live_comparison
+    attach_live_comparison(report, as_of)
     return report

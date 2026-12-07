@@ -1,3 +1,5 @@
+import {activeInputs,calculate} from './economics'
+import {FigureEvidence} from './FigureEvidence'
 import { EvidencePanel, verifiedURL } from './EvidencePanel'
 import './productDataTable.css'
 
@@ -142,9 +144,10 @@ function displayValue(row, report) {
   return String(row.value)
 }
 
-function productFigures(report) {
+function productFigures(report, inputs, result) {
   const rows = (report.sections || []).flatMap(group => group.items || [])
   const blocked = [
+    ...inputs.blockedFields.map(field=>({field})),
     ...(report.sourceQuality?.excludedInputs || []),
     ...(report.evidenceConflicts || []).filter(conflict => conflict.material !== false),
   ]
@@ -154,7 +157,9 @@ function productFigures(report) {
   const taxBlocked = blocked.some(({field}) => customsFields.has(field))
   const figures = new Map()
   const seen = new Set()
+  const scenarioMetrics=new Map([['Projected landed cash cost',['landed','Upfront cash',result.upfront]],['Projected order contribution',['profit','Order profit',result.orderProfit]]]);
   for (const row of rows) {
+    if (scenarioMetrics.has(row.label)) continue;
     const metric = metricFor(row)
     const profitFigureBlocked = row.label === 'Break-even ceiling at the observed price' ? ceilingBlocked : profitBlocked
     if (!metric || row.value == null || row.value === '' || (landedBlocked && metric === 'landed') ||
@@ -166,6 +171,14 @@ function productFigures(report) {
     seen.add(key)
     if (!figures.has(metric)) figures.set(metric, [])
     figures.get(metric).push({row, key, status, value:displayValue(row, report)})
+  }
+  for (const [label,[metric,proof,amount]] of scenarioMetrics) {
+    if (amount==null || (metric==='profit'?profitBlocked:landedBlocked)) continue;
+    if (!report.economics && !rows.some(row=>row.label===label && row.status==='calculated')) continue;
+    const value=new Intl.NumberFormat('en',{style:'currency',currency:inputs.currency,currencyDisplay:'code'}).format(amount);
+    const row={label,proof,variant:report.title,unit:inputs.currency};
+    const record={key:label,row,status:report.economics?.testData?'Test calculation':'Calculated',value};
+    figures.set(metric,[record,...(figures.get(metric)||[])]);
   }
   return figures
 }
@@ -200,7 +213,7 @@ function missingFigure(report, metric) {
   return missingFigures[metric]
 }
 
-function Figure({figure}) {
+function Figure({figure,report}) {
   const {row,status,value} = figure
   const scope = scopeFor(row)
   const narrative = row.label === 'Import VAT valuation provision'
@@ -213,14 +226,15 @@ function Figure({figure}) {
       {!narrative && <p>{row.label}</p>}
       {scope && <small>{scope}</small>}
     </div>
-    <EvidencePanel item={row}/>
+    {row.proof?<FigureEvidence name={row.proof} report={report} direction={report.direction}/>:<EvidencePanel item={row}/>}
   </div>
 }
 
 export default function ProductDataTable({report}) {
-  const figures = productFigures(report)
-  const quantity = report.economicInputs?.quantity
-  const assumed = report.investmentContext?.quantityAssumed === true || report.inputSources?.quantity?.assumed === true
+  const inputs=activeInputs(report,report.direction)
+  const figures=productFigures(report,inputs,calculate(inputs))
+  const quantity=inputs.quantity
+  const assumed = !report.economics && (report.investmentContext?.quantityAssumed === true || report.inputSources?.quantity?.assumed === true)
   return <table className="product-data" aria-label="Product data">
     <caption>Product data</caption>
     <colgroup><col className="product-data-key"/><col/></colgroup>
@@ -239,7 +253,7 @@ export default function ProductDataTable({report}) {
         if (metric === 'freight' && !items.length) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)
         return <tr key={metric}><th scope="row">{label}</th><td>
-          {items.map(figure=><Figure key={figure.key} figure={figure}/>)}
+          {items.map(figure=><Figure key={figure.key} figure={figure} report={report}/>)}
           {missing && <div className="product-data-pending">
             <strong>{missing[0]}</strong><p className="product-data-note">{missing[1]}</p>
           </div>}

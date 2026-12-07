@@ -35,6 +35,17 @@ class ProductInvestment(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}))
 
+    def test_order_rounding_and_supplied_fx_match_calculator_bindings(self):
+        result=ask("What is my profit importing glass garden markers? Quantity: 1\nSupplier unit price: USD 1.005\n"
+                   "Freight: CNY 10\nExchange rate: 0.20 USD per CNY\nExpected units sold: 1\n"
+                   "Selling price: USD 10\nAll other costs are zero.")
+        rows={item["label"]:item for section in result["sections"] for item in section["items"]}
+        self.assertEqual(rows["Projected landed cash cost"]["value"],"USD 3.01")
+        self.assertEqual(rows["Projected order contribution"]["value"],"USD 6.99")
+        self.assertIn("USD 1.005",rows["Goods cost"]["formula"])
+        self.assertEqual(result["economicInputs"]["freight"],2)
+        self.assertEqual(result["inputSources"]["freight"]["conversion"]["sourceCurrency"],"CNY")
+
     def test_one_unit_assumption_enables_cost_scenario_without_filling_other_gaps(self):
         first=ask("Adafruit 4313 display")
         self.assertEqual(first["economicInputs"]["quantity"],1)

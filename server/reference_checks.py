@@ -61,11 +61,22 @@ MANUAL = {"us_trade_orders","cn_customs","us_safety","cn_cert","cn_enterprise","
           "freight_air_sea","fee_amazon","ip_us_mark","ip_us_patent","ip_cn","ip_wipo_tm","ip_wipo_pat"}
 
 
+CROSS_BORDER_TERMS = {
+    "duty": r"完税价格|进口税|消费税|税则号列|商品归类|海关税号",
+    "selling-price": r"挂牌价|实付价|成交均价|可比售价",
+    "demand": r"环比增长|季节性需求|搜索热度|品类增速",
+    "supplier": r"供货商|生产厂商|营业执照|收款主体|阶梯报价",
+    "shipping-fees": r"计费重量|体积重|拼箱运价|包裹邮费|销售佣金|平台手续费",
+    "compliance": r"产品安全标准|出口许可|准入要求|强制认证",
+    "ip": r"侵权风险|注册商标|外观设计权",
+}
+
+
 def topics_for(text, direction):
     query = str(text or "").strip()
     result = []
     for key, pattern in SIGNS.items():
-        if re.search(pattern+"|"+NATURAL[key], query, re.I):
+        if re.search(pattern+"|"+NATURAL[key]+"|"+CROSS_BORDER_TERMS[key], query, re.I):
             result.append(("us-duty" if direction == "CN_US" else "cn-duty") if key == "duty" else key)
         elif key=="shipping-fees" and CARRIER_MENTION.search(query):
             result.append(key)

@@ -65,3 +65,15 @@
   .product-data-figure > .ec-evidence-panel { grid-column: 1; }
   .product-data-note, .product-data-measure p, .product-data-measure small { font-size: .7rem; }
 }
+.offer-table-scroll { max-width: 100%; overflow-x: auto; }
+.offer-table { width: 100%; table-layout: fixed; }
+.offer-table th, .offer-table td { overflow-wrap: anywhere; }
+.offer-table tbody th { width: 32%; }
+.offer-comparison small { display: block; font-size: .78rem; font-weight: 400; }
+.offer-comparison { margin-block: 12px; min-width: 0; }
+.offer-summary { margin-block: 10px; padding: 10px 12px; border-left: 2px solid #86aca0; }
+.offer-summary p { margin: 4px 0; }
+@media (max-width: 520px) {
+  .offer-table th, .offer-table td { padding: 7px 5px; }
+  .offer-table small { font-size: .7rem; }
+}
