@@ -185,8 +185,8 @@ class NamedEvidence(unittest.TestCase):
             self.assertTrue(search_started.wait(3),"The merchant lookup must start before the county request finishes.")
             raise TimeoutError("County request timed out.")
 
-        def search(query,language):
-            self.assertIn('"Allagash White 6-Pack"',query)
+        def search(query,language,**options):
+            self.assertIn("Allagash White 6-Pack",query)
             search_started.set()
             return [wrong_url,url]
 

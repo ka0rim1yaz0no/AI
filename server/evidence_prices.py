@@ -120,11 +120,13 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False):
     if sales:secondary=f"{term} {country} {'销量' if language=='zh-CN' else 'units sold'} {exclusions}"
     elif host:secondary=f"{term} site:{host}"
     else:secondary=f"{term} shop listing price {exclusions}"
-    queries=[(f"{term} {country} product price {exclusions}",language),(secondary,language if sales else "en-US")]
+    price_query=term.replace('"', '') if sales else f"{term} {country} product price {exclusions}"
+    queries=[(price_query,language),(secondary,language if sales else "en-US")]
     results=[]
     failures=[]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        searches=[pool.submit(discover,query,market) for query,market in dict.fromkeys(queries)]
+        search_options={"limit": 8} if sales else {}
+        searches=[pool.submit(discover,query,market,**search_options) for query,market in dict.fromkeys(queries)]
         for search in searches:
             try:results.append(search.result())
             except WEB_ERRORS as exc:

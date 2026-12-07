@@ -33,7 +33,7 @@ def listing(_url, _subject):
     raise SourceError("Test listing returned HTTP 403.")
 
 
-def delayed_lookup(*_args):
+def delayed_lookup(*_args, **_kwargs):
     time.sleep(0.7)
     raise SourceError("Test search provider is unavailable.")
 

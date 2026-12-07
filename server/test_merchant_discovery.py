@@ -38,8 +38,8 @@ class MerchantDiscovery(unittest.TestCase):
         with patch("evidence_prices.discover",return_value=[target,"https://pololu.com/product/4975",
                    "https://www.ebay.com/itm/123456789012"]) as search:
             self.assertEqual(discover_exact("Pololu 4975",excluded_hosts=("www.pololu.com",),sales=True),[target])
-        self.assertTrue(all('"Pololu" "4975"' in call.args[0] and "-site:pololu.com" in call.args[0]
-                            for call in search.call_args_list))
+        self.assertEqual(search.call_args_list[0].args[0],"Pololu 4975")
+        self.assertIn('"Pololu" "4975" US units sold -site:ebay.com -site:amazon.com -site:pololu.com',search.call_args_list[1].args[0])
 
     def test_general_discovery_needs_a_product_and_keeps_private_fields_local(self):
         for name in ("Alice Smith", "Private package 4313"):
@@ -55,10 +55,11 @@ class MerchantDiscovery(unittest.TestCase):
         price="https://example.com/products/ruffwear-front-range-dog-harness"
         sale="https://example.net/pdp/9784"
         for route,lang,sales_term in (("CN_US","en-US","units sold"),("US_CN","zh-CN","销量")):
-            with self.subTest(route=route),patch("evidence_prices.discover",side_effect=lambda q,_:[sale] if sales_term in q else [price]) as search:
+            with self.subTest(route=route),patch("evidence_prices.discover",side_effect=lambda q,_,**opts:[sale] if sales_term in q else [price]) as search:
                 self.assertEqual(discover_exact(product,route,sales=True),[sale,price])
                 self.assertEqual(search.call_count,2)
-                self.assertTrue(all(call.args[1]==lang and '"Ruffwear Front Range Dog Harness"' in call.args[0] for call in search.call_args_list))
+                self.assertTrue(all(call.args[1]==lang and "Ruffwear Front Range Dog Harness" in call.args[0]
+                                    and call.kwargs["limit"]==8 for call in search.call_args_list))
 
     def test_search_route_and_merchant_access_guards(self):
         with patch("evidence_prices.discover",return_value=[]) as search:

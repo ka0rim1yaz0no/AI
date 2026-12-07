@@ -349,18 +349,18 @@ def model_timeout():
         return 150
 
 
-def discover(query, language):
+def discover(query, language, *, limit=3):
     engine = os.getenv("AISSISTLY_SEARXNG_URL", "").strip()
     if engine:
         params = urlencode({"q": query, "format": "json", "language": language})
         result = local_json(engine.rstrip("/") + "/search?" + params)
-        return [r.get("url", "") for r in result.get("results", [])[:3] if isinstance(r, dict)]
+        return [r.get("url", "") for r in result.get("results", [])[:limit] if isinstance(r, dict)]
     location = "cn-zh" if language.startswith("zh") else "us-en"
     _, body = public("https://html.duckduckgo.com/html/?" + urlencode({"q": query, "kl": location}))
     page = Page()
     page.feed(body)
     candidates = []
-    for link in page.links[:3]:
+    for link in page.links[:limit]:
         parsed = urlsplit(link)
         target = parse_qs(parsed.query).get("uddg", [link])[0] if parsed.hostname in ("duckduckgo.com", "www.duckduckgo.com") else link
         if target.startswith(("http://", "https://")):
