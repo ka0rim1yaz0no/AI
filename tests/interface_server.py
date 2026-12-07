@@ -11,6 +11,7 @@ import app
 import conversation
 import china_trends
 import trend_roundup
+import ebay_auto
 import ebay_bestsellers
 import research
 import site_crawl
@@ -114,6 +115,22 @@ def fixture_ebay_category(spec, deadline, mode, rank=1):
     return [row],[ebay_bestsellers.checked(category,chart,"opened","Synthetic publisher fixture.")]
 
 ebay_bestsellers.read_category=fixture_ebay_category
+
+
+def fixture_browse_http(url, headers, deadline, data=None):
+    item_id="v1|910000000003|0"
+    title="Test cordless drill ACME 4100"
+    if "item_summary/search?" in url and "category_ids=184655" in url:
+        return {"itemSummaries":[{"itemId":item_id,"title":title}]}
+    if "/item/v1%7C910000000003%7C0?" in url:
+        return {"itemId":item_id,"title":title,"itemWebUrl":"https://www.ebay.com/itm/910000000003",
+                "categoryId":"184655","conditionId":"1000","buyingOptions":["FIXED_PRICE"],
+                "price":{"currency":"USD","value":"84.95"},"estimatedAvailabilities":[{"estimatedSoldQuantity":17}]}
+    return {"itemSummaries":[]}
+
+
+os.environ["AISSISTLY_EBAY_BROWSE_TOKEN"]="fixture-browse-token"
+ebay_auto.http_json=fixture_browse_http
 app.initialize()
 with make_server("127.0.0.1", int(sys.argv[1]), app.application, server_class=app.ThreadedServer) as server:
     server.serve_forever()

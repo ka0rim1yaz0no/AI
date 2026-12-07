@@ -69,6 +69,29 @@ class PublishedBestsellers(unittest.TestCase):
         for q in ("industrial food packaging machinery","industrial gases","gym apparel","sewing machine repair kits","industrial safety headphones"):
             self.assertEqual(eb.category_scope(q)["categories"],[])
 
+    def test_website_wording_and_economics_tail_keep_the_hardware_scope(self):
+        from marketplace import request
+
+        query="Find a top selling hardware machine in eBay website and its price, profit, tax and shipping."
+        scope=eb.category_scope(query)
+        self.assertEqual(scope["scopeKind"],"broad-machinery")
+        self.assertEqual(scope["categories"],list(eb.HARDWARE_CATEGORIES))
+        plan=request(query)["categoryRanking"]
+        self.assertEqual(plan["selection"],"hardware machine")
+        self.assertEqual(plan["analysisRequest"],"price, profit, tax and shipping.")
+        self.assertEqual(request("https://www.ebay.com/\nCheck rank #2 cordless drills on eBay website.")["categoryRanking"]["requestedRank"],2)
+        for query in ("top selling used hardware machines on eBay", "top selling angle grinders under $100 on eBay website",
+                      "top selling air compressors for Chinese buyers on eBay website"):
+            self.assertEqual(eb.category_scope(query)["scopeKind"],"unresolved")
+
+    def test_ranked_hardware_accessory_is_not_replaced_by_a_lower_rank(self):
+        name="Air Compressors"
+        url=eb.ORIGIN+"/t/"+eb.BY_CATEGORY[name][0]
+        root=chart(card(title="Air Compressor Replacement Regulator")+card(2,"ACME 150 PSI Air Compressor"),heading=name,url=url)
+        with self.assertRaises(SourceError):
+            eb.numbered(root,url,name)
+        self.assertEqual(eb.numbered(root,url,name,2)["rank"],2)
+
     def test_reject_wrong_heading_unranked_sponsored_cards_parts_duplicates_external_identifiers(self):
         for page in (chart(card(),heading="CNC machinery"),chart(card(),pivot="Top Rated"),chart(card(2)),
                      chart(card()+card()),chart(card(product="https://bad.example/p/123456789")),chart(card(title="Sewing Machine Bobbin Case")),

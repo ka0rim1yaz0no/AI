@@ -121,7 +121,9 @@ function EbayCategoryAnswer({report,onEstimate,onCategory,busy}) {
   const {categoryRanking:scan,highlights=[],language}=report.marketplace
   const zh=language==='zh'
   const clock=new Intl.DateTimeFormat(zh?'zh-CN':undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})
-  if(!scan.records?.length || !scan.intro)return <SavedAnswer report={report}/>
+  if(!scan.records?.length || !scan.intro)return report.marketplace.listingSample
+    ? <Answer value={[scan.intro,scan.scopeNote].filter(Boolean).join('\n\n')}/>
+    : <SavedAnswer report={report}/>
   const broad=scan.options?.length>1
   const otherCategories=(scan.options||[]).filter(category=>!scan.records.some(row=>row.category===category))
   const note=scan.scopeNote??scan.note
@@ -153,7 +155,28 @@ function EbayCategoryAnswer({report,onEstimate,onCategory,busy}) {
     {otherCategories.length>0&&<details className="trend-support"><summary>{zh?'其他已查询类目':'Other categories checked'}</summary><ul>{otherCategories.map(category=><li key={category}>{categoryLink(category)}</li>)}</ul></details>}
   </div>
 }
-function MarketplaceEvidence({market}){
+function EbayListingSample({sample,zh,busy,onEstimate}){
+  return <div className="ebay-ranks">
+    <p>{sample.summary}</p>
+    <ul aria-label={zh?'eBay 刊登样本':'eBay listing sample'}>{sample.items.map(item=>{
+      const link=verifiedURL(item.productUrl)
+      return <li key={item.itemId}>
+        <div className="ebay-rank-scope">{item.category}</div>
+        <strong className="ebay-rank-name">{link?<a href={link} target="_blank" rel="noreferrer">{item.product} <ArrowUpRight size={13}/></a>:item.product}</strong>
+        <p className="ebay-rank-time">{zh?'核查日期 ':'Checked '}{item.evidence[0]?.observationDate} {zh?'太平洋时间':'Pacific'}</p>
+        {item.evidence.map(row=><div className="ebay-rank-links" key={row.recordLocator}>
+          <span>{row.label} · <strong>{row.value}</strong></span><EvidencePanel item={row}/>
+        </div>)}
+        {item.price==null && <p>{zh?'标价未核实。':'Asking price unavailable.'}</p>}
+        {!item.shipping && <p>{zh?'配送费用待核实。':'Buyer shipping quote unavailable.'}</p>}
+        {item.sales.count==null&&!item.sales.conflicts?.length&&<p>{zh?'未公布预估销量。':'Estimated units sold unavailable.'}</p>}
+        <button type="button" className="chat-action" disabled={busy} onClick={()=>onEstimate(item.number)}>{zh?'估算进口成本和利润':'Estimate cost and profit'}</button>
+      </li>
+    })}</ul>
+    <p>{sample.note}</p>
+  </div>
+}
+function MarketplaceEvidence({market,busy,onEstimate}){
   function sourceLabel(source){
     const href=verifiedURL(source.url)
     if(!href)return source.publisher||'Source'
@@ -169,7 +192,8 @@ function MarketplaceEvidence({market}){
   }
   const searches=(market.attempts||[]).filter(s=>verifiedURL(s.url)&&new URL(s.url).searchParams.get('_sop')==='10')
   return <>
-    {!(market.categoryRanking?.intro&&market.categoryRanking.records?.length>0)&&market.highlights?.map((row,i)=><div className="web-fact" key={row.recordLocator||i}><small>{row.label}</small><strong>{String(row.value)}</strong><EvidencePanel item={row}/></div>)}
+    {market.listingSample&&<EbayListingSample sample={market.listingSample} zh={market.language==='zh'} busy={busy} onEstimate={onEstimate}/>}
+    {!market.listingSample&&!(market.categoryRanking?.intro&&market.categoryRanking.records?.length>0)&&market.highlights?.map((row,i)=><div className="web-fact" key={row.recordLocator||i}><small>{row.label}</small><strong>{String(row.value)}</strong><EvidencePanel item={row}/></div>)}
     {market.status==='pending'&&searches.length>0&&<p>{searches.slice(0,3).map((s,i)=><span key={s.url}>{i>0?' · ':''}<a href={verifiedURL(s.url)} target="_blank" rel="noreferrer">{sourceLabel(s)}</a></span>)}</p>}
     {market.attempts?.length>0&&<details className="trend-support"><summary>Sources checked · {market.attempts.length}</summary><ul>{market.attempts.map((source,i)=><li key={i}>
       {verifiedURL(source.url)?<a href={verifiedURL(source.url)} target="_blank" rel="noreferrer">{sourceLabel(source)}</a>:source.publisher}
@@ -212,7 +236,8 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
       <div className="user-message">{turn.attachment&&<div className="chat-file">{turn.attachment.data?<img alt={turn.attachment.name||'Uploaded photo'} src={turn.attachment.data}/>:<><FileText size={16}/>{turn.attachment.name}</>}</div>}{turn.query&&<p>{turn.query}</p>}</div>
       <div className="assistant-message"><img className="chat-avatar" src="/AISSISTLY.svg" alt=""/><div className="answer-body"><strong className="speaker">AI/SSISTLY</strong>
         {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
-          {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace}/>}
+          {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>}
+          {turn.result.inlineEstimate && <Answer value={turn.result.inlineEstimate}/>}
           {turn.result.investmentContext?.selected!=null && <InvestmentEvidence report={turn.result}/>}
           {turn.result.marketplace?.platform==='eBay'&&turn.result.marketplace.status==='pending'&&turn.result.marketplace.marketTimeZone==='Asia/Shanghai'&&<button className="chat-action" disabled={busy} onClick={()=>onChinaProducts(turn)}>See today’s Taobao, Tmall and JD products <ArrowUpRight size={12}/></button>}
           {turn.result.launchResearch && !turn.result.marketplace && <MarketplaceEvidence market={{highlights:turn.result.launchResearch.records,attempts:turn.result.launchResearch.attempts}}/>}

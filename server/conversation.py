@@ -868,6 +868,11 @@ def respond(payload,previous=None):
         return recheck_previous(payload,previous,messages)
     if not image:
         prior=previous or {}
+        market_context=prior.get("rankContext") or prior
+        if marketplace.EBAY.search(q[:450]):
+            venue=marketplace.request(q,market_context)
+            if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):
+                return marketplace.analyze(payload,market_context)
         product_context=prior
         if not product_investment.candidate_rows(prior) and product_investment.refers_to_estimate(q) and not (direction_changed or NEW_SCENARIO.search(q)):
             reference=payload.get("_investmentReference") or {}
@@ -889,11 +894,10 @@ def respond(payload,previous=None):
                     if NEW_SCENARIO.search(question) or marketplace.request(question) or not product_investment.keeps_product_context(question):break
         estimate=product_investment.analyze(payload,product_context)
         if estimate:return estimate
-        market_context=prior.get("rankContext") or prior
         if market_context.get("marketplace",{}).get("platform")=="eBay" and marketplace.named_rank_question(q):
             named=marketplace.analyze(payload,market_context)
             if named:return named
-        if marketplace.EBAY.search(q[:450]) or market_context.get("marketplace",{}).get("categoryRanking"):
+        if market_context.get("marketplace",{}).get("categoryRanking"):
             venue=marketplace.request(q,market_context)
             if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):
                 return marketplace.analyze(payload,market_context)

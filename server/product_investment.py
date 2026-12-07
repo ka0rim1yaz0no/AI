@@ -684,6 +684,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     elif cost is not None:
         lines.append(f"给定采购报价为每件 {money(cost)}。" if zh else f"The quoted purchase cost is {money(cost)} per unit. Order quantity determines the goods total.")
     fee,fulfillment,flat=val("sellingFee"),val("fulfillment"),val("flatFee")
+    missing_fixed_fee=channel=="eBay" and flat is None
     if flat is not None and fulfillment is not None:
         fixed=flat+fulfillment
         inputs["fulfillment"]=float(fixed)
@@ -691,7 +692,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         bindings["fulfillment"]={"label":"User-supplied fixed costs per sale","value":" / ".join(dict.fromkeys(texts)),"status":"user-provided","source":"User’s scenario",
                                  "currency":"USD","unit":"sellable unit","variant":name,"checkedAt":stamp,"conditions":f"{money(flat)} selling fee + {money(fulfillment)} fulfillment = {money(fixed)} per sale."}
         calculated("Fixed selling and fulfillment cost per sale",fixed,bindings["fulfillment"]["conditions"])
-    elif "flatFee" in basis:
+    elif "flatFee" in basis or missing_fixed_fee:
         inputs.pop("fulfillment",None)
         bindings.pop("fulfillment",None)
     if sale is None and not cost_only:missing.append((channel+" " if channel else "destination ")+"selling price per unit")
@@ -702,7 +703,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         if target_units is not None and known_cash is not None:
             room=per_sale*target_units-known_cash
             text=f"{target_units} × {money(per_sale)} − {money(known_cash)}"
-            complete=not missing_import and fee is not None and fulfillment is not None and sold is not None and not ambiguous_charge(basis)
+            complete=not missing_import and fee is not None and fulfillment is not None and sold is not None and not missing_fixed_fee and not ambiguous_charge(basis)
             if complete:
                 revenue=sale*target_units
                 charges=(sale-per_sale)*target_units
@@ -746,7 +747,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     if not cost_only:
         if fee is None or fulfillment is None:missing.append("selling fee percentage and fixed fulfillment cost per sale" if fee is None and fulfillment is None else "selling fee percentage" if fee is None else "fixed fulfillment cost per sale")
         if sold is None:missing.append("expected units sold")
-        if basis.get("flatFee") and flat is None:missing.append("confirmed flat selling fee per sale")
+        if missing_fixed_fee or basis.get("flatFee") and flat is None:missing.append("confirmed flat selling fee per sale")
     if first_look and "unitPrice" not in basis:
         if q is None:
             lines.append("计划订购多少件？如果已有供应商报价，也请发来。" if zh else

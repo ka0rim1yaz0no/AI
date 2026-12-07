@@ -1,16 +1,14 @@
 """Answer marketplace questions with opened publications, listings or private tabular records."""
 import csv
 import io
-import json
 import os
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import ebay_auto
 import ebay_listings
 import ebay_bestsellers
 from reference_checks import reference_plan
@@ -57,28 +55,35 @@ MERCHANT=re.compile(r"\b(?:who(?:'s| is| are| ranks| sells| sold)|(?:which|what)
 SPECIAL_PERIOD=re.compile(r"\b(?:today|tonight|yesterday|right now|currently|this (?:morning|week|month|quarter|year)|(?:last|past|previous) (?:\d+ )?(?:days?|weeks?|months?|quarter|year)|20\d\d(?:-\d\d-\d\d)?)\b|今天|今日|昨天|本周|本月|上周|上月|过去\d+天",re.I)
 MARKET_SCOPE=re.compile(r"\b(?:mainland china|chinese|china|britain|united kingdom|uk|japan|canada|germany|australia|france|india|mexico|brazil|singapore|philippines|italy|spain|europe|worldwide|globally|global|united states|usa|us)\b|中国|英国|日本|加拿大|德国|澳大利亚|全球|美国",re.I)
 SALES_MEASURE=re.compile(r"\b(?:by (?:net )?(?:units(?: sold)?|revenue|sales volume|transactions|orders)|units sold|net sales|gross sales|GMV|revenue|completed transactions)\b|按销量|销售额|净销量",re.I)
+LISTING_ESTIMATE=re.compile(r"\b(?:by\s+)?estimated\s+(?:units? sold|sales(?: counts?)?|sold(?: counts?)?|quantity sold)\b|预估销量|估计销量",re.I)
+LOCATION_FILTER=re.compile(r"\b(?:buyers?|seller location|item location|ships? to|shipping to|ships? from|domestic purchases?)\b|买家|发货地|收货地",re.I)
 
 
 def category_plan(text,url="",old=None,with_export=False):
     """Route product-category ranks separately from sellers, pricing and private exports."""
     old=old or {}
+    text,*details=ebay_bestsellers.ANALYSIS_TAIL.split(text,1)
     explicit=bool(EBAY.search(text) or re.match(r"https?://(?:[\w-]+\.)?ebay\.",url,re.I))
     wide=bool(old and re.search(r"\b(?:across (?:all (?:of )?)?(?:of )?(?:eBay|the marketplace|categories)|(?:all (?:of )?eBay|eBay[- ]wide|marketplace[- ]wide|site[- ]wide|overall|entire (?:site|marketplace)|whole (?:site|marketplace)))\b|整个(?:平台|易贝)|全站",text,re.I))
     referring=bool(re.search(r"\b(?:that|this|these|it|same (?:machine|product|item|model))\b|这款|上述",text,re.I) or any(str(r.get("product","")).casefold() in text.casefold() for r in old.get("records",[]) if r.get("product")))
     wide=wide and referring
     if with_export or not (explicit or old) or NEW.search(text) or (not wide and named_rank_question(text)):return None
     if MERCHANT.search(text) or re.search(r"\b(?:cost|profit|margin|valuation|importing|invest|export|spreadsheet|screenshot|sell for|selling price)\b|导出|截图|成本",text,re.I):return None
-    rank=bool(CATEGORY_TOP.search(text) or SALES_MEASURE.search(text) and re.search(r"\b(?:best|top|highest|leader)\b|最高|第一",text,re.I))
+    listing_estimate=bool(LISTING_ESTIMATE.search(text))
+    rank=bool(listing_estimate or CATEGORY_TOP.search(text) or ebay_bestsellers.ORDINAL.search(text) or
+              SALES_MEASURE.search(text) and re.search(r"\b(?:best|top|highest|leader)\b|最高|第一",text,re.I))
     link=ebay_bestsellers.fixed_category(url)
     time=SPECIAL_PERIOD.search(text)
     place=MARKET_SCOPE.search(URL.sub("",text))
     host=urlsplit(url).hostname if url else None
     foreign_host=host and re.match(r"(?:www\.)?ebay\.(?!com$)",host,re.I)
     geography=host if foreign_host else place[0] if place else None
-    measured=SALES_MEASURE.search(text)
+    measured=SALES_MEASURE.search(LISTING_ESTIMATE.sub(" ",text))
     rollup=re.fullmatch(r"(?:what (?:about|are)|show(?: me)?|and|any)?\s*(?:the )?(?:other|more|all) (?:types|machines|categories|options)(?: of machines)?[?!. ]*|其他(?:类型|机器|品类)",text,re.I)
     # Keep the subject's qualifiers. Removing just the conversational wrapper preserves brand, size and accessories.
     cleaned=re.sub(r"\b(?:when it comes to|as (?:for|regards)|in terms of|what about|how about|as for|please check|let['’]s try|(?:which\s+)?sell(?:s)?\s+(?:the\s+)?(?:most|best))\b"," ",text,flags=re.I)
+    if listing_estimate:
+        cleaned=re.sub(r"\bcompare\b"," ",LISTING_ESTIMATE.sub(" ",cleaned),flags=re.I)
     cleaned=SPECIAL_PERIOD.sub(" ",cleaned)
     cleaned=SALES_MEASURE.sub(" ",cleaned)
     if place:cleaned=MARKET_SCOPE.sub(" ",cleaned)
@@ -115,7 +120,8 @@ def category_plan(text,url="",old=None,with_export=False):
     measure=measured[0] if measured else old.get("requestedMeasure") if contextual else None
     selection=scope["categories"][0] if scope["scopeKind"]=="category" else (scope.get("term") or "machines" if scope["scopeKind"]=="broad-machinery" else cleaned.strip())
     parentscope=(old.get("selection") if old.get("scopeKind") in ("broad-machinery","broad") else old.get("parentScope")) if contextual else None
-    return {"selection":selection,"query":text,"scopeKind":scope["scopeKind"],"scope":scope.get("term") or selection,
+    return {"selection":selection,"query":text,"listingEstimate":listing_estimate,"analysisRequest":details[0] if details else "",
+            "scopeKind":scope["scopeKind"],"scope":scope.get("term") or selection,
             "categories":scope["categories"],"market":"eBay US","requestedGeography":geography,
             "requestedPeriod":period,"requestedMeasure":measure,"requestedRank":n,"url":url,
             "parentScope":parentscope,"wideConfirmation":wide,"referencedRecords":(old.get("referencedRecords") or old.get("records") or [])[:8] if wide else [],
@@ -527,32 +533,8 @@ def screenshot_evidence(image,report):
 
 
 def newest_public(req):
-    api = browse_record if os.getenv("AISSISTLY_EBAY_BROWSE_TOKEN", "").strip() else None
+    api = ebay_auto.browse_record if ebay_auto.configured() else None
     return ebay_listings.discover(req,api)
-
-
-def browse_record(path):
-    class NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self,*args):
-            return None
-    url="https://api.ebay.com/buy/browse/v1/"+path
-    token=os.getenv("AISSISTLY_EBAY_BROWSE_TOKEN","").strip()
-    if not token or len(token)>6500 or "\r" in token or "\n" in token:
-        raise SourceError("The configured eBay application credential is unavailable.")
-    try:
-        req=Request(url,headers={"Authorization":"Bearer "+token,"X-EBAY-C-MARKETPLACE-ID":"EBAY_US","Accept":"application/json"})
-        with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=6) as response:
-            raw=response.read(500001)
-        if len(raw)>500000:
-            raise SourceError("The eBay record exceeds the lookup limit.")
-        parsed=json.loads(raw)
-        if not isinstance(parsed,dict):
-            raise SourceError("The eBay endpoint returned an unreadable item record.")
-        return url,parsed
-    except HTTPError as exc:
-        raise SourceError(f"The eBay Browse API returned HTTP {exc.code}.") from exc
-    except (ValueError,OSError) as exc:
-        raise SourceError("The official eBay Browse response was unavailable.") from exc
 
 
 def add_listings(report, batch, req):
@@ -816,22 +798,89 @@ def named_rank_report(req,report,previous,name,offline):
     return report
 
 
-def category_report(req,report,offline):
+def listing_sample_scopes(plan):
+    url=plan.get("url") or ""
+    if (plan.get("requestedRank")!=1 or plan.get("requestedPeriod") or plan.get("requestedMeasure") or
+        plan.get("wideConfirmation") or url.rstrip("/") not in {"","https://www.ebay.com","https://ebay.com"}):
+        return []
+    if re.search(r"\b(?:who|(?:all|across) of eBay|marketplace-wide|site-wide|revenue|transactions|completed|sold listings?)\b|成交价",plan["query"],re.I):
+        return []
+    scopes=[(ebay_bestsellers.BY_CATEGORY[label][0].split("/")[1],label,"")
+            for label in plan["categories"] if label in ebay_bestsellers.BY_CATEGORY]
+    if scopes:
+        return scopes
+    term=plan["scope"]
+    if not re.fullmatch(r"[\w -]{3,70}",term) or len(term.split())>8:
+        return []
+    if re.search(r"[$€¥@]|\b(?:used|pre-owned|refurbished|below|under|over|between|dealers?|sku)\b",plan["query"],re.I):
+        return []
+    return [("",term,term)]
+
+
+def add_listing_sample(report,batch,zh):
+    market=report["marketplace"]
+    records=batch["records"]
+    market["attempts"].extend(batch["attempts"])
+    if not records:
+        return False
+    checked=len(records)
+    with_counts=sum("count" in row["sales"] for row in records)
+    summary=(f"已核对 eBay 美国站 {checked} 条新品一口价刊登，其中 {with_counts} 条含销量预估。" if zh else
+             f"I verified {checked} new fixed-price listings on eBay US. {with_counts} include eBay’s estimated number sold.")
+    note=("eBay 未公布预估销量的统计窗口。可用带日期的 Product Research 导出核实成交。" if zh else
+          "eBay does not disclose the sales window for these estimates. A dated Product Research export can establish completed sales for the period you need.")
+    items=[]
+    lines=[]
+    rows=[]
+    for label in batch["searched"]:
+        group=sorted((r for r in records if r["category"]==label),key=lambda r:-r["sales"].get("count",-1))
+        for r in group:
+            evidence=ebay_auto.evidence_rows(r,zh)
+            rows.extend(evidence)
+            locator=r["itemId"]+" · title, itemId, itemWebUrl"
+            report["productCandidates"].append({"name":r["product"],"productUrl":r["productUrl"],"recordUrl":r["recordUrl"],
+                "recordLocator":locator,"checkedAt":r["checkedAt"],"category":label,"kind":"record"})
+            number=len(report["productCandidates"])
+            items.append({**r,"number":number,"evidence":evidence})
+            details=" · ".join(f"{row['label']} {row['value']}" for row in evidence)
+            lines.append(f"{number}. {r['product']} · {label} · {r['checkedAt'][:10]} · {details}")
+            report["sources"].append({"url":r["recordUrl"],"title":r["product"],"recordLocator":locator,
+                                      "checkedAt":r["checkedAt"],"evidenceRole":"record"})
+    market["listingSample"]={"items":items,"summary":summary,"note":note,"searched":batch["searched"]}
+    market["highlights"].extend(rows)
+    report["sections"].append({"title":"eBay Browse listing observations","items":rows})
+    report["answer"]+="\n\n"+"\n\n".join((summary,"\n".join(lines),note))
+    return with_counts>0
+
+
+def category_report(req,report,offline,*,allow_sample=True):
     plan=dict(req["categoryRanking"])
     state=report["marketplace"]
     zh=req["language"]=="zh"
     rank=plan.get("requestedRank",1)
     geo=plan.get("requestedGeography")
     foreign=geo and lower_location(geo) not in {"us","usa","united states","美国"}
-    buyer_filter=re.search(r"\b(?:buyers?|seller location|ships? to|shipping to|domestic purchases?)\b|买家|发货地|收货地",plan["query"],re.I)
+    buyer_filter=LOCATION_FILTER.search(plan["query"])
     if buyer_filter:plan["locationFilter"]=True
     blocked_scope=foreign or plan.get("locationFilter")
     error=None
     result={"categories":plan.get("categories",[]),"records":[],"attempts":[],"scopeKind":plan["scopeKind"]}
+    sample=None
+    sample_requested=plan.get("listingEstimate")
     if not (blocked_scope or plan.get("invalidOption")) and 1<=rank<=10:
         lookup=plan["selection"] if rank==1 else f"rank {rank} in "+plan["selection"]
-        try:result=ebay_bestsellers.category_rank(lookup,url=plan.get("url") or None,offline=offline)
-        except (SourceError,ValueError,OSError) as exc:error=clipped(str(exc),200)
+        def chart():
+            return ebay_bestsellers.category_rank(lookup,url=plan.get("url") or None,offline=offline)
+        scopes=listing_sample_scopes(plan) if allow_sample and not offline and ebay_auto.configured() else []
+        if scopes:
+            for source, data, failure in in_parallel([("chart",chart,()),("sample",ebay_auto.collect,(scopes,))],workers=2):
+                if source=="chart":
+                    if data: result=data
+                    else: error=failure
+                elif data: sample=data
+        else:
+            try:result=chart()
+            except (SourceError,ValueError,OSError) as exc:error=clipped(str(exc),200)
     plan["scopeKind"]=result["scopeKind"]
     plan["categories"]=result.get("categories",[])
     broad=plan["scopeKind"] in ("broad","broad-machinery")
@@ -888,6 +937,11 @@ def category_report(req,report,offline):
         measure=plan.get("requestedMeasure") or ("成交销量" if zh else "sales")
         notes.append((f"指定期间或指标的排名尚未证实：{period or ''} {measure}。" if zh else
                       f"The ranking by {measure}"+(f" for {period}" if period else "")+" is unverified. It requires comparable dated transaction records."))
+    if sample_requested and not any("count" in row["sales"] for row in (sample or {}).get("records",[])):
+        notes.append("刊登销量估计待核实。可提供带日期的 Product Research 导出。" if zh else
+                     "Listing sales estimates are pending verification. A dated eBay Product Research export can supply comparable sales records.")
+    if plan.get("analysisRequest") and records:
+        notes.append("选择商品，估算进口成本和利润。" if zh else "Choose a product to estimate import cost and profit for its exact listing.")
     scope_note=" ".join(notes)
     if broad or plan.get("invalidOption"):
         if options:
@@ -903,13 +957,47 @@ def category_report(req,report,offline):
         candidates=[{"name":r["product"],"kind":"record","category":r["category"],"recordUrl":r["chartUrl"],"chartUrl":r["chartUrl"],
                      "recordLocator":r["recordLocator"],"productUrl":r["productUrl"],"checkedAt":r.get("checkedAt")} for r in plan["referencedRecords"] if r.get("chartUrl") and r.get("recordLocator") and r.get("productUrl")]
     report.update(title="eBay · "+scope,productCandidates=candidates,answer="\n\n".join(s for s in (intro,"\n".join(descriptions),note) if s),
-                  sections=[{"title":"eBay category chart observations","items":highlights}] if highlights else [],referenceChecks=[])
+                  sections=[{"title":"eBay category chart observations","items":highlights}] if highlights else [])
     report["sources"]=[{"title":"eBay US · "+r["category"],"url":r["chartUrl"],"checkedAt":r["checkedAt"],"evidenceRole":"record",
                         "recordLocator":r["recordLocator"]} for r in records]
     report["decision"]={"verdict":"Category chart observations" if state["status"]=="opened" else "Pending verification","reason":intro,"risk":note,"next":"Select a comparable category and measurement period."}
     if req.get("carry") and not plan.get("invalidOption") and not plan.get("wideConfirmation"):
         report["query"]=f"Check eBay rank {rank} best sellers for {plan['selection']}"+(f" in {geo}" if geo else "")+(f" {period}" if period else "")+(f" {plan['requestedMeasure']}" if plan.get("requestedMeasure") else "")
+        if sample_requested:report["query"]+=" by estimated units sold"
+    verified_sample=add_listing_sample(report,sample,zh) if sample else False
+    if sample_requested:
+        state["status"]="opened" if verified_sample else "pending"
+    if verified_sample and (sample_requested or not records):
+        state["status"]="opened"
+        report["decision"].update(verdict="Listing sample observations",reason=state["listingSample"]["summary"])
+    elif sample_requested:
+        report["decision"]["verdict"]="Pending verification"
+    if state["status"]=="opened":
+        report["referenceChecks"]=[]
     return report
+
+
+def estimate_ranked_item(payload, report):
+    from product_investment import ORDINAL, analyze as estimate, field_matches
+
+    plan=report["marketplace"]["categoryRanking"]
+    details=plan.get("analysisRequest","")
+    candidates=report.get("productCandidates",[])
+    if not details or not candidates or not field_matches(details):
+        return report
+    choice=ORDINAL.search(details)
+    number=int(choice[1]) if choice else 1 if len(candidates)==1 else 0
+    if not 1<=number<=len(candidates):
+        return report
+    channel=" for resale on eBay" if payload["direction"]=="CN_US" else ""
+    query=f"Estimate import cost and profit for item {number} from the shortlist{channel}.\n{details}"
+    estimate_report=estimate({**payload,"query":query},report)
+    if not estimate_report or estimate_report.get("investmentContext",{}).get("selected")!=number-1:
+        return report
+    return {**estimate_report,"query":report["query"],"marketplace":report["marketplace"],
+            "productCandidates":candidates,"sections":report["sections"]+estimate_report["sections"],
+            "sources":report["sources"]+estimate_report["sources"],"inlineEstimate":estimate_report["answer"],
+            "answer":report["answer"]+"\n\n"+estimate_report["answer"]}
 
 
 def analyze(payload,previous=None):
@@ -950,7 +1038,9 @@ def analyze(payload,previous=None):
         "economicInputs":{},"inputSources":{},"referenceChecks":[],"referenceTopics":[]}
     if platform=="eBay":
         report["referenceChecks"]=reference_plan("CN_US",["selling-price"],"eBay Product Research")
-    if req.get("categoryRanking"):return category_report(req,report,offline)
+    if req.get("categoryRanking"):
+        ranked=category_report(req,report,offline,allow_sample=not payload.get("image"))
+        return estimate_ranked_item(payload,ranked)
     candidate=named_rank_question(req["prompt"]) if platform=="eBay" else ""
     if candidate:return named_rank_report(req,report,previous,candidate,offline)
     if platform=="eBay" and "seller-rank" in req["modes"]:

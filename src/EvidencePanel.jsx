@@ -37,6 +37,7 @@ export function EvidenceRecord({item={},context={}}) {
     <dt>Observed value</dt><dd>{String(item.observedValue??evidence.value??'').trim()||'Not specified'}</dd>
     <dt>Source</dt><dd>{typeof evidence.source==='string'&&!verifiedURL(evidence.source)?evidence.source:'See record or guidance link'}</dd>
     <dt>Exact record</dt><dd><DocumentLink value={sourceText}/></dd>
+    {verifiedURL(evidence.listingUrl) && <><dt>Public listing</dt><dd><DocumentLink value={evidence.listingUrl} label="Open listing"/></dd></>}
     {evidence.recordLocator && <><dt>Record locator</dt><dd>{evidence.recordLocator}</dd></>}
     {(evidence.guidanceUrl||guidance) && <><dt>General guidance</dt><dd><DocumentLink value={evidence.guidanceUrl||evidence.source||evidence.url}/></dd></>}
     <dt>Date checked</dt><dd>{item.chartTiming?chinaCheckTime(evidence.checkedAt):String(evidence.checkedAt || '').slice(0,10) || 'Not recorded'}</dd>

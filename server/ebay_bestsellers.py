@@ -27,20 +27,29 @@ CATEGORIES = (
     ("Headphones","Headphones/112529/bn_879608","headphones?|耳机"),
     ("Consumer Electronics","Consumer-Electronics/293/bn_1865552","(?:consumer )?electronics|消费电子|电子产品"),
     ("Industrial Sewing Machines","Industrial-Sewing-Machines/26256/bn_16563205","industrial sewing(?: machin(?:es?|ery))?|commercial sewing machines?|工业缝纫机|工业用缝纫机"),
+    ("Cordless Drills","Cordless-Drills/184655/bn_7893682","cordless drills?|充电电钻|无线电钻"),
+    ("Angle Grinders","Angle-Grinders/42275/bn_7109852447","angle grinders?|角磨机"),
+    ("Air Compressors","Air-Compressors/30506/bn_2313588","air compressors?|空气压缩机|空压机"),
+    ("Power Tools","Power-Tools/3247/bn_2310272","power tools?|electric power tools?|电动工具"),
 )
 BY_CATEGORY = {name:(path,aliases) for name,path,aliases in CATEGORIES}
 BOARD = re.compile(r"^/(t|b)/([A-Za-z0-9%-]+/[1-9]\d{0,6}/bn_\d{4,14})/?$")
 PRODUCT = re.compile(r"^/p/(?:(?:[^/?#]+)/)?(\d{5,16})/?$")
 MACHINE_SCOPE = re.compile(r"(?:(?:physical )?(?:machines?|machinery|machineries|machine products?)|机器|机械|机械设备|机床)")
 INDUSTRIAL_SCOPE = re.compile(r"(?:(?:industrial|factory|manufacturing) (?:machines?|machinery|machineries|equipment)|工业(?:机器|机械|设备)|工厂设备)")
+HARDWARE_SCOPE = re.compile(r"(?:hardware|(?:hardware|workshop) (?:machines?|machinery|equipment|tools?)|五金(?:机械|设备|工具)?)")
+HARDWARE_CATEGORIES = ("Cordless Drills", "Angle Grinders", "Air Compressors", "CNC Metalworking Machining Centers & Milling Machines", "Commercial Laser Engraving Machines")
 FITNESS_SCOPE = re.compile(r"(?:(?:fitness|gym|exercise) (?:machines?|machinery|equipment)|健身(?:机器|机械|器材|设备))")
+ANALYSIS_TAIL = re.compile(
+    r"\b(?:and|then)\s+(?:(?:give|show|include|calculate|estimate|check)(?: me)?\s+)?(?:its|the)\s+"
+    r"(?=(?:complete\s+)?(?:price|profit|tax(?:es)?|shipping|(?:landed |import )?costs?|details|information)\b)", re.I)
 FUNCTION_WORDS = re.compile(
     r"\b(?:what(?:'s)?|whats|which|how|about|specifically|specif(?:y|ic)|can|could|would|you|please|tell|me|i|want|to|know|show|give|find|are|is|was|"
     r"has|have|had|does|do|a|an|the|of|and|among|in|on|for|from|by|at|now|currently|right|today|yesterday|"
     r"this|last|past|week|month|year|during|within|days?|ebay(?:\.com)?|u\.s\.?a?\.?|us|usa|united states|american|"
     r"best[ -]?sell(?:er(?:s)?|ing)|best|bestselling|single|number|no|one|top|first|rank(?:ed|s|ing)?|most|"
     r"highest|popular|sold|sale[s]?|sell(?:s|ing)?|buy|bought|purchased|product[s]?|items?|category|categories|"
-    r"marketplace|market|storefront|check|lists?|winners?|lead(?:s|ing)?|all|across|overall|globally)\b|#\s*\d+|\b\d+(?=\s|$)",
+    r"marketplace|market|storefront|website|webpage|site|check|lists?|winners?|lead(?:s|ing)?|all|across|overall|globally)\b|#\s*\d+",
     re.I)
 CHINESE_FILLER=re.compile(r"在|美国|易贝|亿贝|请问|请|告诉我|帮我|查询|查看|给我|是什么|什么|哪一个|哪个|哪种|有哪些|过去|目前|现在|今天|今日|最近|第一名?|榜首|销量最高|销量最好|卖得最好|卖得最多|最畅销|畅销榜|最热销|销量|畅销|销售|产品|商品|类目|分类|排行(?:榜)?|卖家|的|上")
 FOREIGN = re.compile(r"\b(?:china|chinese|uk|united kingdom|britain|germany|german|europe|australia|canada|japan|worldwide|global(?:ly)?)\b|中国|英国|全球|加拿大|日本|澳大利亚|德国",re.I)
@@ -48,6 +57,8 @@ PARTS=re.compile(r"\b(?:replacement|spare parts?|parts only|accessor(?:y|ies)|fo
 MACHINE_NAME = (r"sewing|serger|embroidery machine|quilting machine",r"espresso|cappuccino|coffee (?:machine|maker)|barista",
                 r"wash(?:ing[ -]machine|er)|laundry machine",r"milling|mill(?:/drill)?[ -]machine|machining center|cnc (?:mill|router)",
                 r"rowing|rower",r"engraver|laser (?:cut|engrav)",r"3d print",r"ice(?:-| )(?:maker|making|machine)")
+TOOL_NAME = {"Cordless Drills": r"drill", "Angle Grinders": r"grinder", "Air Compressors": r"compressor|inflator"}
+TOOL_PARTS = re.compile(r"\b(?:regulator|dipstick|grinding wheels?|discs? only|drill bits?|chuck|battery only|charger only)\b", re.I)
 ORDINAL=re.compile(r"\b(?:rank(?:ed)?|number|no\.?)\s*#?\s*(\d{1,3})\b|#\s*(\d{1,3})\b|第\s*(\d{1,3})\s*名?",re.I)
 CHALLENGE=re.compile(r"captcha|access denied|security measure|robot check|pardon our interruption|verify (?:you|your)|checking your browser|security verification",re.I)
 
@@ -64,14 +75,18 @@ def fixed_category(url):
 
 
 def category_scope(query,url=None):
-    text=str(query or "").splitlines()[0][:450] if query else ""
+    text=str(query or "")[:450]
     link=re.search(r"https?://[^\s<>]+",text)
     source=url or (link[0].rstrip("?.!,。") if link else "")
-    text=re.sub(r"https?://[^\s<>]+"," ",text)
+    text=re.sub(r"https?://[^\s<>]+"," ",text).strip()
+    text=text.splitlines()[0] if text else ""
+    text=ANALYSIS_TAIL.split(text,1)[0]
     text=re.sub(r"\b(?:when it comes to|in terms of|as (?:it )?relates to)\b"," ",text,flags=re.I)
     number=ORDINAL.search(text)
     rank=int(next(g for g in number.groups() if g)) if number else 1
-    normalized=words(FUNCTION_WORDS.sub(" ",CHINESE_FILLER.sub(" ",ORDINAL.sub(" ",text))))
+    subject=ORDINAL.sub(" ",text)
+    subject=re.sub(r"\btop[ -]+\d{1,3}\b"," ",subject,flags=re.I)
+    normalized=words(FUNCTION_WORDS.sub(" ",CHINESE_FILLER.sub(" ",subject)))
     result={"scopeKind":"unresolved","term":normalized,"categories":[],"market":"eBay US","requestedRank":rank}
     if not 1<=rank<=10:
         result["reason"]="The live category check supports published positions 1 through 10."
@@ -95,6 +110,8 @@ def category_scope(query,url=None):
         return {**result,"scopeKind":"category","categories":[chosen]}
     if INDUSTRIAL_SCOPE.fullmatch(normalized):
         return {**result,"scopeKind":"broad-machinery","categories":[CATEGORIES[i][0] for i in (3,5,12)]}
+    if HARDWARE_SCOPE.fullmatch(normalized):
+        return {**result,"scopeKind":"broad-machinery","categories":list(HARDWARE_CATEGORIES)}
     if FITNESS_SCOPE.fullmatch(normalized):
         return {**result,"scopeKind":"broad-machinery","categories":["Rowing Machines"]}
     if MACHINE_SCOPE.fullmatch(normalized):
@@ -134,13 +151,21 @@ def one(nodes,message):
     return found[0]
 
 
+def check_machine(name,title):
+    machine_type=next((MACHINE_NAME[i] for i,row in enumerate(CATEGORIES[:8]) if row[0]==name),None)
+    if name=="Industrial Sewing Machines":machine_type=MACHINE_NAME[0]
+    if name in TOOL_NAME:
+        machine_type=TOOL_NAME[name]
+        if TOOL_PARTS.search(title):
+            raise SourceError("The published entry is a hardware accessory or replacement part.")
+    if machine_type and (PARTS.search(title) or not re.search(machine_type,title,re.I)):
+        raise SourceError("The published entry did not identify a complete machine of the requested type. The whole-machine rank is unconfirmed.")
+
+
 def product_record(name,title,link,chart,locator,kind,rank,position):
     if not link or not 3<=len(title)<=300 or "\ufffd" in title or not title.strip():
         raise SourceError("The displayed product lacks a readable name or an exact eBay catalog record.")
-    machine_type=next((MACHINE_NAME[i] for i,row in enumerate(CATEGORIES[:8]) if row[0]==name),None)
-    if name=="Industrial Sewing Machines":machine_type=MACHINE_NAME[0]
-    if machine_type and (PARTS.search(title) or not re.search(machine_type,title,re.I)):
-        raise SourceError("The published entry did not identify a complete machine of the requested type. The whole-machine rank is unconfirmed.")
+    check_machine(name,title)
     return {"product":title,"productUrl":link,"category":name,"chartUrl":chart,"recordUrl":chart,"recordLocator":locator,
             "rank":rank if kind=="publisher-rank" else None,"position":position,"rankType":kind,"checkedAt":now(),
             "period":None,"metric":"Published eBay US category bestseller rank" if kind=="publisher-rank" else "Display order in eBay’s Best selling module",
