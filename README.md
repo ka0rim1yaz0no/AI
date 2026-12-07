@@ -167,3 +167,7 @@ node tests/economics-ui.mjs --isolated
 ```
 
 The UI checks use installed Chrome on this PC. On another system install a browser with `npx.cmd playwright install chromium`, or set `CHROME_PATH` to the Chrome executable. The main workflow suite starts an isolated server and database, simulates unavailable providers and a blocked listing, and captures desktop/mobile screenshots in `test-results`. See [the verification results](AISSISTLY-TESTS.md) for the distinction between controlled cases and live checks.
+
+The December 8 analyst update passed 24 prompts on the hosted app, 30 isolated browser workflows, and 303 backend tests. Three controlled benchmarks passed all 51 questions and 150 checks.
+
+Run `node tests/analyst-live.mjs` to repeat the hosted checks. The script uses separate sessions, deletes its test chats, and saves the results locally in `test-results/AISSISTLY-analyst-live.json`.
