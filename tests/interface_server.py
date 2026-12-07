@@ -16,6 +16,7 @@ import county_sales_cache
 import trend_roundup
 import ebay_auto
 import ebay_bestsellers
+import evidence_prices
 import investment_checks
 import research
 import site_crawl
@@ -72,6 +73,7 @@ def name_fixture(name):
 
 
 research.discover = delayed_lookup
+evidence_prices.discover = delayed_lookup
 research.open_source = listing
 research.exchange = unavailable
 research.federal_exchange = unavailable

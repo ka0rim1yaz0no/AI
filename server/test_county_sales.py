@@ -80,6 +80,14 @@ class CountySales(unittest.TestCase):
         for value in ("My Vodka order 750 mL", "Tito’s Handmade Vodka", "Water bottle 750 mL", "Smith phone 750 mL"):
             self.assertFalse(county.eligible(value))
 
+    def test_recent_exact_unavailable_catalog_price_remains_as_a_dated_reference(self):
+        catalog={**PRICE, ":updated_at":"2026-11-27T13:00:36.283Z", "totalinventory":"0"}
+        row=county.catalog_price(catalog,county.INVENTORY,STAMP,county.date(2026,12,7))
+        self.assertEqual((row["priceRole"],row["observationDate"],row["availabilityStatus"]),
+                         ("county-catalog-price","2026-11-27","reported-unavailable"))
+        self.assertFalse(row["useForCost"])
+        self.assertIsNone(county.catalog_price(catalog,county.INVENTORY,STAMP,county.date(2026,12,28)))
+
     def test_unpublished_or_conflicting_quantities_remain_unresolved(self):
         day = county.date(2026, 12, 7)
         future = {**SALE, "cal_month_num": "12"}

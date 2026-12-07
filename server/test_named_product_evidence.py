@@ -77,7 +77,8 @@ class NamedEvidence(unittest.TestCase):
             raise SourceError("The site returned HTTP 429.")
         stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
         with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("evidence_prices.fixed_record",side_effect=read) as probe, \
-             patch("ebay_auto.configured",return_value=False),patch("ebay_listings.open_html") as ebay_html:
+             patch("evidence_prices.discover",return_value=[]),patch("ebay_auto.configured",return_value=False), \
+             patch("ebay_listings.open_html") as ebay_html:
             dossier=ep.product_evidence({},MODEL,"CN_US",as_of=stamp,marketplace="eBay")
             repeat=ep.product_evidence({"productEvidence":dossier},MODEL,"CN_US",as_of=stamp,marketplace="eBay",refresh=True)
             ebay_html.assert_not_called()
@@ -86,7 +87,8 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual(repeat["observations"][0]["currency"],"SGD")
         self.assertIn("Product Research",dossier["nextStep"])
         self.assertEqual({a["sourceName"]:a["status"] for a in dossier["attempts"]},
-                         {"Huawei China purchase guide":"confirmed","XTECHZ+ Singapore":"confirmed","Giztop":"unavailable"})
+                         {"Huawei China purchase guide":"confirmed","XTECHZ+ Singapore":"confirmed","Giztop":"unavailable",
+                          "Public product-page discovery":"opened-no-match"})
         self.assertTrue(all(r["recordUrl"] and r["recordLocator"] and r["checkedAt"] and not r["useForCost"] for r in dossier["facts"]+dossier["observations"]))
 
     def test_ebay_manual_references_keep_exact_listing_and_private_text_local(self):
@@ -156,7 +158,9 @@ class NamedEvidence(unittest.TestCase):
              patch("site_crawl.pace"),patch("evidence_prices.discover_exact",return_value=[url]) as find, \
              patch("investment_checks.add_cost_checks",side_effect=lambda report,_:report):
             r=respond({"query":name,"direction":"CN_US"})
-        find.assert_called_once_with(name,"CN_US")
+        self.assertEqual(ep.subject_name(find.call_args.args[0]),name)
+        self.assertEqual(find.call_args.args[1],"CN_US")
+        self.assertTrue(find.call_args.kwargs["sales"])
         dossier=r["productEvidence"]
         self.assertEqual(dossier["observations"][0]["value"],"USD 24.95")
         delivery=next(row for row in dossier["facts"] if row["priceRole"]=="merchant-buyer-shipping")
@@ -204,6 +208,34 @@ class NamedEvidence(unittest.TestCase):
         self.assertTrue(any(attempt["sourceName"]=="Montgomery County Alcohol Beverage Services" and attempt["status"]=="unavailable"
                             for attempt in dossier["attempts"]))
         self.assertFalse(any("dated product-level sold count" in summary for summary in dossier["summary"]))
+
+    def test_any_identified_product_checks_exact_public_sales_in_both_trade_directions(self):
+        from test_site_crawl import Publisher, SHOP, html
+
+        stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
+        day=stamp[:10]
+        for name, route, country in (("Ruffwear Front Range Dog Harness", "CN_US", "US"),
+                                      ("Leifheit CleanTenso Steam Mop", "US_CN", "CN")):
+            with self.subTest(name=name,route=route):
+                subject={"name":name,"kind":"user-named"}
+                url=SHOP+"/pdp/50182"
+                wrong=SHOP+"/pdp/50187"
+
+                def listing(title, record, volume):
+                    item={"@type":"Product","name":title,"url":record,"sku":record.rsplit("/",1)[-1],
+                          "additionalProperty":{"@type":"PropertyValue","name":"Units sold","value":volume,
+                                                "periodStart":day,"periodEnd":day,"country":country}}
+                    return html(title,'<script type="application/ld+json">'+json.dumps(item)+'</script>')
+
+                publisher=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /",url:listing(name,url,13),
+                                     wrong:listing(name+" Replacement Pad",wrong,999)})
+                with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("evidence_prices.discover",return_value=[wrong,url]) as search, \
+                     patch("site_crawl.read_public",side_effect=publisher),patch("site_crawl.pace"), \
+                     patch("ebay_auto.configured",return_value=False):
+                    report=ep.product_evidence({},subject,route,as_of=stamp)
+                self.assertEqual(search.call_count,2)
+                actual=[(r["recordUrl"],r["country"],r["quantity"]) for r in report["facts"] if r["priceRole"]=="merchant-reported-sold-units"]
+                self.assertEqual(actual,[(url,country,13)])
 
     def test_saved_county_sales_keep_original_check_with_a_fresh_price(self):
         import county_sales

@@ -88,3 +88,67 @@ class ProductPromptResearch(unittest.TestCase):
             with patch("conversation.interpret_name",side_effect=AssertionError("Unexpected model call")):
                 result=self.ask(name,messages=[{"role":"user","content":"Think about a product for resale."}])
             self.assertEqual(result["productEvidence"]["subject"],name)
+
+    def test_unknown_bare_product_uses_local_identity_in_an_existing_chat(self):
+        name="Northline Trail Torch PX-38"
+        messages=[{"role":"user","content":"I need to compare some examples."}]
+        with patch("conversation.known_product_name",return_value=False), \
+             patch("conversation.interpret_name",return_value=("product","A portable torch.")) as interpret:
+            result=self.ask(name,messages=messages,direction="US_CN")
+        interpret.assert_called_once_with(name)
+        self.assertEqual(result["productEvidence"]["subject"],name)
+        self.assertEqual((result["investmentContext"]["selected"],result["direction"]),(0,"US_CN"))
+
+    def test_direct_sales_count_accepts_an_exact_name(self):
+        query="How many units did DeWalt DCD791 sell?"
+        result=self.ask(query)
+        self.assertEqual(result["productEvidence"]["subject"],"DeWalt DCD791")
+        self.assertEqual(result["investmentContext"]["selected"],0)
+        self.assertIn("did not establish a dated sales count for DeWalt DCD791",result["answer"])
+
+    def test_dated_sales_keep_their_own_market_and_period(self):
+        row={"label":"County cases sold","status":"sourced","priceRole":"county-reported-sold-units",
+             "value":"45.33 cases","periodStart":"2026-11-01","periodEnd":"2026-11-30",
+             "recordUrl":"https://data.montgomerycountymd.gov/resource/county-sales.json?code=35181",
+             "recordLocator":"November cases for 35181"}
+        dossier={"observations":[],"facts":[row],"summary":[],"attempts":[]}
+        with patch("evidence_prices.product_evidence",return_value=dossier):
+            result=self.ask("How many units did Smirnoff Vodka 750ml sell on eBay today?")
+        self.assertIn("did not establish a dated sales count",result["answer"])
+        self.assertEqual(result["productEvidence"]["facts"],[row])
+
+    def test_direct_sales_followup_refreshes_stale_dossier_and_keeps_the_exact_variant(self):
+        from datetime import datetime, timezone
+        stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
+        product={"name":"Northline Trail Torch PX-38","kind":"user-confirmed photo candidate","sku":"PX38-W",
+                 "productUrl":"https://torch.example/products/northline-px38-white"}
+        row={"label":"Merchant-reported units sold","value":"3","status":"sourced","priceRole":"merchant-reported-sold-units",
+             "recordUrl":product["productUrl"],"recordLocator":"Offer.sales","periodStart":"2025-01-01","periodEnd":"2025-01-31",
+             "checkedAt":stamp}
+        dossier={"subject":product["name"],"checkedAt":stamp,"facts":[row],"summary":[],"attempts":[],"observations":[]}
+        state={"candidates":[product],"selected":0,"destination":"China","chatDirection":"US_CN",
+               "channel":None,"fields":{},"dossier":{**dossier,"checkedAt":"2020-01-01T00:00:00Z"}}
+        previous={"investmentContext":state,"kind":"trade","direction":"US_CN"}
+        with patch("evidence_prices.product_evidence",return_value=dossier) as lookup:
+            refreshed=self.ask("How many units did it sell?",previous,direction="US_CN")
+            repeat=self.ask("And what's the sold count?",refreshed,direction="US_CN")
+        lookup.assert_called_once()
+        self.assertEqual(lookup.call_args.args[1:3],(product,"US_CN"))
+        self.assertTrue(lookup.call_args.kwargs["refresh"])
+        self.assertIn("published sales figures",repeat["answer"])
+        self.assertEqual(repeat["productEvidence"]["facts"],[row])
+
+    def test_direct_merchant_listing_runs_the_same_product_evidence_flow(self):
+        from test_site_crawl import Publisher, SHOP, html
+        import json
+
+        url=SHOP+"/products/pine-lantern"
+        sku={"@context":"https://schema.org","@type":"Product","name":"Pine lantern NL-42","sku":"NL-42","url":url}
+        publisher=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /",
+                             url:html(sku["name"],'<script type="application/ld+json">'+json.dumps(sku)+'</script>')})
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("site_crawl.read_public",side_effect=publisher), \
+             patch("site_crawl.pace"),patch("evidence_prices.product_evidence",return_value={"observations":[],"facts":[]}) as lookup:
+            report=self.ask("How many units were sold? "+url)
+        product=report["investmentContext"]["candidates"][0]
+        self.assertEqual((product["name"],product["sku"]),(sku["name"],sku["sku"]))
+        self.assertEqual(lookup.call_args.args[1],product)

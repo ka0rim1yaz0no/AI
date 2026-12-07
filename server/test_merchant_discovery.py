@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from evidence_prices import acceptable_model, discover_exact, merchant_search_identity, merchant_url, supplemental_search_identity
+from evidence_prices import acceptable_model, discover_exact, merchant_search_identity, merchant_url, sales_search_identity
 
 
 class MerchantDiscovery(unittest.TestCase):
@@ -37,14 +37,28 @@ class MerchantDiscovery(unittest.TestCase):
         target="https://www.robotshop.com/products/pololu-4975"
         with patch("evidence_prices.discover",return_value=[target,"https://pololu.com/product/4975",
                    "https://www.ebay.com/itm/123456789012"]) as search:
-            self.assertEqual(discover_exact("Pololu 4975",excluded_hosts=("www.pololu.com",)),[target])
+            self.assertEqual(discover_exact("Pololu 4975",excluded_hosts=("www.pololu.com",),sales=True),[target])
         self.assertTrue(all('"Pololu" "4975"' in call.args[0] and "-site:pololu.com" in call.args[0]
                             for call in search.call_args_list))
 
-    def test_supplemental_search_rejects_category_only_requests(self):
-        for name in ("Vodka 750ml", "Bourbon Whiskey 750ml", "tomato pasta sauce", "Cotton tote bag"):
+    def test_general_discovery_needs_a_product_and_keeps_private_fields_local(self):
+        for name in ("Alice Smith", "Private package 4313"):
             with self.subTest(name=name):
-                self.assertFalse(supplemental_search_identity(name))
+                self.assertFalse(sales_search_identity(name))
+        for name in ("Leifheit CleanTenso", "Ruffwear Front Range Dog Harness", "Speedo Vanquisher 2.0"):
+            self.assertEqual(sales_search_identity({"name":name,"kind":"user-named"}),f'"{name}"')
+        for name in ("Quote 1234 for Leifheit", "Leifheit Alice@example.test", "Leifheit 415 555 0199", "My supplier address"):
+            self.assertFalse(sales_search_identity({"name":name,"kind":"user-named"}))
+
+    def test_discovery_preserves_a_sales_lead_from_an_unknown_brand_in_either_market(self):
+        product={"name":"Ruffwear Front Range Dog Harness","kind":"user-named"}
+        price="https://example.com/products/ruffwear-front-range-dog-harness"
+        sale="https://example.net/pdp/9784"
+        for route,lang,sales_term in (("CN_US","en-US","units sold"),("US_CN","zh-CN","销量")):
+            with self.subTest(route=route),patch("evidence_prices.discover",side_effect=lambda q,_:[sale] if sales_term in q else [price]) as search:
+                self.assertEqual(discover_exact(product,route,sales=True),[sale,price])
+                self.assertEqual(search.call_count,2)
+                self.assertTrue(all(call.args[1]==lang and '"Ruffwear Front Range Dog Harness"' in call.args[0] for call in search.call_args_list))
 
     def test_search_route_and_merchant_access_guards(self):
         with patch("evidence_prices.discover",return_value=[]) as search:
@@ -70,3 +84,5 @@ class MerchantDiscovery(unittest.TestCase):
         self.assertFalse(acceptable_model("DeWalt DCD791","DeWalt DCD791 Replacement Motor",identifiers=("DCD791",)))
         self.assertFalse(acceptable_model("DeWalt DCD791 2-pack","DeWalt DCD791 Drill 3-pack"))
         self.assertFalse(acceptable_model("Sony WH-1000XM5 Black","Sony WH-1000XM5 Silver"))
+        self.assertTrue(acceptable_model("Leifheit 51000","Cordless Window Vacuum",published_brand="Leifheit",published_codes=("51000",)))
+        self.assertFalse(acceptable_model("Leifheit 51000","Cordless Window Vacuum 2-pack",published_brand="Leifheit",published_codes=("51000",)))

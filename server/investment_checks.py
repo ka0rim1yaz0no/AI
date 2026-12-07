@@ -5,12 +5,14 @@ import http.client
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import unescape
 from urllib.parse import urlsplit
 
 from reference_checks import federal_exchange, reference_plan, vat_provision
+from site_products import amount_key, boundary
 from sources import SourceError, exact_tariff_line, now, read_public
 
 
@@ -21,6 +23,149 @@ HTS_NUMBER = re.compile(r"\b(?:HTS(?:US)?|HS)(?:\s+(?:code|line|heading))?\s*[:#
 IMPORT_TAX = re.compile(r"\b(?:import tax(?:es)?|tax(?:es)?|customs (?:charges|duty)|dut(?:y|ies)|VAT|tariffs?)\b|关税|增值税|进口税",re.I)
 _locks = {key: threading.Lock() for key in ("fx", "ebay")}
 _records = {}
+
+MARKETS = {"USA": ("USD", {"US", "USA", "UNITED STATES"}),
+           "China": ("CNY", {"CN", "CHN", "CHINA", "MAINLAND CHINA"})}
+BREAK_EVEN = "Break-even ceiling at the observed price"
+REMAINING_ALLOWANCE = "Remaining cost allowance at the observed price"
+UPFRONT_FIELDS = {"quantity", "unitPrice", "fx", "freight", "insurance", "entryChargeTotal", "entryChargeQuantity",
+                  "fees", "dutyRate", "additionalRate", "taxRate", "moq", "tierMin", "tierMax"}
+
+
+def market_offer(row, records, currency, markets, as_of):
+    """Verify the dated offer basis for an illustrative resale scenario."""
+    role = row.get("priceRole")
+    catalog = role == "county-catalog-price"
+    if role not in ("merchant-retail-ask", "county-retail-ask", "county-catalog-price") and not (
+        role == "ebay-browse-observation" and row.get("label") == "Asking price"
+    ):
+        return None
+    if row.get("status") != "sourced" or row.get("currency") != currency or not all(
+        row.get(key) for key in ("recordUrl", "recordLocator", "variant", "unit")
+    ):
+        return None
+    try:
+        url = urlsplit(row["recordUrl"])
+        if url.scheme != "https" or not url.hostname or not url.path.strip("/") or url.username or url.password:
+            return None
+    except ValueError:
+        return None
+    observed, checked = (boundary(row.get(key), end=True) for key in ("observationDate", "checkedAt"))
+    if not observed or not checked or not -5 <= (as_of-checked).total_seconds()/60 <= 24*60:
+        return None
+    if not 0 <= (as_of.date()-observed.date()).days <= (30 if catalog else 7):
+        return None
+    starts, ends = boundary(row.get("effectiveDate")), boundary(row.get("expiresAt"), end=True)
+    if row.get("effectiveDate") and (not starts or starts > as_of) or row.get("expiresAt") and (not ends or ends < as_of):
+        return None
+    if not catalog and row.get("availabilityStatus") in ("out-of-stock", "not-reconfirmed", "reported-unavailable"):
+        return None
+
+    country = str(row.get("country") or "").upper()
+    delivery = None
+    if not country:
+        # A shipping destination on the same variant establishes a buyer market.
+        delivery = next((item for item in records if item.get("priceRole") == "merchant-buyer-shipping"
+                         and item.get("status") == "sourced" and item.get("recordUrl") == row["recordUrl"]
+                         and item.get("variant") == row["variant"] and item.get("sku") == row.get("sku")
+                         and str(item.get("country") or "").upper() in markets), None)
+        country = str((delivery or {}).get("country") or "").upper()
+    if country not in markets:
+        return None
+
+    value = str(row.get("value") or "")
+    number = re.fullmatch(r"(?:USD|CNY) ([0-9]{1,12}(?:\.[0-9]{1,8})?|[0-9]{1,3}(?:,[0-9]{3}){1,3}(?:\.[0-9]{1,8})?)", value)
+    amount = amount_key(number[1].replace(",", "")) if number and value.startswith(currency+" ") else None
+    if amount is None or amount <= 0 or row.get("quantity") not in (None, 1, "1"):
+        return None
+    return catalog, observed, checked, amount, country, delivery, row
+
+
+def usable_upfront_subtotal(report, as_of):
+    state = report.get("investmentContext") or {}
+    if state.get("quoteBlocker") or state.get("shipmentChargeBlocks") or "unitPrice" not in report.get("inputSources", {}):
+        return None
+    candidates = [row for section in report.get("sections", []) if section.get("title") == "Scenario calculations"
+                  for row in section.get("items", [])
+                  if row.get("label") in ("Known upfront subtotal", "Projected landed cash cost")
+                  and row.get("status") == "calculated" and row.get("source") == "Scenario calculation"
+                  and row.get("checkedAt") == report.get("checkedAt") and row.get("unit") == "USD" and row.get("formula")]
+    if len(candidates) != 1:
+        return None
+    row = candidates[0]
+    amount = re.fullmatch(r"USD (\d+(?:,\d{3})*\.\d{2})", str(row.get("value") or ""))
+    if not amount:
+        return None
+    from evidence import annotate_report
+
+    # Reuse the report's evidence audit before relying on a subtotal derived from order inputs.
+    reviewed = annotate_report(deepcopy(report), as_of=as_of)
+    excluded = {item.get("field") for item in reviewed.get("sourceQuality", {}).get("excludedInputs", [])}
+    excluded.update(item.get("field") for item in reviewed.get("evidenceConflicts", []) if item.get("material", True))
+    if excluded & UPFRONT_FIELDS or "unitPrice" not in reviewed.get("inputSources", {}):
+        return None
+    return Decimal(amount[1].replace(",", "")), row
+
+
+def add_market_break_even(report):
+    """Add a source-linked cost ceiling without setting price, charge or profit inputs."""
+    state = report.get("investmentContext") or {}
+    inputs = report.get("economicInputs") or {}
+    fields = state.get("fields") or {}
+    market = MARKETS.get(state.get("destination"))
+    if not market or state.get("goal") == "landed-cost" or "sellingPrice" in inputs or "sellingPrice" in fields:
+        return report
+    as_of = boundary(report.get("checkedAt"))
+    quantity = amount_key(inputs.get("quantity"))
+    count = amount_key(inputs.get("sellable")) if "sellable" in inputs else quantity
+    if not as_of or quantity is None or count is None or not 1 <= count <= quantity <= 999_999_999:
+        return report
+    if count != count.to_integral_value() or quantity != quantity.to_integral_value():
+        return report
+    if "sellable" in fields and "sellable" not in inputs:
+        return report
+    count = int(count)
+    evidence = report.get("productEvidence") or {}
+    records = [*evidence.get("observations", []), *evidence.get("facts", [])]
+    currency, markets = market
+    eligible = [record for row in records if (record := market_offer(row, records, currency, markets, as_of))]
+    if not eligible:
+        return report
+    catalog, _, _, price, country, delivery, record = max(eligible, key=lambda item: (not item[0], item[1], item[2]))
+    total = price * count
+
+    def money(number):
+        decimals = max(2, -number.normalize().as_tuple().exponent)
+        return f"{currency} {number:,.{decimals}f}"
+
+    observed = record["observationDate"][:10]
+    label = "dated catalog price" if catalog else "observed asking price"
+    assumption = f"If {'1 listed unit sells' if count == 1 else f'{count:,} listed units sell'} at {money(price)} each"
+    formula = f"{count:,} × {money(price)} = {money(total)}"
+    terms = (f"{assumption}, total costs cannot exceed {money(total)} to break even. "
+             f"This uses the {label} from {observed}. The ceiling covers goods, freight, import charges and selling costs. "
+             "Actual proceeds and individual costs remain unknown.")
+    if delivery:
+        terms += " The same product record publishes delivery to this buyer market."
+    conditions = " ".join(filter(None, (terms, f"Source unit: {record['unit']}.", record.get("conditions"))))
+    scenario = {**record, "label": BREAK_EVEN, "priceRole": "market-break-even", "value": money(total),
+                "amount": str(total), "country": country, "quantity": count, "unit": "total order cost ceiling",
+                "status": "calculated", "displayOnly": True, "useForCost": False, "actionablePrice": False,
+                "formula": formula, "conditions": conditions}
+    figures = [scenario]
+    allowance_note = ""
+    if currency == "USD" and (upfront := usable_upfront_subtotal(report, as_of)):
+        subtotal, row = upfront
+        allowance = total-subtotal
+        allowance_note = (f"After the stated {money(subtotal)} in upfront costs, {money(allowance)} remains for selling fees "
+                          "and other charges outside that subtotal." if allowance >= 0 else
+                          f"The stated upfront costs exceed that ceiling by {money(-allowance)} before selling fees and other remaining charges.")
+        figures.append({**scenario, "label": REMAINING_ALLOWANCE, "value": money(allowance), "amount": str(allowance),
+                        "unit": "remaining allowance per order", "formula": f"{money(total)} − {money(subtotal)} = {money(allowance)}",
+                        "conditions": f"{terms} {allowance_note} {row['label']}: {row['formula']}."})
+    report.setdefault("sections", []).append({"title": "Automatic break-even scenario", "items": figures})
+    report["answer"] = "\n\n".join(filter(None, (report.get("answer"), terms, allowance_note)))
+    return report
 
 
 def plain(fragment):

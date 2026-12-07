@@ -7,6 +7,82 @@ from sources import SourceError
 
 
 class CostChecks(unittest.TestCase):
+    def market_report(self, *records, quantity=1, destination="USA"):
+        return {"checkedAt":"2026-12-08T10:00:00Z", "description":"Packing cube", "answer":"Existing analysis.",
+                "investmentContext":{"goal":"profit","destination":destination}, "economicInputs":{"quantity":quantity},
+                "productEvidence":{"facts":list(records)}}
+
+    def test_recent_county_catalog_price_supports_a_source_linked_ceiling(self):
+        row={"priceRole":"county-catalog-price","status":"sourced","checkedAt":"2026-12-08T10:00:01+00:00",
+             "observationDate":"2026-11-29","country":"US","currency":"USD","value":"USD 12.99",
+             "variant":"Packing cube","unit":"listed package","availabilityStatus":"out-of-stock",
+             "recordUrl":"https://catalog.example/item/123","recordLocator":"Item 123 · catalog price"}
+        report=checks.add_market_break_even(self.market_report(row,quantity=3))
+        figure=report["sections"][0]["items"][0]
+        self.assertEqual(figure["label"],checks.BREAK_EVEN)
+        self.assertEqual(figure["value"],"USD 38.97")
+        self.assertEqual(figure["formula"],"3 × USD 12.99 = USD 38.97")
+        self.assertEqual(figure["recordUrl"],row["recordUrl"])
+        self.assertEqual(figure["observationDate"],row["observationDate"])
+        self.assertEqual(report["economicInputs"],{"quantity":3})
+        self.assertIn("If 3 listed units sell",report["answer"])
+        self.assertIn("dated catalog price",report["answer"])
+        self.assertFalse(figure["useForCost"])
+
+    def test_exact_offer_delivery_can_establish_market_but_currency_alone_cannot(self):
+        offer={"priceRole":"merchant-retail-ask","status":"sourced","checkedAt":"2026-12-08T10:00:00Z",
+               "observationDate":"2026-12-08","currency":"USD","value":"USD 19.95","variant":"Packing cube",
+               "unit":"listed offer","sku":"135","recordUrl":"https://store.example/products/packing-cube",
+               "recordLocator":"Product.Offer.price"}
+        matching={**offer,"priceRole":"merchant-buyer-shipping","country":"US"}
+        for candidate in (offer,{**offer,"country":"CA"},{**matching,"sku":"136"},
+                          {**matching,"variant":"Packing cube 2-pack"}):
+            self.assertNotIn("sections",checks.add_market_break_even(self.market_report(offer,candidate)))
+        report=checks.add_market_break_even(self.market_report(offer,matching))
+        self.assertEqual(report["sections"][0]["items"][0]["value"],"USD 19.95")
+        self.assertNotIn("sections",checks.add_market_break_even(self.market_report(offer,matching,destination="China")))
+
+    def test_unverified_stale_or_expired_offer_cannot_support_a_ceiling(self):
+        current={"priceRole":"merchant-retail-ask","status":"sourced","checkedAt":"2026-12-08T10:00:00Z",
+                 "observationDate":"2026-12-08","country":"US","currency":"USD","value":"USD 18.50",
+                 "variant":"Packing cube","unit":"listed item","recordUrl":"https://store.example/products/cube",
+                 "recordLocator":"Product.Offer.price"}
+        for changed in ({"status":"unverified"},{"observationDate":"2026-11-28"},{"expiresAt":"2026-12-07"},
+                        {"checkedAt":"2026-12-06T10:00:00Z"},{"value":"USD 0.00"},{"quantity":2}):
+            with self.subTest(changed=changed):
+                self.assertNotIn("sections",checks.add_market_break_even(self.market_report({**current,**changed})))
+        declared=self.market_report(current)
+        declared["economicInputs"]["sellingPrice"]=28
+        self.assertNotIn("sections",checks.add_market_break_even(declared))
+
+    def test_valid_upfront_subtotal_sets_a_conditional_allowance(self):
+        current={"priceRole":"merchant-retail-ask","status":"sourced","checkedAt":"2026-12-08T10:00:00Z",
+                 "observationDate":"2026-12-08","country":"US","currency":"USD","value":"USD 18.50",
+                 "variant":"Packing cube","unit":"listed item","recordUrl":"https://store.example/products/cube",
+                 "recordLocator":"Product.Offer.price"}
+
+        def estimate(valid_until):
+            report=self.market_report(current)
+            report.update(kind="trade",direction="CN_US")
+            basis={"label":"Supplier cost per purchased unit","status":"user-provided","value":"USD 12.00",
+                   "unit":"item","currency":"USD","validUntil":valid_until,"checkedAt":report["checkedAt"]}
+            subtotal={"label":"Known upfront subtotal","status":"calculated","value":"USD 17.00","unit":"USD",
+                      "formula":"USD 12.00 goods + USD 5.00 freight","source":"Scenario calculation","checkedAt":report["checkedAt"]}
+            report["economicInputs"].update(unitPrice=12.0,freight=5.0)
+            report["inputSources"]={"unitPrice":basis}
+            report["sections"]=[{"title":"Quoted scenario inputs","items":[basis]},
+                                {"title":"Scenario calculations","items":[subtotal]}]
+            return checks.add_market_break_even(report)
+
+        report=estimate("2026-12-09")
+        _, allowance = report["sections"][-1]["items"]
+        self.assertEqual(allowance["label"],checks.REMAINING_ALLOWANCE)
+        self.assertEqual(allowance["value"],"USD 1.50")
+        self.assertEqual(allowance["formula"],"USD 18.50 − USD 17.00 = USD 1.50")
+        self.assertIn("selling fees and other charges",allowance["conditions"])
+        self.assertNotIn("sellingPrice",report["economicInputs"])
+        self.assertEqual(len(estimate("2026-12-07")["sections"][-1]["items"]),1)
+
     def test_order_charge_is_parsed_from_the_visible_record(self):
         text = "For orders $10.00 or less the per order fee is $0.30, for orders over $10.00 the per order fee is $0.40."
         with patch.object(checks,"read_public",return_value=(checks.SELLER_FEES,"<p>"+text+"</p>")):

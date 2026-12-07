@@ -407,7 +407,7 @@ class ProductInvestment(unittest.TestCase):
         with patch("evidence_prices.product_evidence",return_value=dossier) as lookup:
             initial=ask(NAMED+" on ebay")
             self.assertEqual(lookup.call_count,1)
-            self.assertEqual(lookup.call_args.args[1:3],("Huawei Mate 60 Pro","CN_US"))
+            self.assertEqual(lookup.call_args.args[1:3],({"name":"Huawei Mate 60 Pro","kind":"user-named"},"CN_US"))
             self.assertEqual(lookup.call_args.kwargs["marketplace"],"eBay")
             second=ask("Quantity: 40",initial)
             self.assertEqual(lookup.call_count,1)

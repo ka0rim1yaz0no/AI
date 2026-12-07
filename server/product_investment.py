@@ -1,6 +1,6 @@
 """Turn an identified product and explicitly scoped quotes into an import estimate."""
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from product_grounding import result
@@ -863,24 +863,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         if fee is None or fulfillment is None:missing.append("selling fee percentage and fixed fulfillment cost per sale" if fee is None and fulfillment is None else "selling fee percentage" if fee is None else "fixed fulfillment cost per sale")
         if sold is None:missing.append("expected units sold")
         if missing_fixed_fee or basis.get("flatFee") and flat is None:missing.append("confirmed flat selling fee per sale")
-    if first_look and "unitPrice" not in basis:
-        if q is None:
-            lines.append("计划订购多少件？如果已有供应商报价，也请发来。" if zh else
-                         "How many units are you considering? If you already have a supplier quote, send it along.")
-        else:
-            unit="unit" if q==1 else "units"
-            lines.append(f"请发订购 {q:,} 件的供应商报价，并注明币种和包含的运费。" if zh else
-                         f"If you have a supplier quote for {q:,} {unit}, send it with the currency and any shipping included.")
-    elif assumed_quantity and len(fields)==1:
-        if cost_only:
-            lines.append("请提供对应规格的供应商单价及币种，以及已包含的运费。到岸成本为货款、国际运保费及进口税费之和。" if zh else
-                         "Start with the supplier’s unit quote for the exact variant, including currency and shipping terms. Landed cost equals goods plus international freight, insurance and applicable import charges.")
-        else:
-            lines.append("请提供具体规格和成色、供应商单价及币种，以及目标市场同规格的预计售价。扣除销售手续费、履约费用和目标利润后，可算出每件可承受的到岸成本。" if zh else
-                         "Send the exact variant and condition, supplier quote and expected selling price"+(f" on {channel}" if channel else "")+". Those establish the goods cost and the maximum you can spend on freight, import charges and selling fees before breaking even.")
-    elif missing:
-        lines.append(("请补充尚缺的输入（已包含或确认为零的项目请注明）：" if zh else
-                      "To finish the estimate, provide ") + ", ".join(dict.fromkeys(missing)) + ("。" if zh else ". Mark charges as included or zero only when your quote confirms it."))
+    if missing and not first_look and not (assumed_quantity and len(fields)==1):
+        lines.append(("其余未计入的项目：" if zh else "Costs and sales inputs still unresolved — ") + ", ".join(dict.fromkeys(missing)) + ("。" if zh else "."))
     inputs["currency"]="USD"
     sections=([{"title":"Quoted scenario inputs","items":supplied}] if supplied else [])+([{"title":"Scenario calculations","items":calculations}] if calculations else [])
     link=product.get("recordUrl")
@@ -889,13 +873,19 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
                   "checkedAt":product.get("checkedAt"),"status":"sourced","conditions":"Identification from the selected record. Supplier and selling prices require separate evidence."}
         sections.insert(0,{"title":"Product identity","items":[identity_row]})
     dossier=state.get("dossier")
-    new_check=not dossier or payload.get("_freshSources")
+    refresh=bool(payload.get("_freshSources"))
+    if dossier and payload.get("_salesLookup") and not refresh:
+        from site_products import boundary
+
+        earlier, current=boundary(dossier.get("checkedAt")),boundary(stamp)
+        refresh=not earlier or not current or not timedelta(0)<=current-earlier<=timedelta(hours=1)
+    new_check=not dossier or refresh
     if new_check:
         from evidence_prices import product_evidence
         context={**(previous or {}),"direction":route,"productCandidates":[product]}
         if context.get("websiteScan") and not any(identity(r.get("name"))==identity(name) for r in context["websiteScan"].get("products",[])):
             context.pop("websiteScan")
-        dossier=product_evidence(context,name,route,quantity=q,as_of=stamp,marketplace=channel,refresh=bool(payload.get("_freshSources")))
+        dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh)
     state["dossier"]=dossier
     price_rows=dossier.get("observations",[])
     if dossier.get("facts"):sections.append({"title":"Product and market evidence","items":dossier["facts"]})
@@ -910,20 +900,18 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     state["observations"]=price_rows
     if new_check or re.search(r"\b(?:base price|asking price|shipping (?:costs?|fees?|rates?)|sold counts?)\b|标价|运费|销量",payload.get("query",""),re.I):
         lines[1:1]=[str(line) for line in (dossier.get("summary") or []) if line]
-    if new_check:
-        if channel=="eBay" and not cost_only and sale is None and dossier.get("nextStep"):lines.append(dossier["nextStep"])
     guidance=handset_checks(name,destination)
     if guidance:
         sections.append({"title":"Model and shipment checks","items":guidance})
         if new_check:
             lines.append("购买前请核对该版本的 FCC ID 和现行准入状态，并取得电池型号对应的 UN 38.3 测试摘要及承运人确认。" if zh else
-                         "Before buying, verify US import and resale eligibility for this exact handset and FCC ID. Ask the supplier for the battery’s UN 38.3 test summary and a carrier quote for the packed shipment.")
-    next_step="Verify the quantity-matched supplier quote and shipment-specific import charges." if cost_only else "Verify the dated quote, sale assumptions and import charges for the same SKU."
+                         "Check US import and resale eligibility for the exact handset variant and FCC ID. The shipment also needs the battery’s UN 38.3 test summary and applicable carrier terms.")
+    next_step="The total depends on product acquisition and shipment charges for this order." if cost_only else "The result depends on the available price, shipment charges and selling costs for this item."
     report=result({**payload,"direction":route},title,"\n\n".join(lines),sections,stamp,next_step,inputs,bindings)
     report["sources"]=[{"url":r["recordUrl"],"title":r["label"],"evidenceRole":"record","recordLocator":r["recordLocator"],"checkedAt":r.get("checkedAt")} for s in sections for r in s["items"] if r.get("status")=="sourced" and r.get("recordUrl") and r.get("recordLocator")]
     report["sources"].extend({"url":r["source"],"title":r["label"],"evidenceRole":"guidance","recordLocator":r["recordLocator"]} for r in guidance)
     state["chatDirection"]=payload["direction"]
-    from investment_checks import add_cost_checks
+    from investment_checks import add_cost_checks, add_market_break_even
     report.update(investmentContext=state,productEvidence=dossier,productCandidates=[product],description=name)
     from evidence_prices import ebay_host, ebay_references
 
@@ -941,6 +929,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         report.setdefault("referenceChecks",[]).extend(check for check in carrier_checks if check.get("shippingModes"))
         report.setdefault("referenceTopics",[]).append("shipping-fees")
     report=add_cost_checks(report,payload)
+    if not cost_only:
+        report=add_market_break_even(report)
     if postage and postage.get("attempts"):
         report.setdefault("costSourceChecks",[]).extend(postage["attempts"])
     target=val("target")

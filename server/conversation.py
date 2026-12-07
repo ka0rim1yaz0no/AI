@@ -43,6 +43,21 @@ MARKET_PRICE = re.compile(r"\b(?:sells? for|retails? (?:for|at)|current (?:retai
 PRICE_FIGURE = re.compile(r"(?:[$¥￥£€]|\b(?:USD|CNY|RMB|EUR|GBP|CAD|AUD|JPY)\s*)\s*\d+(?:[.,]\d+)*|\b(?:\d+(?:[.,]\d+)*|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)\s*(?:dollars?|yuan|bucks|euros?|pounds?|yen|元|美元|人民币)|(?:\d+|[一二三四五六七八九十百千万]+)元(?:/件)?",re.I)
 PROVE = re.compile(r"\b(?:prove|proof|verif(?:y|ied)|confirm(?:ed)?|fact[- ]?check|really|true|correct|says?|claims?|supposedly|right\b|evidence that)\b|证明|证实|核实|真的吗|是真的吗|据说|声称|属实",re.I)
 VOLUME_QUESTION = re.compile(r"\bhow many\b.{0,80}\b(?:sold|sell|purchased|bought)\b|\b(?:actual|exact|real|verified) (?:sales|sales volume|units sold)\b|实际销量|卖了多少|销量是多少",re.I)
+SALES_REQUESTS = tuple(re.compile(pattern,re.I) for pattern in (
+    r"^how many\s+(?:(?:units|pieces|items|cases)\s+)?(?:did|has|have|had)\s+(.+?)\s+(?:sell|sold|move|moved)\b",
+    r"^how many\s+(?:(?:units|pieces|items|cases)\s+)?(?:were|have been)\s+sold\b(?:\s+of\s+(.+))?",
+    r"^how many\s+(.+?)\s+(?:(?:was|were|has been|have been)\s+)?(?:sold|sell)\b",
+    r"^(?:what(?:'s| is| was) (?:the )?|(?:can you )?(?:find|show(?: me)?|check|look up|tell me) (?:the )?)?"
+    r"(?:(?:actual|verified|exact|latest) )?(?:sold count|units sold|(?:product )?sales (?:count|volume))\b(?:\s+(?:for|of)\s+(.+))?",
+    r"^(.+?)(?:的)?(?:实际销量|卖了多少(?:件|个)?|销量是多少)",
+))
+SALES_SCOPE = re.compile(
+    r"\s+(?:(?:on|via|through)\s+(?:the\s+)?(?:eBay|Amazon|Etsy|Walmart|Shopify|JD|Taobao|Tmall)\b|"
+    r"(?:in|for)\s+(?:the\s+)?(?:China|U\.?S(?:\.?A)?\.?|United States|mainland China)\b|"
+    r"(?:as of |during )?(?:today|this (?:week|month|year)|last (?:week|month|year)|(?:the )?past \d+ days|so far)\b|"
+    r"(?:from|between)\s+\d{4}-\d{2}-\d{2}\b)",re.I)
+SALES_CONTEXT = re.compile(r"(?:(?:this|that|the|selected|chosen)\s+(?:one|item|product|model)|it|they|units|pieces|items|cases|这款|那款|该产品|这件商品|它)",re.I)
+DATED_SALES_ROLES = {"merchant-reported-sold-units","county-reported-sold-units","municipal-sold-lots"}
 PRODUCT_LOOKUP = re.compile(r"^(?:(?:please|can you|could you)\s+)*(?:analy[sz]e|research)\s+(?:(?:the )?product\s+)?(.+)$|^(?:请)?(?:分析|调研)(?:一下)?\s*(?:商品|产品)?\s*(.+)$",re.I)
 EBAY_PRODUCT_LOOKUP = re.compile(
     r"^(?:(?:please|can you|could you)\s+)*(?:check|find|look up|show me|what(?:'s| is| are))\s+(?:the\s+)?"
@@ -390,6 +405,74 @@ def product_look(payload, previous, product, identification="", category=None):
     return result
 
 
+def sales_request_match(query):
+    normalized=re.sub(r"^(?:(?:and|so)[, ]+)?(?:please\s+)?", "", query.strip().replace("’","'"), flags=re.I)
+    return next((record for pattern in SALES_REQUESTS if (record:=pattern.search(normalized))),None)
+
+
+def product_sales_request(payload, previous):
+    q=payload["query"]
+    if WRITING.search(q) or SALES_CLAIM.search(q) or PROVE.search(q) or marketplace.CATEGORY_TOP.search(q):
+        return None
+    match=sales_request_match(q)
+    if not match:
+        return None
+    raw=SALES_SCOPE.split(match[1] or "",maxsplit=1)[0].strip(" .?!。！？")
+    if re.match(r"^(?:units?|pieces?|items?|cases?)\s+of\s+",raw,re.I):
+        raw=re.sub(r"^(?:units?|pieces?|items?|cases?)\s+of\s+", "", raw,flags=re.I)
+    rows=product_investment.candidate_rows(previous)
+    old=(previous or {}).get("investmentContext") or {}
+    old_index=old.get("selected")
+    selected=rows[old_index] if isinstance(old_index,int) and 0<=old_index<len(rows) else None
+    if not raw or SALES_CONTEXT.fullmatch(raw):
+        product=selected or (rows[0] if len(rows)==1 else None)
+    else:
+        name=product_investment.intake_label(raw)
+        if not name or marketplace.EBAY.fullmatch(name) or marketplace.TREND.search(name):
+            return None
+        matches=product_investment.named_candidates([name],rows)
+        product=matches[0] if len(matches)==1 else None
+        if product and not any(product is row for row in rows) and not known_product_name(name):
+            # A short publisher-like name can also refer to a person. Resolve the intent locally.
+            try:
+                kind,_=interpret_name(name)
+            except SourceError:
+                return None
+            if kind!="product":
+                return None
+    if not product:
+        return None
+    state=estimate_state(payload,previous,product)
+    named_market=re.search(r"\bin (?:the )?(mainland China|China|U\.?(?:S)\.?(?:A\.?)?|United States)\b",q,re.I)
+    if named_market:
+        destination="China" if "china" in named_market[1].lower() else "USA"
+        if state["destination"]!=destination:
+            state.update(destination=destination,channel=product_investment.marketplace_channel(q),
+                         fields=product_investment.field_matches(q))
+    if selected==product and old.get("destination")==state["destination"] and old.get("channel")==state["channel"]:
+        for field in ("dossier","ebayCapture"):
+            if old.get(field):
+                state[field]=old[field]
+    stamp=now()
+    zh=marketplace.chinese(q)
+    report=product_investment.estimate({**payload,"_salesLookup":True},state,product,previous,stamp,zh)
+    counts=[row for row in report.get("productEvidence",{}).get("facts",[]) if row.get("status")=="sourced"
+            and row.get("priceRole") in DATED_SALES_ROLES and row.get("periodStart") and row.get("periodEnd")]
+    channel=state.get("channel")
+    if channel:
+        counts=[row for row in counts if channel.casefold() in (urlsplit(row.get("recordUrl") or "").hostname or "").casefold()]
+    if re.search(r"\btoday\b|今天|今日",q,re.I):
+        counts=[row for row in counts if row["periodStart"][:10]==row["periodEnd"][:10]==stamp[:10]]
+    name=product["name"]
+    if counts:
+        report["answer"]=(f"{name} 的已发布销量见表格。每条记录均列出来源和统计时段。" if zh else
+                          f"The table shows the published sales figures I found for {name}, with the source and measurement period for each count.")
+    else:
+        report["answer"]=(f"已查看的公开记录未能确认 {name} 在所问市场和时段的销量。" if zh else
+                          f"The public records checked did not establish a dated sales count for {name} in the requested scope.")
+    return report
+
+
 def product_link_request(payload, previous):
     from ebay_listings import item_link
     from site_crawl import path_kind
@@ -411,7 +494,8 @@ def product_link_request(payload, previous):
         product={"name":label or f"eBay item {item_id}","kind":"user-supplied listing link","productUrl":exact,"itemId":item_id}
         if variant:product["variationId"]=variant
         return product_look(payload,previous,product)
-    if path_kind(url)!="product" or not (product_investment.COST_QUESTION.search(q) or product_investment.COST_INTENT.search(q)):
+    if path_kind(url)!="product" or not (sales_request_match(q) or
+            product_investment.COST_QUESTION.search(q) or product_investment.COST_INTENT.search(q)):
         return None
     if re.search(r"(?:^|\.)ebay\.[a-z.]+$",urlsplit(url).hostname or "",re.I):
         return None
@@ -1026,6 +1110,7 @@ def respond(payload,previous=None):
         if volume:=prior_export_quantity(payload,previous):return volume
         counts=conflicting_sales(q)
         if counts:return sales_conflict_reply(payload,counts)
+        if sales:=product_sales_request(payload,previous):return sales
         change=changed_evidence_market(q,previous)
         if change and not re.search(r"\b(?:shipping|duty|supplier|cost|tariff)\b|运费|关税|供应商",q,re.I):
             if change[1]=="China":
@@ -1070,7 +1155,7 @@ def respond(payload,previous=None):
     bare=not image and (named or bare_name(q)) and not topics_for(q,payload["direction"]) and not research.URL.search(q)
     cat=category_hint(q) if bare else None
     recognized=bare and not cat and named
-    if bare and (cat or recognized or not messages):
+    if bare and (cat or recognized or not messages or not FOLLOW.match(q) and product_investment.intake_label(q)):
         try:
             if cat:
                 kind="product"

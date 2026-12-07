@@ -173,20 +173,25 @@ def evidence(item, url, row_id, column, stamp):
     }
 
 
-def current_price(item, url, stamp, day):
+def catalog_price(item, url, stamp, day):
     try:
         observed = datetime.fromisoformat(item[":updated_at"]).date()
     except (KeyError, TypeError, ValueError):
         return None
     level, price = amount(item.get("totalinventory")), amount(item.get("price"))
-    if level is None or level <= 0 or price is None or price <= 0 or not 0 <= (day - observed).days <= 7:
+    age = (day - observed).days
+    if price is None or price <= 0 or not 0 <= age <= 30:
         return None
+    current = level is not None and level > 0 and age <= 7
+    availability = "reported-available" if current else "reported-unavailable" if level == 0 else "not-reconfirmed"
     return {
         **evidence(item, url, item[":id"], "price", stamp),
-        "label": "Montgomery County published retail price", "value": f"USD {price:,.2f}",
+        "label": "Montgomery County published retail price" if current else "Montgomery County catalog price",
+        "value": f"USD {price:,.2f}",
         "amount": str(price), "currency": "USD", "unit": "listed bottle or pack", "observationDate": observed.isoformat(),
-        "priceRole": "county-retail-ask",
-        "conditions": "County ABS inventory and price for the exact catalog item. Store availability, promotions, tax and delivery are separate.",
+        "priceRole": "county-retail-ask" if current else "county-catalog-price", "availabilityStatus": availability,
+        "conditions": ("County ABS inventory and price for the exact catalog item. Store availability, promotions, tax and delivery are separate."
+                       if current else "Price in the dated county catalog. This record does not establish a currently available offer."),
     }
 
 
@@ -310,7 +315,7 @@ def read_observations(requested, stamp, day, deadline):
         catalog_url, exact = query(inventory_endpoint, policy, deadline, select=INVENTORY_FIELDS,
                                    where=f"code = '{product_id}' and :id = '{product_record}'", limit=2)
     except CountyTransportError:
-        price = current_price(item, inventory_url, stamp, day)
+        price = catalog_price(item, inventory_url, stamp, day)
         if price:
             price["conditions"] += " Opened in the publisher's catalog results. The separate single-row recheck did not complete."
     except (SourceError, OSError) as exc:
@@ -319,7 +324,7 @@ def read_observations(requested, stamp, day, deadline):
     else:
         if len(exact) != 1 or not exact_inventory(requested, exact[0]) or any(exact[0].get(key) != item.get(key) for key in ("code", ":id")):
             raise SourceError("The county product identity changed during the lookup.")
-        price = current_price(exact[0], catalog_url, stamp, day)
+        price = catalog_price(exact[0], catalog_url, stamp, day)
     if not rows and not price and price_error and not sales_error:
         raise price_error
     return ([price] if price else []) + rows, sales_error

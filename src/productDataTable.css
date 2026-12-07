@@ -47,7 +47,7 @@
 }
 .product-data-figure { display: grid; grid-template-columns: minmax(0,1fr) auto; column-gap: .8rem; align-items: start; }
 .product-data-figure + .product-data-figure { border-top: 1px solid #e7eeea; margin-top: .4rem; padding-top: .4rem; }
-.product-data-pending + .product-data-figure { margin-top: .5rem; }
+.product-data-figure + .product-data-pending { margin-top: .5rem; }
 .product-data-figure > .ec-evidence-panel { grid-column: 2; margin: 0; }
 .product-data-figure > .ec-evidence-panel[open] { grid-column: 1 / -1; margin-top: .35rem; background: #f2f6f3; }
 .product-data-figure > .ec-evidence-panel > summary { color: #285e4b; }
