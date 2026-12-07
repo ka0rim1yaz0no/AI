@@ -10,7 +10,7 @@ import time
 import unicodedata
 from urllib.parse import urlencode
 
-from site_crawl import Robots, pace
+from site_crawl import Robots, ScanStop, pace
 from sources import SourceError, now, read_public
 
 
@@ -35,6 +35,11 @@ ROW_ID = re.compile(r"row-[A-Za-z0-9_.~-]{12,45}")
 CODE = re.compile(r"\d{3,10}")
 SALES_FIELDS = ":id,calendar_year,cal_month_num,item_code,item_description,item_type,rtl_sales,whs_sales"
 INVENTORY_FIELDS = ":id,:updated_at,code,description,category,size,totalinventory,price"
+TRANSIENT_IO = (TimeoutError, ConnectionResetError, ConnectionAbortedError)
+
+
+class CountyTransportError(SourceError):
+    """A bounded publisher request could not finish because of a transport issue."""
 
 
 def words(value):
@@ -90,11 +95,20 @@ def exact_inventory(requested, item):
 def open_record(url, deadline, policy=None):
     if policy and not policy.allows(url):
         raise SourceError("The county portal does not permit this record lookup.")
-    pace(HOST, policy.delay if policy else 1, deadline)
-    final_url, result = read_public(url, redirects=0, json_data=bool(policy), limit=90_000, until=deadline)
-    if final_url != url:
-        raise SourceError("The county portal redirected away from the exact record.")
-    return result
+    for attempt, timeout in enumerate((3.5, 4.5)):
+        try:
+            pace(HOST, policy.delay if policy else 1, deadline)
+            final_url, result = read_public(url, redirects=0, json_data=bool(policy), limit=90_000,
+                                            until=deadline, socket_timeout=timeout)
+        except ScanStop as exc:
+            raise CountyTransportError("The county request could not fit within the crawl delay and lookup budget.") from exc
+        except TRANSIENT_IO as exc:
+            if attempt == 0 and deadline - time.monotonic() > 1.5:
+                continue
+            raise CountyTransportError("The county portal connection timed out or was interrupted.") from exc
+        if final_url != url:
+            raise SourceError("The county portal redirected away from the exact record.")
+        return result
 
 
 def county_policy(deadline):
@@ -204,10 +218,11 @@ def observations(subject, direction, as_of=None):
         return []
     stamp = now()
     day = datetime.fromisoformat(as_of or stamp).date()
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 18
     policy = county_policy(deadline)
     key = "%".join(requested[0].split()[:4])
-    _, inventory = query(INVENTORY, policy, deadline, select=INVENTORY_FIELDS, where=f"upper(description) like '{key}%'", limit=32)
+    inventory_url, inventory = query(INVENTORY, policy, deadline, select=INVENTORY_FIELDS,
+                                     where=f"upper(description) like '{key}%'", limit=32)
     if len(inventory) >= 32:
         return []
     matching = [row for row in inventory if exact_inventory(requested, row)
@@ -217,31 +232,47 @@ def observations(subject, direction, as_of=None):
     item = matching[0]
     product_id = item["code"]
     product_record = item[":id"]
-    catalog_url, exact = query(INVENTORY, policy, deadline, select=INVENTORY_FIELDS,
-                               where=f"code = '{product_id}' and :id = '{product_record}'", limit=2)
-    if len(exact) != 1 or not exact_inventory(requested, exact[0]) or any(exact[0].get(key) != item.get(key) for key in ("code", ":id")):
-        return []
-    item = exact[0]
-    rows = []
-    if price := current_price(item, catalog_url, stamp, day):
-        rows.append(price)
     earliest = day - timedelta(days=65)
     where = (f"item_code = '{product_id}' and (calendar_year > {earliest.year} or "
              f"(calendar_year = {earliest.year} and cal_month_num >= {earliest.month}))")
+    rows = []
+    unavailable = None
     try:
-        _, data = query(SALES, policy, deadline, select=SALES_FIELDS, where=where,
-                        order="calendar_year DESC, cal_month_num DESC", limit=8)
-        if len(data) >= 8 or not (selected := latest_sales(item, data, day)):
-            return rows
-        dates, row_id, discovered = selected
-        start = dates[0]
-        exact_where = (f"item_code = '{product_id}' and calendar_year = {start.year} and "
-                       f"cal_month_num = {start.month} and :id = '{row_id}'")
-        sales_url, exact_rows = query(SALES, policy, deadline, select=SALES_FIELDS, where=exact_where, limit=2)
-    except (SourceError, OSError):
-        if rows:
-            return rows
-        raise
-    if exact_rows == [discovered]:
-        rows += sales_rows(item, sales_url, selected, stamp)
-    return rows
+        scope_url, data = query(SALES, policy, deadline, select=SALES_FIELDS, where=where,
+                                order="calendar_year DESC, cal_month_num DESC", limit=8)
+        if len(data) < 8 and (selected := latest_sales(item, data, day)):
+            dates, row_id, discovered = selected
+            start = dates[0]
+            exact_where = (f"item_code = '{product_id}' and calendar_year = {start.year} and "
+                           f"cal_month_num = {start.month} and :id = '{row_id}'")
+            try:
+                sales_url, exact_rows = query(SALES, policy, deadline, select=SALES_FIELDS, where=exact_where, limit=2)
+            except CountyTransportError:
+                rows = sales_rows(item, scope_url, selected, stamp)
+                for row in rows:
+                    row["conditions"] += " Opened in the publisher's scoped results. The separate single-row recheck did not complete."
+            else:
+                if exact_rows == [discovered]:
+                    rows = sales_rows(item, sales_url, selected, stamp)
+                else:
+                    unavailable = SourceError("The county sales row changed during the lookup.")
+    except (SourceError, OSError) as exc:
+        unavailable = exc
+
+    try:
+        catalog_url, exact = query(INVENTORY, policy, deadline, select=INVENTORY_FIELDS,
+                                   where=f"code = '{product_id}' and :id = '{product_record}'", limit=2)
+    except CountyTransportError:
+        price = current_price(item, inventory_url, stamp, day)
+        if price:
+            price["conditions"] += " Opened in the publisher's catalog results. The separate single-row recheck did not complete."
+    except (SourceError, OSError) as exc:
+        price = None
+        unavailable = unavailable or exc
+    else:
+        if len(exact) != 1 or not exact_inventory(requested, exact[0]) or any(exact[0].get(key) != item.get(key) for key in ("code", ":id")):
+            raise SourceError("The county product identity changed during the lookup.")
+        price = current_price(exact[0], catalog_url, stamp, day)
+    if not rows and not price and unavailable:
+        raise unavailable
+    return ([price] if price else []) + rows

@@ -17,6 +17,7 @@ SOURCE = "City of Seattle Sold Fleet Equipment"
 FIELDS = "equip_id,year,make,model,description,sale_price,sale_date,sold_by"
 SUMMARY = "count(DISTINCT equip_id) as sale_count,max(sale_date) as latest_sale"
 WINDOW_DAYS = 90
+RECORD_LIMIT = 4
 MAKES = {
     "CASE": ("CASE",), "CAT": ("CAT", "CATE"), "CATERPILLAR": ("CAT", "CATE"),
     "CHEVROLET": ("CHEV", "CHEVROLET"), "CHEVY": ("CHEV", "CHEVROLET"),
@@ -64,7 +65,15 @@ def query_url(**parameters):
 
 
 def fetch(url, deadline):
-    final, body = read_public(url, redirects=0, json_data=True, limit=30000, until=deadline, socket_timeout=5.5)
+    def read():
+        return read_public(url, redirects=0, json_data=True, limit=30000, until=deadline, socket_timeout=5.5)
+
+    try:
+        final, body = read()
+    except (TimeoutError, ConnectionResetError):
+        if deadline-time.monotonic() < 1:
+            raise
+        final, body = read()
     if final != url:
         raise SourceError("Seattle's open-data service redirected away from the requested sale record.")
     try:
@@ -133,9 +142,9 @@ def observations(subject, direction, as_of=None):
     checked = now()
     end = datetime.fromisoformat(as_of or checked).date()
     start = end - timedelta(days=WINDOW_DAYS - 1)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 12
     scope = query_scope(item, start, end)
-    matching = query_url(**{"$select": FIELDS, "$where": scope, "$order": "sale_date DESC,equip_id", "$limit": 4})
+    matching = query_url(**{"$select": FIELDS, "$where": scope, "$order": "sale_date DESC,equip_id", "$limit": RECORD_LIMIT})
     aggregate = query_url(**{"$select": SUMMARY, "$where": scope})
 
     def verify(row):
@@ -146,10 +155,14 @@ def observations(subject, direction, as_of=None):
         record_url = query_url(equip_id=identifier, **{"$select": FIELDS, "$limit": 2})
         try:
             exact = fetch(record_url, deadline)
+        except (TimeoutError, ConnectionResetError):
+            # The first response is the city's own dataset, scoped to the requested product.
+            record_url = matching
         except (OSError, SourceError):
             return None
-        if len(exact) != 1 or any(exact[0].get(field) != row.get(field) for field in FIELDS.split(",")):
-            return None
+        else:
+            if len(exact) != 1 or any(exact[0].get(field) != row.get(field) for field in FIELDS.split(",")):
+                return None
         sold_date, price = parsed
         variant = f"{row['year']} {item['make'].title()} {row['model']} · {row['description'].title()}"
         return {"label": "Completed Seattle fleet sale", "value": f"USD {price:,.2f}", "amount": str(price),
@@ -164,23 +177,44 @@ def observations(subject, direction, as_of=None):
     with ThreadPoolExecutor(max_workers=4) as pool:
         counts = pool.submit(fetch, aggregate, deadline)
         rows = fetch(matching, deadline)
-        verified = [row for row in pool.map(verify, rows[:4]) if row]
+        by_id, disputed = {}, set()
+        for row in rows[:RECORD_LIMIT]:
+            if not sale_record(row, item, start, end):
+                continue
+            key = row["equip_id"]
+            if key in by_id and by_id[key] != row:
+                disputed.add(key)
+            by_id[key] = row
+        variants = [row for key,row in by_id.items() if key not in disputed]
+        verified = [row for row in pool.map(verify, variants) if row]
         try:
             totals = counts.result()
         except (OSError, SourceError):
             totals = []
-    sales = list({row["recordUrl"]: row for row in verified}.values())[:2]
-    if not sales or len(totals) != 1:
+    distinct = {row["recordLocator"]: row for row in verified}
+    sales = list(distinct.values())[:2]
+    if not sales:
         return sales
-    total = str(totals[0].get("sale_count", ""))
-    latest = date_value(totals[0].get("latest_sale"))
+    if len(totals)==1:
+        total = str(totals[0].get("sale_count", ""))
+        latest = date_value(totals[0].get("latest_sale"))
+        count_source = aggregate
+        locator = "sale_count and latest_sale · exact model and dates"
+    elif not totals and len(rows)<RECORD_LIMIT and len(verified)==len(distinct)==len(rows):
+        # A result shorter than the requested limit contains the full matching scope.
+        total = str(len(distinct))
+        latest = max(date.fromisoformat(row["observationDate"]) for row in verified)
+        count_source = matching
+        locator = "distinct equipment IDs in the complete filtered result · exact model and dates"
+    else:
+        return sales
     if (not re.fullmatch(r"[1-9]\d{0,7}", total) or int(total) < len(sales) or not latest or not start <= latest <= end
         or latest.isoformat() < max(row["observationDate"] for row in sales)):
         return sales
     variant = " ".join(filter(None, [item["year_before"] or item["year_after"], item["make"].title(), item["model"], item["asset"]]))
     sales.append({"label": "Recorded Seattle fleet assets sold", "value": f"{int(total):,}", "quantity": int(total),
-                  "source": aggregate, "sourceName": SOURCE, "recordUrl": aggregate,
-                  "recordLocator": "Sold Fleet Equipment y6ef-jf2w · sale_count and latest_sale · exact model and dates",
+                  "source": count_source, "sourceName": SOURCE, "recordUrl": count_source,
+                  "recordLocator": "Sold Fleet Equipment y6ef-jf2w · "+locator,
                   "checkedAt": checked, "observationDate": latest.isoformat(), "periodStart": start.isoformat(),
                   "periodEnd": end.isoformat(), "country": "US", "unit": "fleet assets sold", "variant": variant,
                   "status": "sourced", "priceRole": "municipal-sold-lots", "displayOnly": True, "useForCost": False,

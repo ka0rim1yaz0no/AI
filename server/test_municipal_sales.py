@@ -69,6 +69,35 @@ class SeattleFleetSales(unittest.TestCase):
             sale, = sales.observations("CASE 590SN", "CN_US")
         self.assertEqual(sale["amount"], "34610")
 
+    def test_interrupted_second_read_cites_the_opened_city_record_scope(self):
+        publisher = self.publisher([FIRST, SECOND])
+
+        def fetch(url, deadline):
+            if "equip_id" in self.params(url):
+                raise TimeoutError("Temporary connection failure")
+            return publisher(url, deadline)
+
+        with patch.object(sales, "fetch", side_effect=fetch):
+            first, second, total = sales.observations("CASE 590SN", "CN_US")
+        self.assertEqual(first["recordUrl"], second["recordUrl"])
+        self.assertNotIn("equip_id", self.params(first["recordUrl"]))
+        self.assertIn("model in", self.params(first["recordUrl"])["$where"][0])
+        self.assertIn("equip_id 33129", first["recordLocator"])
+        self.assertIn("equip_id 33596", second["recordLocator"])
+        self.assertEqual(total["value"], "2")
+
+    def test_short_complete_query_supports_count_but_a_full_page_does_not(self):
+        with patch.object(sales, "fetch", side_effect=self.publisher([FIRST], totals=[])):
+            exact, total = sales.observations("2015 CASE 590SN", "CN_US")
+        self.assertEqual(total["quantity"], 1)
+        self.assertIn("complete filtered result", total["recordLocator"])
+        self.assertEqual(self.params(total["recordUrl"])["$limit"], [str(sales.RECORD_LIMIT)])
+
+        rows = [{**FIRST, "equip_id": str(33000 + index)} for index in range(sales.RECORD_LIMIT)]
+        with patch.object(sales, "fetch", side_effect=self.publisher(rows, totals=[])):
+            limited = sales.observations("2015 CASE 590SN", "CN_US")
+        self.assertTrue(all(row["priceRole"] == "municipal-completed-sale" for row in limited))
+
     def test_gated_or_unrelated_lookup_stays_off_network(self):
         with patch.object(sales, "fetch", side_effect=SourceError("HTTP 429")) as opened:
             self.assertEqual(sales.observations("KitchenAid mixer", "CN_US"), [])

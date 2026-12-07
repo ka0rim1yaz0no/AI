@@ -104,7 +104,8 @@ def customs_record(code, url):
     try:
         if not code:
             record=vat_provision(url)
-            return [{**row,"recordUrl":record["url"],"displayOnly":True,"useForCost":False} for row in record["items"]],None
+            return [{**row,"sourceName":"PRC VAT Law","recordUrl":record["url"],
+                     "displayOnly":True,"useForCost":False} for row in record["items"]],None
         classification=exact_tariff_line(code)
         rate_code=code
         record=classification

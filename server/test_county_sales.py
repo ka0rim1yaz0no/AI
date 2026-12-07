@@ -5,7 +5,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import county_sales as county
-from sources import SourceError
+from sources import SourceError, SourceHTTPError
 
 
 STAMP = "2026-12-07T21:30:00+00:00"
@@ -94,6 +94,34 @@ class CountySales(unittest.TestCase):
             with patch.object(county, "read_public", side_effect=changing):
                 price, = county.observations(VODKA, "CN_US")
             self.assertEqual(price["priceRole"], "county-retail-ask")
+
+    def test_initial_transport_timeout_retries_once_on_the_same_public_endpoint(self):
+        with patch.object(county, "read_public", side_effect=[TimeoutError("TLS handshake"), (county.HOST + "/robots.txt", "User-agent: *")]) as read:
+            county.county_policy(county.time.monotonic() + 15)
+        self.assertEqual([call.args[0] for call in read.call_args_list], [county.HOST + "/robots.txt"] * 2)
+        self.assertEqual([call.kwargs["socket_timeout"] for call in read.call_args_list], [3.5, 4.5])
+        with patch.object(county, "read_public", side_effect=SourceHTTPError(429)) as blocked:
+            with self.assertRaises(SourceHTTPError):
+                county.county_policy(county.time.monotonic() + 15)
+            blocked.assert_called_once()
+
+    def test_transport_failure_references_the_original_opened_rows(self):
+        def fail_exact(url, **kwargs):
+            where = parse_qs(urlsplit(url).query).get("$where", [""])[0]
+            if ":id =" in where:
+                self.urls.append(url)
+                raise TimeoutError("TLS handshake")
+            return self.publisher(url, **kwargs)
+
+        with patch.object(county, "read_public", side_effect=fail_exact):
+            price, retail, wholesale = county.observations(VODKA, "CN_US")
+        self.assertEqual(len(self.urls), 7)
+        self.assertEqual((price["value"], retail["value"], wholesale["value"]), ("USD 18.99", "367.67 cases", "59 cases"))
+        for row in (price, retail, wholesale):
+            self.assertNotIn(":id =", parse_qs(urlsplit(row["recordUrl"]).query)["$where"][0])
+            self.assertIn("separate single-row recheck did not complete", row["conditions"])
+            self.assertIn("row-", row["recordLocator"])
+            self.assertFalse(row["useForCost"])
 
     def test_site_access_policy_before_looking_up_any_item(self):
         def policy(url, **kwargs):

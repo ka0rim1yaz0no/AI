@@ -79,3 +79,21 @@ class CostChecks(unittest.TestCase):
         self.assertFalse(result["useForCost"])
         self.assertIsNone(checks.general_duty_example(row,{"amount":"250","currency":"CNY"}))
         self.assertIsNone(checks.general_duty_example({**row,"value":"3¢/kg + 17.6%"},{"amount":"250","currency":"USD"}))
+
+    def test_china_import_vat_reference_is_attributed_and_kept_out_of_cost_inputs(self):
+        url="https://shanghai.chinatax.gov.cn/zcfw/zcfgk/zzs/202412/t474694.html"
+        html=("<p>第十四条 进口货物的组成计税价格为关税计税价格加上关税和消费税。"
+              "国务院另有规定的，从其规定。</p><p>第十五条</p><p>自2026年1月1日起施行</p>")
+        report={"description":"Ceramic mug","economicInputs":{},
+                "investmentContext":{"goal":"landed-cost","destination":"China"},"answer":"Existing order."}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch.object(checks,"lookup",return_value=([],None)), \
+             patch("reference_checks.public",return_value=(url,html)) as reader:
+            checks.add_cost_checks(report,{"query":"What about import VAT and shipping?"})
+        reader.assert_called_once_with(url)
+        row=report["sections"][0]["items"][0]
+        self.assertEqual(row["sourceName"],"PRC VAT Law")
+        self.assertEqual(row["effectiveDate"],"2026-01-01")
+        self.assertFalse(row["useForCost"])
+        self.assertEqual(report["sources"][0]["url"],url)
+        self.assertIn("Under Article 14 of the PRC VAT Law",report["answer"])
+        self.assertEqual(report["economicInputs"],{})
