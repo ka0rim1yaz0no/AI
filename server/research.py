@@ -439,11 +439,11 @@ def generate(payload):
     if not payload.get("_routed"):
         from china_trends import analyze as analyze_rank
         from trend_roundup import analyze as analyze_charts
-        from analyst_model import trained_response
+        from analyst_model import supplied_calculation, trained_response
         from site_analysis import analyze as analyze_site
         same_route=payload.get("previousDirection") in (None,"",direction)
         selected=((practice_response(payload) if same_route else None) or analyze_charts(payload) or analyze_rank(payload) or analyze_site(payload) or
-                  ((marketplace.analyze(payload) or trained_response(payload)) if same_route else None))
+                  ((marketplace.analyze(payload) or supplied_calculation(payload) or trained_response(payload)) if same_route else None))
         if selected: return selected
     past_text = ""
     if payload.get("previousDirection") in ROUTES and payload["previousDirection"] != direction:

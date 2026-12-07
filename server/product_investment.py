@@ -1,9 +1,10 @@
 """Turn an identified product and explicitly scoped quotes into an import estimate."""
 import re
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from product_grounding import result
-from sources import clipped, now
+from sources import SourceError, clipped, now
 
 
 PROFIT=re.compile(r"\b(?:profits?|profitable|invest(?:ment|ing)?|import cost|landed cost|break[- ]even)\b|利润|投资|进口成本|到岸成本",re.I)
@@ -30,7 +31,7 @@ LABELS={
     "fulfillment":"Fulfillment cost per sale","flatFee":"Flat selling fee per sale","budget":"Investment budget","fx":"USD per CNY","target":"Target contribution margin",
 }
 AMOUNTS=(
-    ("allEntry",r"all (?:import|entry|customs) charges|combined (?:duties|tariffs|taxes)[\w ,/+&-]{0,45}(?:fees|taxes)|全部进口税费"),
+    ("allEntry",r"(?:all|total) (?:import|entry|customs) charges|combined (?:duties|tariffs|taxes)[\w ,/+&-]{0,45}(?:fees|taxes)|全部进口税费"),
     ("extraDuty",r"additional (?:tariffs?|dut(?:y|ies))|extra tariffs?|附加关税"),
     ("duty",r"(?:base |import )?(?:duty|duties)|基础关税|关税"),
     ("taxBase",r"(?:import |vat )?tax base|vat base|计税基础"),
@@ -45,7 +46,28 @@ AMOUNTS=(
     ("budget",r"(?:cash |investment )?budget|invest(?:ing)?|投资预算|预算"),
 )
 CALCULATOR={"quantity","sellable","unitPrice","sellingPrice","freight","insurance","fees","dutyRate","taxRate","sellingFee","fulfillment","budget","fx","target"}
+ORDER_CHARGES={"freight","insurance","fees","duty","extraDuty","tax","allEntry","customs","taxBase"}
 ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
+START_COST=re.compile(r"\b(?:costs?|profits?|profitable|landed|import(?:ing)?|margins?|how much (?:i|we) could make)\b|成本|利润|进口|盈利",re.I)
+ASK_TO_START=re.compile(
+    r"^(?:(?:hi|hey)[,! ]+)?(?:please\s+)?(?:"
+    r"(?:(?:are|r)\s+(?:you|u)\s+(?:ready|able)|(?:can|could|will|would)\s+(?:you|u|we)|"
+    r"(?:i|we) (?:want|need|would like)|help me|calculate|estimate)\b|"
+    r"(?:你|您)?(?:能|可以|准备好).{0,18}(?:帮我|算)|能否|可以帮我|我想|请帮我)",re.I)
+ITEM_PLACEHOLDER=re.compile(r"\b(?:(?:a|my|our|the|that|this|one) (?:product|item|model)|a listing|a photo|something)\b|一款(?:产品|商品)|一个(?:产品|商品)|(?:这|那)(?:个|款)(?:产品|商品)",re.I)
+FUTURE_SHARE=re.compile(r"\b(?:(?:i|we) (?:will|am (?:going|about) to|are (?:going|about) to)|(?:i'll|we'll|i'm (?:going|about) to|we're (?:going|about) to))\s+(?:send|share|show|describe|discuss|give|provide|tell you|paste|upload)\b|(?:稍后|待会儿?|接下来|马上|等下).{0,10}(?:发|给|上传|分享|讨论)",re.I)
+REQUEST_LESSON=re.compile(r"\b(?:explain|define|meaning of|difference between|formula for|how (?:does|do).{0,35}work)\b|公式|是什么意思|有什么区别",re.I)
+SCENARIO_PROFIT=re.compile(
+    r"^(?:(?:and|so)[, ]+)?(?:what(?:'s| is| would be) (?:my|our|the|total|projected) (?:profit|margin|break-even)"
+    r"|what about (?:the |my )?(?:profit|margin)|how much (?:could|would|will) (?:i|we) (?:make|earn)"
+    r"|(?:what(?:'s| is)|how much is) (?:the )?profit (?:then|now)|(?:那|这单|这笔订单).{0,15}(?:赚多少|利润多少))",re.I)
+PRODUCT_FIELD=re.compile(r"^\s*(?:product(?: name)?|item(?: name)?|model|sku|商品(?:名称)?|产品(?:名称)?|型号)\s*[:：=]\s*([^\r\n;；]+)",re.I|re.M)
+PRODUCT_LEAD=re.compile(r"^(?:(?:the|my|this) (?:product|item)(?: name)? (?:is|will be)|(?:it|this) (?:is|will be)|it's|here(?:'s| is)(?:(?: the| my) (?:name|product|item))?[: ,]*|i(?:'m| am) (?:thinking of|considering)|(?:let's|lets) (?:do|try|start with)|(?:the )?label (?:says|shows)|(?:我想做|产品是|商品是|就是|这款是))\s*",re.I)
+NO_PRODUCT=re.compile(
+    r"^(?:yes|yeah|yep|no|okay|ok|sure|thanks|thank you|got it|great|cool|sounds good|go ahead|hi|hello|"
+    r"wait|one moment|ready|still deciding|i do not know|i don't know|this|that|it|this one|that one|here it is|"
+    r"eBay|amazon|etsy|shopify|walmart|china|usa|us|jd|好的?|谢谢|没问题|等等|这个|这个产品|"
+    r"(?:(?:a|my|the|this|that)\s+)?(?:(?:product|item) (?:photo|link)|product|item|model|name|sku|listing|photo|image|quote|sample|goods))$",re.I)
 
 def identity(value):
     return " ".join(str(value or "").casefold().split())
@@ -58,7 +80,7 @@ def requested_names(query):
     if re.search(r"\b(?:resell|profit from selling|resale)\b",query,re.I):
         verbs=sorted([*verbs,*re.finditer(r"\b(?:buy|purchase|source)\s+",query,re.I)],key=lambda hit:hit.start())
     if not verbs:
-        verbs=list(re.finditer(r"\b(?:landed cost|import costs?|import profit|resale profit) (?:of|for|on)\s+",query,re.I))
+        verbs=list(re.finditer(r"\b(?:landed costs?|import costs?|import profit|resale profit|costs? and (?:potential )?profits?) (?:of|for|on)\s+",query,re.I))
     for verb in verbs:
         tail=query[verb.end():]
         if verb[0].strip().lower() in ("import","importing") and re.match(r"(?:cost|charges|tax|duty|fees|and|to)\b",tail,re.I):continue
@@ -66,11 +88,13 @@ def requested_names(query):
         tail=re.sub(r"^(?:(?:USD|US\$|\$|CNY|RMB)\s*\d[\d,.]*\s+(?:in|into|on)\s+)", "",tail,flags=re.I)
         name=TRAILING_SCOPE.split(tail,maxsplit=1)[0].strip(" .:'\"“”")
         name=re.sub(r"\s+and\s*$","",name,flags=re.I).strip()
+        if NO_PRODUCT.fullmatch(name):continue
         name=re.sub(r"^(?:(?:a|an|the)\s+|(?:\d[\d,]*\s+(?:units?|pieces?|pcs)\s+of)\s+)", "",name,flags=re.I).strip()
         name=re.sub(r"\s+(?:product|item)\s*$","",name,flags=re.I).strip()
         if not name or len(name)>100 or re.search(r"[$€@=\n]|https?://|\b(?:what|would|what's|budget|money|costs?|profit|margins?|capital|shares?|stocks?|bonds?|funds?|crypto|bitcoin|ETF|invest|selling|in general)\b",name,re.I):continue
         if re.match(r"^(?:that|this|those|these|same|it|them|another|something|a product|for|in|into|to|from|item\s+\d+|product\s+\d+)\b|^(?:这款|那款|该产品|这个产品)",name,re.I):continue
-        if name.casefold() in ("a","the","us","usa","china","goods","products","product","items","item","it","stock","inventory","them","ecommerce"):continue
+        if name.casefold() in ("a","the","us","usa","china","goods","products","product","items","item","it","stock","inventory","them","ecommerce","my","our"):continue
+        if FUTURE_SHARE.search(name) and ITEM_PLACEHOLDER.search("the "+name):continue
         if not re.search(r"[^\W\d_]",name) or not re.fullmatch(r"[\w\s’'&+./()×®™–-]+",name):continue
         return [n.strip() for n in re.split(r"\s+(?:or|versus|vs\.?)\s+|或者",name,flags=re.I) if n.strip()]
     return []
@@ -168,6 +192,8 @@ def field_matches(q):
     for clause in fragments:
         clause=clause.strip()
         if not clause:continue
+        if re.match(r"^(?:(?:supplier )?quote (?:date|valid until|expiry)|quoted on|valid until|expires|price tier|tier|moq|minimum order quantity)\s*[:：=]",clause,re.I):
+            continue
         target_words=r"(?:target(?:ed)? (?:profit |contribution )?margin|(?:profit |contribution )?margin target|目标(?:利润率|毛利率))"
         target=re.search(target_words+r"\s*(?:is|of|at|=|[:：])?\s*"+FIG+r"\s*%",clause,re.I) or re.search(FIG+r"\s*%\s*"+target_words,clause,re.I)
         if target:put("target",target[1],"%",clause)
@@ -212,18 +238,206 @@ def field_matches(q):
             if re.search(r"(?:"+words+r")\s*(?:is |are )?(?:included|free|waived)|\bno\s+(?:"+words+r")\b",clause,re.I):
                 put(key,0,"USD",clause)
     for key in ambiguous:values[key]={"amount":None,"currency":"","text":"Conflicting amounts or an incompatible per-unit/order basis. Confirm this field."}
+    if values.get("unitPrice",{}).get("amount") is not None:
+        from research import split_fields, value
+        extra=split_fields(q)
+        quote=values["unitPrice"]
+        expiry=value(extra,"quote valid until","valid until","quote expiry","expires","supplier quote valid until")
+        quoted_on=value(extra,"quote date","quoted on","supplier quote date")
+        if not expiry and (found:=re.search(r"\b(?:supplier|factory|wholesale) quote (?:is )?(?:valid (?:through|until)|expires(?: on)?)\s+(20\d{2}-\d{2}-\d{2})\b",q,re.I)):
+            expiry=found[1]
+        if expiry:quote["validUntil"]=expiry
+        if quoted_on:quote["quoteDate"]=quoted_on
+        if tier:=value(extra,"price tier","tier"):quote["priceTier"]=tier
+        if minimum:=value(extra,"moq","minimum order quantity"):quote["moq"]=minimum
     return values
+
+
+def wants_intake(query, has_subject=False):
+    """Recognize a request to start costing an item the user has yet to share."""
+    q=str(query or "").strip().replace("’","'")
+    if len(q)>450 or not START_COST.search(q) or REQUEST_LESSON.search(q) or not ASK_TO_START.search(q):
+        return False
+    if PRODUCT_FIELD.search(q) or requested_names(q) or re.search(r"https?://",q,re.I):
+        return False
+    if FUTURE_SHARE.search(q):
+        return True
+    return not has_subject and bool(ITEM_PLACEHOLDER.search(q) or re.search(r"\b(?:my|the) (?:import costs?|landed costs?)\b",q,re.I)) and not field_matches(q)
+
+
+def intake_label(query):
+    # Sentence wrappers are optional. Only an item label can be passed to the price readers.
+    q=query.strip().replace("’","'")
+    supplied=PRODUCT_FIELD.search(q)
+    if supplied:
+        label=supplied[1]
+    else:
+        names=requested_names(q)
+        if names:
+            return names[0] if len(names)==1 else ""
+        first=re.split(r"[\n;；]|,(?=\s|[^0-9])|[.!?](?=\s+(?:i|we|supplier|quantity|freight|shipping|selling|all|\d+ units?)\b)",q,maxsplit=1,flags=re.I)[0]
+        label=PRODUCT_LEAD.sub("",first)
+        if label!=first:label=re.sub(r"^(?:a|an)\s+","",label,flags=re.I)
+        label=TRAILING_SCOPE.split(label,maxsplit=1)[0]
+    label=label.strip(" .:'\"“”!?！？。")
+    if not 2<=len(label)<=100 or len(label.split())>12 or NO_PRODUCT.fullmatch(label):
+        return ""
+    if not re.search(r"[^\W\d_]",label) or not re.fullmatch(r"[\w\s’'&+./#()×®™–-]+",label):
+        return ""
+    if not supplied and re.match(r"^(?:are|r u|can|could|would|should|do|does|will|how|what|when|which|where|who|why|please|compare|write|explain|summari[sz]e|tell|thanks|i|we|my|send|give|here|show|look|check|recheck|quantit(?:y|ies)|budget|freight|shipping|fees?|duty|tax|margin)\b|^(?:请问|怎么办|怎么|如何|需要|请|报价|订购)",label,re.I):
+        return ""
+    if re.fullmatch(r"[\d,]+\s*(?:units?|pieces?|pcs|items?|件|台|个)",label,re.I):
+        return ""
+    return label
+
+
+def intake_reply(payload,state,answer,warnings=()):
+    return {"kind":"general","title":"Import estimate","query":payload.get("query",""),"direction":payload["direction"],
+            "checkedAt":now(),"answer":answer,"sources":[],"warnings":list(warnings),"clarifications":[],
+            "investmentContext":state}
+
+
+def listing_candidates(report):
+    """Use the opened page's identity evidence and retain distinct variants."""
+    from site_crawl import normalize
+    scan=report["websiteScan"]
+    sections={s.get("productId"):s for s in report["sections"]}
+    seed=normalize(scan.get("seedUrl",""))
+    exact=[]
+    choices=[]
+    for item in scan.get("products",[])[:12]:
+        address=item.get("productUrl") or ""
+        rows=sections.get(item["id"],{}).get("items",[])
+        name=next((r for r in rows if r.get("field") in ("name","productName") and r.get("recordUrl") and r.get("recordLocator")),None)
+        if not name or not item.get("name"):continue
+        candidate={"name":item["name"],"sku":item.get("sku"),"kind":"record","productUrl":address or name["recordUrl"],
+                   "recordUrl":name["recordUrl"],"recordLocator":name["recordLocator"],"checkedAt":name.get("checkedAt")}
+        choices.append(candidate)
+        if seed and seed in {normalize(address),normalize(name["recordUrl"])}:
+            exact.append(candidate)
+    return exact or choices, len(exact)==1
+
+
+def find_intake_choice(name,choices):
+    matches=[c for c in choices if name and identity(name) in (identity(c["name"]),identity(c.get("sku")))]
+    return matches[0] if len(matches)==1 else None
+
+
+def with_order_scope(fields):
+    quantity=(fields.get("quantity") or {}).get("amount")
+    if not quantity:return fields
+    return {key:({**record,"orderQuantity":quantity} if key in ORDER_CHARGES and not record.get("orderQuantity") else record)
+            for key,record in fields.items()}
+
+
+def product_intake(payload,previous=None):
+    """Start or continue a private estimate before a product identity is known."""
+    prior=previous or {}
+    query=payload.get("query","").strip()
+    old=prior.get("investmentContext") or {}
+    pending=old and old.get("selected") is None and not old.get("candidates")
+    start=wants_intake(query,bool(candidate_rows(prior)))
+    legacy=not old and wants_intake(prior.get("query",""))
+    if not (start or pending or legacy):return None
+    if start or legacy:
+        original=query if start else prior["query"]
+        old={"awaitingProduct":True,"candidates":[],"selected":None,
+             "goal":"landed-cost" if not COST_INTENT.search(original) else "profit",
+             "destination":destination_for(original,"USA" if payload["direction"]=="CN_US" else "China"),
+             "channel":marketplace_channel(original),"fields":field_matches(original),"chatDirection":payload["direction"]}
+    zh=bool(re.search(r"[\u3400-\u9fff]",query)) or old.get("language")=="zh"
+    ask="请发商品名称、商品链接或照片。" if zh else "Send the product name, a listing link, or a photo."
+    state={**old,"awaitingProduct":True,"language":"zh" if zh else "en",
+           "destination":destination_for(query,old["destination"]),"channel":marketplace_channel(query) or old.get("channel")}
+    if start and not payload.get("image"):
+        promise=("我会核查价格并估算到岸成本和利润。" if old["goal"]=="profit" else "我会核查价格并估算到岸成本。") if zh else (
+            "I’ll check available prices and estimate landed cost and potential profit." if old["goal"]=="profit" else
+            "I’ll check available prices and estimate landed cost.")
+        extra="如果已有供应商报价或计划订量，也可以一起发来。" if zh else " Include a quote or planned quantity if you have one."
+        return intake_reply(payload,state,("可以。" if zh else "Yes. ")+ask+("" if zh else " ")+promise+extra)
+    if REQUEST_LESSON.search(query) or re.match(r"^(?:write|rewrite|summari[sz]e|translate|caption|proofread|compare|draft|tell me a story|who)\b",query,re.I):
+        return None
+    if len(query)>9000:return None
+    fields=field_matches(query)
+    state["fields"]={**with_order_scope(old.get("fields",{})),**fields}
+    from research import identify_image
+    from marketplace import canonical_link, request as marketplace_request
+    from site_analysis import analyze as scan_listing, seed_for
+    source=PRODUCT_FIELD.search(query)
+    url=seed_for(query) or (canonical_link(source[1].strip()) if source and re.fullmatch(r"https?://\S+",source[1].strip(),re.I) else "")
+    name=intake_label(query)
+    choices=old.get("choices") or []
+    ordinal=SHORT.fullmatch(query)
+    chosen=find_intake_choice(name,choices)
+    if not chosen and choices and ordinal:
+        value=ordinal[1].lower()
+        i=int(value) if value.isdigit() else ORDINAL_WORDS.get(value,0)
+        if 1<=i<=len(choices):chosen=choices[i-1]
+    if url:
+        venue=marketplace_request(query)
+        if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):return None
+        listing=scan_listing({**payload,"query":url if source else query,
+                              "direction":"CN_US" if state["destination"]=="USA" else "US_CN"},product_page_only=True)
+        if not listing:return intake_reply(payload,state,ask)
+        choices,sole_listing=listing_candidates(listing)
+        chosen=find_intake_choice(name,choices)
+        if sole_listing and not chosen and not name:chosen=choices[0]
+        if not chosen:
+            if choices:
+                question="请选择规格：" if zh else "Which product or variant should I estimate?"
+                question+="\n"+"\n".join(f"{i}. {c['name']}"+(f" ({c['sku']})" if c.get("sku") else "") for i,c in enumerate(choices,1))
+            else:
+                question="请发商品名称、型号或带商品标签的截图。" if zh else "Send the exact product name or model, or a screenshot that shows the listing details."
+            listing["answer"]+="\n\n"+question
+            listing["investmentContext"]={**state,"choices":choices}
+            return listing
+        prior=listing
+    if payload.get("image") and not (name or chosen):
+        from product_grounding import receipt_response
+        if document:=receipt_response(payload):
+            document["investmentContext"]=state
+            return document
+        warning=[]
+        try:
+            matches,_=identify_image(payload["image"])
+        except (SourceError,ValueError) as exc:
+            matches=[]
+            warning.append(str(exc))
+        if matches:
+            state["choices"]=[{"name":m,"kind":"photo candidate"} for m in matches]
+            lead="照片可能拍到以下商品：" if zh else "Possible matches from the photo:"
+            options="\n".join(f"{i}. {m}" for i,m in enumerate(matches,1))
+            confirm="请确认商品名称或发一张型号标签的近照。" if zh else "Confirm which one it is, or send a close-up of the model label. I can then check prices for that item."
+            return intake_reply(payload,state,f"{lead}\n{options}\n\n{confirm}",warning)
+        answer="我暂时无法确认照片中的型号。请发商品名称或标签近照。" if zh else "I couldn’t confirm the product from the photo. Send its name or a close-up of the model label so I can check the right prices."
+        return intake_reply(payload,state,answer,warning)
+    if not chosen and name and sum(identity(c["name"])==identity(name) for c in choices)>1:
+        return intake_reply(payload,state,"请提供要估算的型号或选项编号。" if zh else "Which variant do you mean? Send its SKU or choose a number from the list.")
+    if chosen or name:
+        product=chosen or {"name":name,"kind":"user-named"}
+        if chosen and chosen["kind"]=="photo candidate":product={**chosen,"kind":"user-confirmed photo candidate"}
+        state.pop("awaitingProduct",None)
+        state.pop("choices",None)
+        state.update(candidates=[product],selected=0)
+        return estimate(payload,state,product,prior,now(),zh,first_look=True)
+    if refers_to_estimate(query):
+        return intake_reply(payload,state,"请发要估算的商品名称、链接或照片。" if zh else
+                            f"I still need the item you want to price for {state['destination']}. Send its name, a listing link, or a photo.")
+    if fields or marketplace_channel(query) or destination_for(query,None) or NO_PRODUCT.fullmatch(query.strip(" .?!。！？")) or (choices and ordinal):
+        return intake_reply(payload,state,ask)
+    return None
 
 
 def analyze(payload,previous=None):
     q=(payload.get("query") or "").strip()
     old=(previous or {}).get("investmentContext") or {}
-    if payload.get("image") or len(q)>9000:return None
+    if payload.get("image") or len(q)>9000 or old.get("awaitingProduct"):return None
     active=bool(old)
     choice=SHORT.fullmatch(q)
     named_products=requested_names(q)
     cost_ask=bool(COST_QUESTION.search(q) and not COST_INTENT.search(q))
-    asks=bool(cost_ask or named_products or refers_to_estimate(q) or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
+    profit_followup=active and SCENARIO_PROFIT.search(q.replace("’","'")) and not REQUEST_LESSON.search(q)
+    asks=bool(cost_ask or named_products or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
     candidates=candidate_rows(previous)
     if named_products:
         candidates=named_candidates(named_products,candidates)
@@ -253,7 +467,7 @@ def analyze(payload,previous=None):
     new_subject=candidates[selected] if isinstance(selected,int) and 0<=selected<len(candidates) else {}
     same_subject=bool(old_subject and new_subject and identity(new_subject["name"])==identity(old_subject["name"]) and
                       identity(new_subject.get("sku"))==identity(old_subject.get("sku")) and new_subject.get("recordLocator")==old_subject.get("recordLocator"))
-    goal="landed-cost" if cost_ask else "profit" if COST_INTENT.search(q) else old.get("goal") or "profit"
+    goal="landed-cost" if cost_ask else "profit" if COST_INTENT.search(q) or profit_followup else old.get("goal") or "profit"
     channel=marketplace_channel(q) or (old.get("channel") if (not named_products or same_subject) and old.get("destination")==dest else None)
     state={"candidates":candidates,"selected":selected,"destination":dest,"fields":{},"chatDirection":payload["direction"],"goal":goal,"channel":channel}
     if selected is None or not isinstance(selected,int) or not 0<=selected<len(candidates):
@@ -267,7 +481,7 @@ def analyze(payload,previous=None):
     found=candidates[selected]
     name=found["name"]
     if active and same_subject and old.get("destination")==dest:
-        state["fields"].update(old.get("fields") or {})
+        state["fields"].update(with_order_scope(old.get("fields") or {}))
         state["observations"]=old.get("observations") or []
         if old.get("channel")==channel:state["dossier"]=old.get("dossier")
         else:
@@ -294,9 +508,36 @@ def analyze(payload,previous=None):
     return estimate(payload,state,found,previous,stamp,zh)
 
 
-def estimate(payload,state,product,previous,stamp,zh):
+def quote_scope_issue(quote,quantity,stamp):
+    if not quote:return ""
+    from research import tier_covers
+    try:
+        today=date.fromisoformat(stamp[:10])
+        issued=date.fromisoformat(quote["quoteDate"]) if quote.get("quoteDate") else None
+        expires=date.fromisoformat(quote["validUntil"]) if quote.get("validUntil") else None
+    except ValueError:
+        return "Confirm the quote dates in YYYY-MM-DD format before using its price."
+    if issued and (issued>today or expires and issued>expires):
+        return "The supplier quote dates conflict. Confirm which dated quote applies before using its price."
+    if expires and expires<today:
+        return f"The supplier quote expired on {expires.isoformat()}. A current quote is needed before estimating the order."
+    minimum=quote.get("moq","")
+    match=re.fullmatch(r"\s*(\d+(?:,\d{3})*)\s*(?:units?|pieces?|items?|pcs|件|个|套|台)?\s*",minimum,re.I)
+    moq=decimal(match[1]) if match else None
+    if minimum and (moq is None or not moq or moq!=moq.to_integral_value()):
+        return "Confirm the supplier’s minimum order as a number of pieces."
+    if (moq is not None or quote.get("priceTier")) and quantity is None:
+        return "The quote has a quantity requirement. Confirm the order size to select its unit price."
+    if moq is not None and quantity<moq:
+        return f"The planned quantity of {quantity:,} is below the supplier’s minimum of {moq:,} units."
+    if quote.get("priceTier") and not tier_covers(quote["priceTier"],quantity):
+        return f"The quoted price tier ({quote['priceTier']}) does not cover {quantity:,} units. Obtain a quote for the planned quantity."
+    return ""
+
+
+def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     name=product["name"]
-    fields=state["fields"]
+    fields=state["fields"]=with_order_scope(state["fields"])
     inputs={}
     bindings={}
     supplied=[]
@@ -306,6 +547,19 @@ def estimate(payload,state,product,previous,stamp,zh):
         if fields.get("otherZero") and not any(k in fields for k in (key,*related)):
             return {"amount":"0","currency":"%" if key=="sellingFee" else "USD","text":fields["otherZero"]["text"]}
     basis=dict(fields)
+    quote=fields.get("unitPrice") or {}
+    quantity=decimal(fields.get("quantity",{}).get("amount"))
+    quote_blocker=quote_scope_issue(quote,quantity,stamp)
+    if quote_blocker:
+        basis["unitPrice"]={**quote,"amount":None}
+        state["quoteBlocker"]=quote_blocker
+    else:
+        state.pop("quoteBlocker",None)
+    changed_orders={key:record["orderQuantity"] for key,record in fields.items() if key in ORDER_CHARGES
+                    and record.get("orderQuantity") and quantity is not None and decimal(record["orderQuantity"])!=quantity}
+    for key in changed_orders:
+        basis[key]={**fields[key],"amount":None}
+    state["shipmentChargeBlocks"]=list(changed_orders)
     for key,related in (("freight",()),("insurance",()),("fees",("allEntry",)),("duty",("allEntry","dutyRate")),("extraDuty",("allEntry","extraRate")),("tax",("allEntry","taxRate")),
                         ("sellingFee",()),("flatFee",()),("fulfillment",())):
         if zero:=unseen_zero(key,related):basis[key]=zero
@@ -315,6 +569,12 @@ def estimate(payload,state,product,previous,stamp,zh):
         row=record.get("record") or {"label":LABELS[key],"value":record["text"],"status":"user-provided" if amount is not None else "unverified",
               "source":"User’s scenario","checkedAt":stamp,"recordLocator":"Scenario input · "+LABELS[key],"variant":name,
               "currency":record["currency"] if record["currency"] in ("USD","CNY") else None}
+        if key=="unitPrice":
+            row={**row,**{k:quote[k] for k in ("validUntil","quoteDate","priceTier","moq") if quote.get(k)}}
+            if quote_blocker:row.update(status="user-provided",displayOnly=True,useForCost=False,conditions=quote_blocker)
+        if key in changed_orders:
+            row={**row,"status":"user-provided","displayOnly":True,"useForCost":False,"quantity":changed_orders[key],
+                 "conditions":f"The amount was quoted for {changed_orders[key]} units. Confirm the charge for {quantity:,} units."}
         supplied.append(row)
         target="additionalRate" if key=="extraRate" else key
         if amount is not None and (key in CALCULATOR or key=="extraRate") and (key=="unitPrice" or record["currency"] in ("units","%","USD","USD/CNY")):
@@ -341,6 +601,11 @@ def estimate(payload,state,product,previous,stamp,zh):
     intro=(f"{name}（{scope}）的"+("进口成本估算。" if cost_only else "进口成本和转售利润估算。") if zh else
            f"Import cost for {name} ({scope})." if cost_only else f"Import cost and potential resale profit for {name} ({scope}).")
     lines=[intro]
+    if quote_blocker:lines.append(quote_blocker)
+    if changed_orders:
+        charges=", ".join(LABELS[key].lower() for key in changed_orders)
+        lines.append(f"请重新确认 {quantity:,} 件对应的运费及其他整单费用。" if zh else
+                     f"Requote the shipment for {quantity:,} units. The earlier {charges} applied to a different order size.")
     calculations=[]
     def calculated(label,number,formula,unit="USD"):
         calculations.append({"label":label,"value":money(number) if unit=="USD" else str(number),"status":"calculated",
@@ -362,8 +627,8 @@ def estimate(payload,state,product,previous,stamp,zh):
     goods=q*cost if q is not None and cost is not None else None
     missing=[]
     if cost is None:
-        quote=fields.get("unitPrice") or {}
-        missing.append("your booked USD-per-CNY rate and payment fees for the CNY quote" if quote.get("currency")=="CNY" and decimal(quote.get("amount")) is not None else
+        missing.append("a current supplier quote for the requested quantity" if quote_blocker else
+                       "your booked USD-per-CNY rate and payment fees for the CNY quote" if quote.get("currency")=="CNY" and decimal(quote.get("amount")) is not None else
                        "a consistent supplier quote per purchased unit" if quote else "supplier unit price and currency")
     if q is None:missing.append("order quantity")
     rate_missing=[]
@@ -482,7 +747,14 @@ def estimate(payload,state,product,previous,stamp,zh):
         if fee is None or fulfillment is None:missing.append("selling fee percentage and fixed fulfillment cost per sale" if fee is None and fulfillment is None else "selling fee percentage" if fee is None else "fixed fulfillment cost per sale")
         if sold is None:missing.append("expected units sold")
         if basis.get("flatFee") and flat is None:missing.append("confirmed flat selling fee per sale")
-    if not fields and not supplied:
+    if first_look and "unitPrice" not in basis:
+        if q is None:
+            lines.append("计划订购多少件？如果已有供应商报价，也请发来。" if zh else
+                         "How many units are you considering? If you already have a supplier quote, send it along.")
+        else:
+            lines.append(f"请发订购 {q:,} 件的供应商报价，并注明币种和包含的运费。" if zh else
+                         f"If you have a supplier quote for {q:,} units, send it with the currency and any shipping included.")
+    elif not fields and not supplied:
         if cost_only:
             lines.append("请先提供计划订量、对应规格的供应商单价及币种，以及已包含的运费。到岸成本为货款、国际运保费及进口税费之和。" if zh else
                          "Start with the order quantity and the supplier’s unit quote for the exact variant, including currency and shipping terms. Landed cost equals goods plus international freight, insurance and applicable import charges.")

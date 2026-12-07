@@ -58,6 +58,12 @@ def topics_for(text, direction):
     for key, pattern in SIGNS.items():
         if re.search(pattern+"|"+NATURAL[key], query, re.I):
             result.append(("us-duty" if direction == "CN_US" else "cn-duty") if key == "duty" else key)
+    if "ip" in result and "supplier" in result:
+        supplier_asked=re.search(NATURAL["supplier"]+r"|\b(?:supplier|vendor|factory).{0,18}(?:registry|legitimate|legal (?:name|entity)|registration|registered|verified|verification|real\b)|供应商.{0,8}(?:注册|核实|是否真实)",query,re.I)
+        if not supplier_asked and re.search(r"\b(?:supplier|vendor|manufacturer)(?:['’]s|s['’])\s+(?:[a-z-]{1,20}\s+){0,2}(?:logo|brand|mark|design|label|name)\b|供应商的(?:标志|标识|商标|品牌|设计)",query,re.I):
+            result.remove("supplier")
+        result.remove("ip")
+        result.insert(0,"ip")
     return result
 
 
@@ -424,6 +430,35 @@ def parse_federal_table(final,html,published):
     raise SourceError("No dated numeric CNY observation was confirmed in the H.10 release.")
 
 
+def customs_fx_report(payload):
+    q=payload["query"]
+    if payload.get("image") or not re.search(r"\bcustoms\b|海关|计征汇率",q,re.I) or not re.search(
+            r"\b(?:exchange|conversion)\s+rates?\b|\b(?:CNY|USD)\s*(?:per|/)\s*(?:USD|CNY)\b|汇率",q,re.I):
+        return None
+    if not re.search(r"\b(?:what|which|official|certified|used by customs|customs uses?)\b|海关|适用|官方",q,re.I):
+        return None
+    from product_grounding import result
+    china=payload["direction"]=="US_CN"
+    zh=bool(re.search(r"[\u3400-\u9fff]",q))
+    if china:
+        url="https://www.mofcom.gov.cn/zcfb/zgdwjjmywg/art/2025/art_68923263bddd4e95b6b5d98a93987be2.html"
+        locator="GACC Order No. 272, Article 13"
+        answer=("计征汇率仍待核实。请提供报关日期和发票币种，并核对中国海关适用月份的计征汇率。" if zh else
+                "Pending verification. China Customs uses the customs conversion rate for the declaration date. Confirm the filing date and invoice currency, then match the applicable monthly rate under GACC Order 272, Article 13.")
+    else:
+        url="https://www.ecfr.gov/current/title-19/chapter-I/part-159/subpart-C"
+        locator="19 CFR 159.32, 159.34 and 159.35"
+        answer=("计征汇率仍待核实。请提供实际出口日期及发票币种，核对该日适用的 CBP 认证汇率。" if zh else
+                "The shipment’s certified rate is unverified. For US customs, match the CBP rate to the actual exportation date and invoice currency. A Federal Reserve H.10 market observation can help with budgeting.")
+    title="Customs exchange rate"
+    row={"label":"Applicable customs rate","value":"Pending verification","status":"unverified","source":url,
+         "guidanceUrl":url,"recordLocator":locator,"country":"China" if china else "USA",
+         "conditions":"Regulatory guidance. An applicable dated rate record is still needed."}
+    report=result(payload,title,answer,[{"title":"Customs currency conversion","items":[row]}],now(),answer)
+    report["sources"]=[{"url":url,"title":locator,"evidenceRole":"guidance","recordLocator":locator}]
+    return report
+
+
 def topic_answer(report):
     topics=report.get("referenceTopics") or []
     if not topics:
@@ -446,7 +481,7 @@ def topic_answer(report):
                            "Obtain the destination channel's fee schedule, category and fulfillment method for China.")),
         "compliance":("Match the exact model, materials and intended use to CPSC requirements and confirm FDA jurisdiction where relevant."
                       if us else "Check the Chinese standard's mandatory status, scope and effective date. Match any CNCA certificate to the model and manufacturer, and screen U.S. export classification, end use and named parties through BIS and the CSL."),
-        "ip":("Cross-check WIPO Global Brand and PATENTSCOPE leads against "+("USPTO" if us else "CNIPA")+
+        "ip":("Send the exact mark text or logo image, and the owner if known. Cross-check WIPO Global Brand and PATENTSCOPE records against "+("USPTO" if us else "CNIPA")+
               " by term, class, territory, owner and record number. For patents review claims and national legal status. An empty search cannot establish clearance."),
     }
     for topic in topics[:2]:

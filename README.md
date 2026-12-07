@@ -11,6 +11,8 @@ AI/SSISTLY, pronounced “AI Assistly,” is a browser-based trade research and 
 
 Name a product, paste a listing, or select an item in a previous answer. Ask “What would it cost to import that product?” to see the quote subtotal, relevant public cost records and the charges still needed. With an order quantity, selling price and fees, the analyst calculates projected order contribution and break-even price. Open **View evidence** beside a figure to check its source and terms.
 
+You can also start with “Can you estimate the cost and profit of a product?” and share the name, listing or photo in your next message. The chat retains the request after reload. An expired quote or a quote outside its volume tier stays in the evidence and needs a current replacement before it can feed the estimate.
+
 Ask what physical products are trending in China, or name a category and marketplace. Each search can return up to 40 distinct marketplace listings grouped by department. Each row keeps the exact publisher title, original chart position, measurement period and date. Open the evidence beside a sales count or displayed consumer offer to see its source. The chart coverage is a sample of public records across Taobao, Tmall and JD.
 
 Choose **Estimate import cost and profit** beside a product, or ask about a named product in the same chat. Give the quantity, supplier quote and freight to calculate the known cash commitment. Add entry charges, selling fees, destination selling price and expected units sold for a profit scenario. Unknown charges remain pending. Consumer offers retain their marketplace, date and purchase conditions.

@@ -14,6 +14,7 @@ import evidence
 ASK = "what can be the cost and profit if i invest to that product to US"
 NAMED = "what can be the cost and profit if i invest Huawei Mate 60 Pro  product to US"
 COST_ONLY = "What would it cost to import that product?"
+READY = "are u ready to give me the cost and profit of the product that i will discuss with you?"
 ORDER = "Product: Glass garden markers\nQuantity: 40\nSupplier unit price: USD 2.50\nFreight: USD 20"
 FULL = ("For these same glass garden markers, all 40 units sell. Supplier unit price USD 2.50, freight USD 20 total, "
         "duty USD 8 total, US selling price USD 6 per unit, selling fees USD 0.50 per unit. "
@@ -49,6 +50,111 @@ class ProductInvestment(unittest.TestCase):
             self.assertIn("quantity",estimate["answer"])
             self.assertNotIn("unitPrice",estimate["economicInputs"])
             self.assertNotIn("sellingPrice",estimate["economicInputs"])
+
+    def test_readiness_requests_invite_an_item_without_starting_research_or_opening_a_report(self):
+        alternatives=(
+            READY,
+            "Could you estimate the cost and profit for a product I’m about to send?",
+            "Can you calculate costs and profits for my product?",
+            "Could you estimate my import costs?",
+            "你能帮我算成本和利润吗？待会儿发一个商品。",
+        )
+        with patch.object(conversation,"trained_response",side_effect=AssertionError("A readiness question reached the lesson router")), \
+             patch("evidence_prices.product_evidence",side_effect=AssertionError("No product was supplied")):
+            for q in alternatives:
+                with self.subTest(prompt=q):
+                    r=ask(q)
+                    self.assertEqual(r["kind"],"general")
+                    self.assertTrue(r["investmentContext"]["awaitingProduct"])
+                    self.assertFalse(r["sources"])
+                    self.assertNotIn("Gross profit per unit",r["answer"])
+            self.assertEqual(ask(alternatives[3])["investmentContext"]["goal"],"landed-cost")
+            self.assertIn("listing link, or a photo",ask(READY)["answer"])
+
+    def test_a_bare_name_starts_research_and_quotes_are_applied_in_the_same_chat(self):
+        started=ask(READY)
+        waiting=ask("I am planning to sell it on Etsy. Quantity: 60",started)
+        product=ask("It's a glazed stoneware coaster.",waiting)
+        self.assertEqual(product["investmentContext"]["channel"],"Etsy")
+        self.assertIn("glazed stoneware coaster",product["title"])
+        request=("Supplier unit price USD 3.20; freight USD 30; total import charges USD 18; "
+                 "selling price USD 7.50 per unit; selling fee 8%; flat selling fee USD 0.40 per unit. "
+                 "All other costs are zero. All 60 units sell. What's my profit?")
+        report=ask(request,product)
+        for total in ("240.00","450.00","60.00","150.00","4.78"):
+            self.assertIn("USD "+total,report["answer"])
+        self.assertIn("33.3%",report["answer"])
+        self.assertEqual(report["economicInputs"]["entryChargeTotal"],18)
+        self.assertFalse(report["investmentContext"].get("awaitingProduct"))
+        repeated=ask("So how much would I make?",report)
+        self.assertIn("USD 150.00",repeated["answer"])
+        self.assertIn("glazed stoneware coaster",repeated["title"])
+
+    def test_existing_bad_chat_can_continue_and_an_unrelated_lesson_stays_available(self):
+        legacy={"kind":"trade","direction":"CN_US","query":READY,"title":"Margin and unit economics",
+                "answer":"Gross profit per unit is the selling price minus the cost of that unit."}
+        product=ask("Anker 737 Power Bank",legacy)
+        self.assertEqual(product["investmentContext"]["candidates"][0]["name"],"Anker 737 Power Bank")
+        self.assertIn("How many units",product["answer"])
+        self.assertNotIn("Gross profit per unit",product["answer"])
+        self.assertEqual(ask("Recheck sources",legacy)["kind"],"general")
+        lesson=ask("What is the difference between gross margin and markup?",ask(READY))
+        self.assertIn("divides",lesson["answer"])
+        different=ask("Can you get me the import cost of a product that I will show you?",quoted())
+        self.assertTrue(different["investmentContext"]["awaitingProduct"])
+        self.assertNotIn("Glass garden",different["answer"])
+        self.assertFalse(different["investmentContext"]["fields"])
+
+    def test_listing_from_an_intake_preserves_published_price_as_comparison(self):
+        from test_site_crawl import Publisher, SHOP, html
+        url=SHOP+"/products/olive"
+        snippet={"@context":"https://schema.org","@type":"Product","name":"Olive notebook","sku":"NB-14","url":url,
+                 "offers":{"@type":"Offer","url":url,"price":"13.50","priceCurrency":"USD","availability":"https://schema.org/InStock"}}
+        publisher=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /",
+                             url:html("Olive notebook",'<script type="application/ld+json">'+json.dumps(snippet)+'</script>')})
+        started=ask(READY)
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("site_crawl.read_public",side_effect=publisher), \
+             patch("site_crawl.pace"),patch("investment_checks.lookup",return_value=([],"Unneeded currency fixture")):
+            r=ask("Product: "+url,started)
+        self.assertIn("Olive notebook",r["title"])
+        product=r["productCandidates"][0]
+        self.assertEqual(product["sku"],"NB-14")
+        self.assertEqual(product["recordUrl"],url)
+        self.assertTrue(product["recordLocator"])
+        self.assertEqual(publisher.read.count(url),1)
+        self.assertNotIn("unitPrice",r["economicInputs"])
+        self.assertNotIn("sellingPrice",r["economicInputs"])
+        self.assertTrue(any(str(row["value"]).endswith("13.50") for row in r["productEvidence"]["observations"]))
+
+    def test_photo_waits_for_confirmation_before_using_a_product_match(self):
+        intro=ask(READY)
+        with patch("research.identify_image",return_value=(["Portable label printer","Mini thermal receipt printer"],"Find the model label.")):
+            photo=ask("Here's the product photo.",intro,image="test-image")
+        self.assertIn("Possible matches",photo["answer"])
+        self.assertTrue(photo["investmentContext"]["awaitingProduct"])
+        self.assertNotIn("economicInputs",photo)
+        selected=ask("2",photo)
+        self.assertEqual(selected["productCandidates"][0]["name"],"Mini thermal receipt printer")
+        self.assertIn("How many units",selected["answer"])
+        self.assertNotIn("sellingPrice",selected["economicInputs"])
+
+    def test_expired_or_wrong_tier_quote_stays_visible_without_feeding_the_estimate(self):
+        waiting=ask(READY)
+        expired=ask("Product: Olive bottles\nQuantity: 120\nSupplier unit price: CNY 14\nQuote valid until: 2021-04-30\nFreight: USD 19",waiting)
+        self.assertIn("expired on 2021-04-30",expired["answer"])
+        self.assertNotIn("unitPrice",expired["economicInputs"])
+        rows=[row for group in expired["sections"] for row in group["items"]]
+        quote=next(row for row in rows if row.get("validUntil")=="2021-04-30")
+        self.assertFalse(quote["useForCost"])
+        initial=ask("Product: Linen carry pouches\nQuantity: 120\nSupplier unit price: USD 4\nPrice tier: 100-150 pieces\nFreight: USD 34",waiting)
+        self.assertIn("USD 514.00",initial["answer"])
+        revised=ask("Quantity: 180",initial)
+        self.assertIn("100-150 pieces",revised["answer"])
+        self.assertNotIn("unitPrice",revised["economicInputs"])
+        self.assertNotIn("freight",revised["economicInputs"])
+        self.assertIn("Requote the shipment for 180 units",revised["answer"])
+        repaid=ask("Supplier unit price: USD 3.70\nPrice tier: 151-300 pieces\nFreight: USD 40",revised)
+        self.assertIn("USD 706.00",repaid["answer"])
 
     def test_full_natural_cash_quote_same_answer_and_calculator_after_annotation(self):
         partial=quoted()
@@ -289,3 +395,12 @@ class ProductInvestment(unittest.TestCase):
             cost=turn("cost-only-history",3,COST_ONLY)
             self.assertIn("USD 120.00",cost["answer"])
             self.assertNotRegex(cost["answer"],r"selling price|profit|markup")
+            ready=turn("product-readiness",1,READY)
+            self.assertEqual(ready["kind"],"general")
+            queued=turn("product-readiness",2,"Glass garden markers")
+            self.assertIn("Glass garden markers",queued["title"])
+            quoted=turn("product-readiness",3,"Quantity: 40\nSupplier unit price: USD 2.50\nFreight: USD 20")
+            self.assertIn("USD 120.00",quoted["answer"])
+            history=app.api("GET","/api/chats/product-readiness",owner,{})[1]
+            self.assertEqual(history["turns"][0]["result"]["investmentContext"],ready["investmentContext"])
+            self.assertEqual(history["turns"][-1]["result"]["economicInputs"]["freight"],20)

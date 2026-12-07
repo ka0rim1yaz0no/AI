@@ -69,6 +69,50 @@ class AnalystIntegrationTests(unittest.TestCase):
         self.assertIn("USD 400.00", reply["answer"])
         self.assertIn("USD 600.00", reply["answer"])
 
+    def test_bilingual_pack_weight_and_checkout_math_reach_the_calculator_before_guidance(self):
+        cases=(
+            ("Checkout on a USD 45 basket charges a payment fee of 3.2% of the order plus USD 0.19. How much is the fee and payout?",
+             ("USD 1.63","USD 43.37"),"per order"),
+            ("一袋有12颗相同螺丝，比较每袋12颗要18元与每袋20颗要24元。每颗多少钱？",
+             ("CNY 1.50","CNY 1.20"),"per item"),
+            ("Normalize the same plain soap per 100 g. One offer holds three 80 g bars for USD 6.00, the other holds two 200 g bars for USD 8.00. Which is cheaper by weight?",
+             ("USD 2.50","USD 2.00"),"per 100 g"),
+            ("There are eight washers in each box. If I order 15 boxes at USD 6.00 a box, how many washers arrive and what is the cost per washer?",
+             ("120 washers","USD 0.75"),"per item"),
+            ("My trial had 24 paid orders, and 5 of them were fully refunded. Calculate how many orders remain and what that says about demand.",
+             ("19 orders","24 − 5"),"orders"),
+        )
+        for q,values,unit in cases:
+            with self.subTest(query=q):
+                r=conversation.respond(request(q))
+                for value in values:self.assertIn(value,r["answer"])
+                self.assertTrue(any(row.get("status")=="calculated" and row.get("unit")==unit
+                                    for section in r["sections"] for row in section["items"]))
+
+    def test_named_shipping_quotes_and_booked_exchange_rate(self):
+        freight=conversation.respond(request("For 55 wool dryer balls, Cedar quotes USD 2.80 a piece plus USD 18 freight. "
+                                              "Birch offers USD 3.20 a piece delivered. Compare both quotes."))
+        for value in ("USD 172.00","USD 176.00","USD 4.00"):
+            self.assertIn(value,freight["answer"])
+        self.assertIn("same destination",freight["answer"])
+        fx=conversation.respond(request("For 60 copper cable guides, Delta quotes USD 3 per unit, Willow quotes CNY 23 per unit. "
+                                         "I locked 1 USD = 7.2 CNY. Compare their goods-only totals."))
+        self.assertIn("CNY 1,296.00",fx["answer"])
+        self.assertIn("CNY 84.00",fx["answer"])
+        self.assertFalse(fx["sources"])
+
+    def test_customs_fx_and_accessory_scope_dont_claim_an_opened_price(self):
+        for route,expected in (("CN_US","exportation date"),("US_CN","declaration date")):
+            r=conversation.respond(request("What official exchange rate should I use for customs today?", direction=route))
+            self.assertIn(expected,r["answer"])
+            self.assertEqual(r["decision"]["verdict"],"Pending verification")
+            self.assertFalse(r["economicInputs"])
+            self.assertEqual(r["sources"][0]["evidenceRole"],"guidance")
+        r=conversation.respond(request("I need a 750 mL bottle. The other listing is only a replacement cap. Is it a valid price comparable?"))
+        self.assertIn("accessory-only",r["answer"])
+        self.assertIn("completed sale",r["answer"])
+        self.assertFalse(r["sources"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -134,7 +134,7 @@ def add_cost_checks(report, payload):
                             "checkedAt":row["checkedAt"],"recordLocator":row["recordLocator"]})
     quote = fields.get("unitPrice",{})
     exchange = next((r for r in rows if r.get("rawRate")),None)
-    if quote.get("currency")=="CNY" and not fields.get("fx") and exchange:
+    if quote.get("currency")=="CNY" and not fields.get("fx") and exchange and not state.get("quoteBlocker"):
         try:
             amount = Decimal(quote["amount"])
             observation = date.fromisoformat(exchange["observationDate"])
@@ -155,7 +155,7 @@ def add_cost_checks(report, payload):
                                        "unit":"USD per order","quantity":str(units),"formula":order_formula})
                     explanation+=" "+order_formula+"."
                     freight=fields.get("freight") or {}
-                    if freight.get("currency") in ("USD","CNY"):
+                    if freight.get("currency") in ("USD","CNY") and "freight" not in state.get("shipmentChargeBlocks",()):
                         shipping=Decimal(str(freight["amount"]))
                         if shipping.is_finite() and shipping>=0:
                             shipping_usd=shipping if freight["currency"]=="USD" else shipping/Decimal(exchange["rawRate"])

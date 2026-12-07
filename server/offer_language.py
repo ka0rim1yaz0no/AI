@@ -2,7 +2,7 @@
 import re
 
 
-ENGLISH=re.compile(r"\b(?P<name>[A-Z][A-Za-z0-9&'-]*(?:\s+[A-Z][A-Za-z0-9&'-]*){0,3})(?:['’]s)?(?=\s*(?:(?i:quotes?|quoted|offers?|offered|charges?|asks?|requires?|wants?|has a minimum|will sell|can supply|MOQ|minimum order)\b|[:,(]?\s*(?:(?i:at)\s+)?(?:[$€£]|\b(?:USD|CNY|EUR|GBP)\s*\d|\d+\s*[- ](?:unit|piece)s?\s+(?:MOQ|minimum))|:\s*(?:\d|MOQ)))")
+ENGLISH=re.compile(r"\b(?P<name>[A-Z][A-Za-z0-9&'-]*(?:\s+[A-Z][A-Za-z0-9&'-]*){0,3})(?:['’]s)?(?=\s*(?:(?i:quotes?|quoted|offers?|offered|charges?|invoices?|bills?|asks?|requires?|wants?|has a minimum|will sell|can supply|MOQ|minimum order|is(?=\s+(?:USD|CNY|RMB|EUR|GBP|[$€£])))\b|[:,(]?\s*(?:(?i:at)\s+)?(?:[$€£]|\b(?:USD|CNY|EUR|GBP)\s*\d|\d+\s*[- ](?:unit|piece)s?\s+(?:MOQ|minimum))|:\s*(?:\d|MOQ)))")
 CHINESE=re.compile(r"(?:^|[，,；;。:：\n]|而|相比之下|另一家|但是|对比|比较)\s*(?P<name>[\u3400-\u9fffA-Za-z]{2,14}?)(?=的?(?:报(?:价|出)|开价|给出|单价|最低订|起订|每件|每个|每只|提供|要求|[:：]\s*(?:[¥￥$]|\d|MOQ|单价|起订)))")
 STOP={"moq","price","unit","cost","freight","shipping","quantity","minimum","order","we","who","which","what","how","the","both","each","this","that","i","采购","单价","运费","报价","最低订量","起订量"}
 
@@ -17,6 +17,7 @@ def segment_offers(raw, explicit):
             start,end=m.span("name")
             if any(start<b and end>a for a,b,_ in found):continue
             name=m["name"].strip()
+            name=re.sub(r"['’]s$","",name,flags=re.I)
             prefix=re.match(r"(?i)^(?:Compare|Between|From|Meanwhile|And|But|While)\s+",name)
             if prefix:start+=prefix.end();name=name[prefix.end():]
             if name.lower() in STOP or name in {"USD","CNY","EUR","GBP","FOB","EXW","DDP"}:continue

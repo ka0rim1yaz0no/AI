@@ -13,9 +13,10 @@ import site_analysis
 import china_trends
 import trend_roundup
 import openai_provider
-from analyst_model import trained_response
+from analyst_advice import evidence_gap, scoped_comparison
+from analyst_model import supplied_calculation, trained_response
 from product_grounding import category_hint, practice_response
-from reference_checks import topic_answer, topics_for
+from reference_checks import customs_fx_report, topic_answer, topics_for
 from sources import SourceError, clipped, local_json, model_timeout, now
 
 
@@ -42,7 +43,7 @@ MARKET_PRICE = re.compile(r"\b(?:sells? for|retails? (?:for|at)|current (?:retai
 PRICE_FIGURE = re.compile(r"(?:[$¥￥£€]|\b(?:USD|CNY|RMB|EUR|GBP|CAD|AUD|JPY)\s*)\s*\d+(?:[.,]\d+)*|\b(?:\d+(?:[.,]\d+)*|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)\s*(?:dollars?|yuan|bucks|euros?|pounds?|yen|元|美元|人民币)|(?:\d+|[一二三四五六七八九十百千万]+)元(?:/件)?",re.I)
 PROVE = re.compile(r"\b(?:prove|proof|verif(?:y|ied)|confirm(?:ed)?|fact[- ]?check|really|true|correct|says?|claims?|supposedly|right\b|evidence that)\b|证明|证实|核实|真的吗|是真的吗|据说|声称|属实",re.I)
 VOLUME_QUESTION = re.compile(r"\bhow many\b.{0,80}\b(?:sold|sell|purchased|bought)\b|\b(?:actual|exact|real|verified) (?:sales|sales volume|units sold)\b|实际销量|卖了多少|销量是多少",re.I)
-WRITING = re.compile(r"^(?:please\s+)?(?:write|rewrite|translat\w*|draft|caption|proofread|summari[sz]e)\b|^(?:翻译|改写|写一|润色)",re.I)
+WRITING = re.compile(r"(?:^|[.!?]\s+)(?:please\s+)?(?:write|rewrite|translat\w*|draft|caption|proofread|summari[sz]e)\b|^(?:翻译|改写|写一|润色)",re.I)
 MODEL_VERIFICATION = re.compile(r"\b(?:I|we) (?:have |just )?(?:verified|checked|opened|confirmed) (?:that|the|this|an? |[\w.-]+\.(?:com|cn))|"
     r"\b(?:official (?:data|statistics)|(?:sales|supplier|merchant) records) (?:confirm|prove|show)|^\s*(?:source|citation|来源|出处)\s*[:：]|我(?:已|刚)?(?:查阅|核实|验证|打开)了",re.I)
 
@@ -331,7 +332,8 @@ def interpret_name(text):
 
 
 def bare_name(q):
-    return (0<len(q)<=100 and len(q.split())<=8 and not ASK.match(q) and not TRADE.search(q)
+    request = re.sub(r"^(?:please|kindly)\s+", "", q, flags=re.I)
+    return (0<len(q)<=100 and len(q.split())<=8 and not ASK.match(request) and not TRADE.search(q)
             and not re.search(r"[\n@?!？!:：=]|是什么|为什么|怎么|如何|是谁|请问",q) and q.lower() not in ("hello","hi","hey","thanks","thank you"))
 
 
@@ -384,7 +386,7 @@ def casual_fields(q):
         inferred["Budget"] = "USD "+budget[1].replace(",","")
     item = re.search(r"\b(?:units?|pieces?|pcs|items?)\s+of\s+(.+?)(?=\s+(?:at|for|with|from|on|into)\b|[?!.\n]|$)", q,re.I)
     if not item:
-        item=re.search(r"\b(?:import(?:ing)?|export(?:ing)?|source|sourcing|research|purchase)\s+(?:a |an |some )?(.+?)(?=\s+(?:at|for|with|from|into|to (?:china|the us|usa))\b|[?!.\n]|$)",q,re.I)
+        item=re.search(r"\b(?:import(?:ing)?(?: and (?:sell|resell|distribute))?|export(?:ing)?|source|sourcing|research|purchase)\s+(?:a |an |some )?(.+?)(?=\s+(?:at|for|with|from|into|(?:to|in) (?:china|the us|usa|the united states))\b|[?!.\n]|$)",q,re.I)
     if not item and topics_for(q,"CN_US"):
         item=re.search(r"\b(?:dut(?:y|ies)|tariffs?|demand|marketplace fees|freight|supplier|sales rank)\b.{0,28}?\b(?:apply to|for|on)\s+(?:a |an |some )?([\w -]{3,85}?)(?=\s+(?:from|into|under|with|in (?:china|the us|usa))\b|[?!.\n]|$)",q,re.I)
     if item:
@@ -395,7 +397,7 @@ def casual_fields(q):
 
 
 def is_trade(q, image, previous, messages):
-    if re.match(r"^(?:write|rewrite|summari[sz]e|translate|caption|proofread|describe (?:this|the) (?:photo|picture|file))\b",q,re.I):
+    if WRITING.search(q) or re.match(r"^describe (?:this|the) (?:photo|picture|file)\b",q,re.I):
         return False
     if re.search(r"^(?:product|unit price|moq|quantity|quote date|supplier)\s*[:：=]",q,re.I|re.M) or research.URL.search(q):
         return True
@@ -411,7 +413,7 @@ def is_trade(q, image, previous, messages):
         return True
     if re.search(MONEY+r"\s*(?:each|apiece|per unit)",q,re.I):
         return True
-    if image or ASK.match(q) or re.search(r"[?？]|是什么|为什么|怎么|如何|是谁",q) or q.strip().lower() in ("hi","hello","hey","thanks","thank you"):
+    if image or ASK.match(re.sub(r"^(?:please|kindly)\s+","",q,flags=re.I)) or re.search(r"[?？]|是什么|为什么|怎么|如何|是谁",q) or q.strip().lower() in ("hi","hello","hey","thanks","thank you"):
         return False
     if messages and not re.search(r"^(?:research|analyze|import|product)\b",q,re.I):
         return False
@@ -497,12 +499,12 @@ def order_change(q, previous):
     reversed_request=re.fullmatch(rf"instead of\s+{numeral}\s*[,，]\s*(?:(?:can we|could we|please|let's|do|use|order|buy|make it|just)\s+)*{numeral}",text)
     if reversed_request:
         text=f"change from {reversed_request[1]} to {reversed_request[2]}"
-    clause=re.split(r"[?？;；\n，]|,(?!\d)|\s+(?:at|costing)\s+(?=\$|usd|us\$)",text,maxsplit=1)[0]
+    clause=re.split(r"[?？;；\n，]|,(?!\d)|\.\s+(?=(?:what|how|can|will|does)\b)|\s+(?:at|costing)\s+(?=\$|usd|us\$)",text,maxsplit=1)[0]
     if title:
         clause=re.sub(r"(?<=\d)\s*"+re.escape(title)+r"(?![a-z])"," units",clause,flags=re.I)
     clause=re.sub(r"^.{0,85}?\bif\s+(?=(?:(?:i|we|you)\s+)?(?:change|cut|increase|reduce|order|buy|adjust|revise|set|double|halve)\b)", "", clause,flags=re.I)
     clause=re.sub(r"^(?:(?:what if|what about|how about|how much for|instead|actually|please|could (?:i|we|you)|can (?:i|we|you)|let's|let us|recalculate (?:it )?for|i want|i'd like|i|we|only|just|need|want|to)\s+|(?:如果|假如|请|我们|我|那就|那|把|将))+", "", clause)
-    clause=re.sub(r"\s+(?:instead|this time|please|for this order)$|(?:的话|可以吗|怎么样|行吗|试试|如何|呢|吧)$","",clause).strip()
+    clause=re.sub(r"\s+(?:instead|this time|please|for this order|for the (?:revised|next) (?:run|order|batch))$|(?:的话|可以吗|怎么样|行吗|试试|如何|呢|吧)$","",clause).strip()
     bare=re.fullmatch(rf"(?:only\s+|只要|只订)?{numeral}",clause)
     count_words=re.search(rf"{COUNT_TOKEN}\s*(?:{PIECE}|more|fewer|less|extra)(?![a-z])",clause)
     numeric_choice=re.match(rf"{numeral}\s*(?:instead of|rather than|or|或|而不是|替代)",clause)
@@ -780,6 +782,11 @@ def recheck_previous(payload,previous,messages):
         result=marketplace.analyze(request,rank_context)
     elif (rank_context.get("marketplace") or {}).get("platform")=="eBay" and marketplace.named_rank_question(original):
         result=marketplace.analyze(request,rank_context)
+    elif (previous.get("investmentContext") or {}).get("awaitingProduct"):
+        seed=(previous.get("websiteScan") or {}).get("seedUrl")
+        result=product_investment.product_intake({**request,"query":seed or "go ahead"},previous)
+    elif product_investment.wants_intake(original):
+        result=product_investment.product_intake(request,previous)
     elif previous.get("investmentContext") and previous["investmentContext"].get("selected") is not None:
         goal=previous["investmentContext"].get("goal")
         result=product_investment.analyze({**request,"query":"What would it cost to import that product?" if goal=="landed-cost" else "Estimate cost and profit for that product."},previous)
@@ -845,6 +852,15 @@ def respond(payload,previous=None):
     same_estimate=previous and previous.get("investmentContext",{}).get("chatDirection")==payload["direction"]
     if direction_changed or NEW_SCENARIO.search(q) or (previous and previous.get("direction") not in (None,payload["direction"]) and not same_estimate):
         previous,messages=None,[]
+    if direction_changed and not image and re.search(r"\b(?:same (?:calculation|estimate)|new (?:trade )?direction)\b|同样的计算|新路线",q,re.I) and re.search(
+            r"\b(?:no|without|don't have (?:a|the))\s+(?:new\s+)?(?:supplier |freight )?quote\b|没有报价|未报价",q,re.I):
+        route="China → USA" if payload["direction"]=="CN_US" else "USA → China"
+        answer=(f"{route} 的到岸成本仍待核实。请提供适用于新路线及订量的报价，包括币种、已含运费和进口税费。" if marketplace.chinese(q) else
+                f"The landed total for {route} is unknown without a current quote for that route and quantity. Include the quote currency and the freight and import charges it covers.")
+        return {"kind":"general","title":"New route estimate","query":q,"direction":payload["direction"],"checkedAt":now(),
+                "answer":answer,"sources":[],"warnings":[],"clarifications":[]}
+    if intake:=product_investment.product_intake(payload,previous):
+        return intake
     scoped_recheck=previous and (previous.get("investmentContext") or previous.get("referenceChecks")) and re.fullmatch(
         r"(?:please\s+)?(?:double[ -]?check|recheck|refresh|verify|check again)\s+(?:(?:all|the|my|these|its|remaining|missing|unverified|unconfirmed|available|product)\s+)*(?:sources?|figures?|numbers?|prices?|records?|information)(?:\s+(?:again|and (?:get|find|check|gather) (?:more|all|additional) (?:product )?(?:information|details|evidence)))?[.?! ]*",
         q,re.I)
@@ -881,6 +897,10 @@ def respond(payload,previous=None):
             venue=marketplace.request(q,market_context)
             if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):
                 return marketplace.analyze(payload,market_context)
+        if calculation:=scoped_comparison(payload) or supplied_calculation(payload,previous) or evidence_gap(payload):
+            return calculation
+        if custom_rate:=customs_fx_report(payload):
+            return custom_rate
     metric=None
     if not image and not payload.get("marketFocus") and len(q)<700 and not research.URL.search(q) and "\n" not in q and not WRITING.search(q):
         if proof_request(q):
@@ -916,7 +936,7 @@ def respond(payload,previous=None):
     launch=None if contextual_market and previous.get("marketplace") else research.launch_report(payload,previous)
     if launch: return launch
     if not direction_changed:
-        selected=revised_order(payload,previous) or practice_response(payload) or trend_roundup.analyze(payload,previous) or china_trends.analyze(payload,previous) or site_analysis.analyze(payload,previous) or marketplace.analyze(payload,previous) or trained_response(payload,previous)
+        selected=revised_order(payload,previous) or practice_response(payload) or trend_roundup.analyze(payload,previous) or china_trends.analyze(payload,previous) or site_analysis.analyze(payload,previous) or marketplace.analyze(payload,previous) or (None if WRITING.search(q) else trained_response(payload,previous))
         if selected: return selected
     else:
         selected=trend_roundup.analyze(payload) or china_trends.analyze(payload) or site_analysis.analyze(payload) or marketplace.analyze(payload)

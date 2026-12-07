@@ -461,7 +461,7 @@ def assemble(payload, batch, prior=None):
     return report
 
 
-def analyze(payload, previous=None):
+def analyze(payload, previous=None, *, product_page_only=False):
     if payload.get("image"):
         return None
     question=(payload.get("question") or payload.get("query") or "").strip()
@@ -490,7 +490,7 @@ def analyze(payload, previous=None):
         reply={**old,"websiteScan":{**old["websiteScan"]}}
         reply["answer"]=describe(reply,question,now())
         return reply
-    from site_crawl import scan_site
+    from site_crawl import path_kind, scan_site
     stamp=now()
     try:
         if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","yes","true"):
@@ -499,6 +499,8 @@ def analyze(payload, previous=None):
             state=old["websiteScan"]
             batch=scan_site(seed, question, frontier=state["nextUrls"],visited=[p["url"] for p in state["pages"]],
                             max_pages=min(8,PAGE_LIMIT-len(state["pages"])))
+        elif product_page_only and path_kind(seed)=="product":
+            batch=scan_site(seed,question,max_pages=1,max_seconds=10)
         else:
             batch=scan_site(seed, question)
     except (SourceError,OSError,ValueError,UnicodeError) as exc:

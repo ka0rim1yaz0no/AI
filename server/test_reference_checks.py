@@ -11,6 +11,17 @@ import reference_checks as refs
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_logo_question_prioritizes_the_mark_and_legal_question_keeps_the_product(self):
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}):
+            payload={"query":"Could using a supplier’s unconfirmed logo on my bag create a trademark issue in China?", "direction":"US_CN"}
+            report=conversation.respond(payload)
+            self.assertEqual(report["referenceTopics"],["ip"])
+            self.assertIn("CNIPA",report["answer"])
+            self.assertNotIn("Thomasnet",report["answer"])
+            report=conversation.respond({**payload,"query":"Can I legally import and sell an electric kettle in China?"})
+            self.assertEqual(report["title"],"electric kettle")
+            self.assertIn("compliance",report["referenceTopics"])
+
     def test_route_aware_matrix_questions(self):
         scenarios=[
             ("What duty will I pay on this product?", ("us-duty", "us_trade_orders"), ("cn-duty","cn_vat")),

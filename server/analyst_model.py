@@ -107,6 +107,25 @@ def classify(prompt,model=None):
     return label
 
 
+def supplied_calculation(payload,previous=None):
+    """Run supported arithmetic on stated inputs before looking for external claims."""
+    from analyst_advice import answer_for
+    q=unicodedata.normalize("NFKC",payload.get("query","")).strip()
+    if (payload.get("image") or payload.get("marketFocus") or not 3<=len(q)<=2400 or FIELD_INPUT.search(q)
+            or NON_ANALYSIS.search(q) or OPERATIONS.search(q) or not re.search(r"\d",q)):
+        return None
+    asks_math=re.search(r"\b(?:calculate|compute|work out|compare|normalize|normalise|how (?:much|many|large)|"
+                        r"which.{0,25}(?:costs?|cheaper|offer|price|bill|better)|(?:what|which).{0,32}(?:price|profit|margin|markup|fee|payout|keep|left|subtotal|difference|percent)|"
+                        r"show.{0,30}(?:gross|margin|markup|total)|break[- ]even|(?:quotes?|prices?) tie)\b|算|多少|比较|省钱|更低|利润率|加价率|盈亏|哪家",q,re.I)
+    if not asks_math:return None
+    for method in ("margin","supplier","comparable","demand"):
+        reply=answer_for(method,payload,previous)
+        if reply and any(row.get("status")=="calculated" for group in reply["sections"] for row in group["items"]):
+            reply["analysisMethod"]={"name":method,"inputBasis":"stated figures"}
+            return reply
+    return None
+
+
 def trained_response(payload,previous=None):
     if payload.get("image") or payload.get("marketFocus") or payload.get("previousDirection") and payload["previousDirection"]!=payload["direction"]:
         return None

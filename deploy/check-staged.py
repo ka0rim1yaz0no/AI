@@ -66,6 +66,20 @@ def main(archive, online=False):
         assert product_result["kind"] == "trade" and "analysisMethod" not in product_result
         assert product_result["title"] == "Test cable organizer", product_result["title"]
         print("Staged structured product field retained its product-specific report.")
+        guided = []
+        for index, text in enumerate((
+            "are u ready to give me the cost and profit of the product that i will discuss with you?",
+            "Test storage hooks",
+            "Quantity: 12\nSupplier unit price: USD 2.50\nFreight: USD 5",
+        ), 1):
+            job = app.submit("private-advice", {"mode":"chat","chatId":"estimate-intake","turnId":str(index),"query":text,"direction":"CN_US"})
+            app.PENDING.join()
+            completed = app.api("GET", "/api/jobs/" + job["id"], "private-advice", {})[1]
+            assert completed["status"]=="done", completed["status"]
+            guided.append(completed["result"])
+        assert guided[0]["kind"]=="general" and guided[0]["investmentContext"]["awaitingProduct"]
+        assert "Test storage hooks" in guided[1]["title"] and "USD 35.00" in guided[2]["answer"]
+        print("Staged readiness question, product name and quote produced a private USD 35.00 subtotal.")
         from evidence import annotate_report
         expired = {"label":"Supplier unit price","status":"user-provided","value":"USD 18",
                    "source":"Staging fixture","validUntil":"2000-01-02","recordLocator":"Staged quote"}
