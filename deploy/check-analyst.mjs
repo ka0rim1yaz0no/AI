@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium, expect } from '@playwright/test';
 
 const site = process.env.AISSISTLY_CHECK_SITE || 'https://aissistly.srv1624366.hstgr.cloud';
+const { version: selectorVersion } = JSON.parse(await readFile(new URL('../server/AISSISTLY_Analyst_Model.json', import.meta.url), 'utf8'));
+assert.ok(selectorVersion);
 const browser = await chromium.launch({ executablePath:process.env.AISSISTLY_CHROME || undefined, headless:true });
 const cases = [
   {prompt:"My unit cost is USD 9 and my selling price is USD 15. What are my gross margin and markup?", method:'margin', words:[/40%/, /66\.67%/]},
@@ -32,7 +35,7 @@ try {
     for (const word of words) await expect(answer).toContainText(word,{timeout:120000});
     const result = (await (await page.request.get(site+'/api/jobs/'+id)).json()).result;
     assert.equal(result.analysisMethod?.name || null,method);
-    if (method) assert.equal(result.analysisMethod.selectorVersion,'2026-12-07.3');
+    if (method) assert.equal(result.analysisMethod.selectorVersion,selectorVersion);
     if (title) assert.equal(result.title,title);
     if (withheldPrice) assert.equal(result.economicInputs?.unitPrice,undefined);
     console.log(JSON.stringify({prompt, method:result.analysisMethod || null, answer:result.answer.slice(0,350)}));

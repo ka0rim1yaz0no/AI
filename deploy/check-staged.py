@@ -1,5 +1,6 @@
 """Exercise the release against an empty private database before activation."""
 import importlib
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -64,7 +65,8 @@ def main(archive, online=False):
         app.PENDING.join()
         result = app.api("GET", "/api/jobs/" + advice["id"], "private-advice", {})[1]["result"]
         method = result.get("analysisMethod") or {}
-        assert method.get("name") == "margin" and method.get("selectorVersion") == "2026-12-07.3", "Unexpected trained margin selector"
+        expected_version = json.loads((runtime / "AISSISTLY_Analyst_Model.json").read_text(encoding="utf-8"))["version"]
+        assert expected_version and method.get("name") == "margin" and method.get("selectorVersion") == expected_version, (method, expected_version)
         assert "revenue" in result["answer"].lower() or "selling price" in result["answer"].lower(), result["answer"]
         print("Staged trained analyst:", method["name"], method["selectorVersion"], "margin denominator verified.")
         product = app.submit("private-advice", {"mode":"chat", "chatId":"product-check", "turnId":"first",
