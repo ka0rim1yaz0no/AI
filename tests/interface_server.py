@@ -3,6 +3,7 @@ import os
 import json
 import sys
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from wsgiref.simple_server import make_server
 
@@ -10,9 +11,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import app
 import conversation
 import china_trends
+import county_sales
 import trend_roundup
 import ebay_auto
 import ebay_bestsellers
+import investment_checks
 import research
 import site_crawl
 from test_site_crawl import Publisher
@@ -131,6 +134,42 @@ def fixture_browse_http(url, headers, deadline, data=None):
 
 os.environ["AISSISTLY_EBAY_BROWSE_TOKEN"]="fixture-browse-token"
 ebay_auto.http_json=fixture_browse_http
+
+county_attempts = 0
+
+
+def fixture_county_records(url, **_kwargs):
+    global county_attempts
+    if url == county_sales.HOST + "/robots.txt":
+        county_attempts += 1
+        if county_attempts == 1:
+            raise county_sales.CountyTransportError("The county portal connection timed out or was interrupted.")
+        return url, "User-agent: *\nAllow: /resource"
+    if url.startswith(county_sales.INVENTORY + "?"):
+        rows = [{":id": "row-test.inventory01", ":updated_at": county_sales.now(), "code": "10112",
+                 "description": "ALLAGASH WHITE 4/6 NR - 12.0Z (6-Pack)", "category": "BEER",
+                 "size": "6pk", "totalinventory": "5", "price": "13.49"}]
+    elif url.startswith(county_sales.SALES + "?"):
+        last_month = date.fromisoformat(county_sales.now()[:10]).replace(day=1) - timedelta(days=1)
+        rows = [{":id": "row-test.county-sales", "calendar_year": str(last_month.year), "cal_month_num": str(last_month.month),
+                 "item_code": "10112", "item_description": "ALLAGASH WHITE 4/6 NR - 12.0Z (6-Pack)", "item_type": "BEER",
+                 "rtl_sales": "44.75", "whs_sales": "97"}]
+    else:
+        raise AssertionError(f"Unexpected test county resource: {url}")
+    return url, json.dumps(rows)
+
+
+county_sales.read_public = fixture_county_records
+county_sales.pace = lambda *args, **kwargs: None
+
+
+def fixture_fx():
+    stamp = investment_checks.now()
+    return {"url": investment_checks.H10, "provider": "Federal Reserve H.10", "checkedAt": stamp,
+            "effectiveDate": stamp[:10], "publishedDate": stamp[:10], "text": "1 USD = 6.6701 CNY"}
+
+
+investment_checks.federal_exchange = fixture_fx
 app.initialize()
 with make_server("127.0.0.1", int(sys.argv[1]), app.application, server_class=app.ThreadedServer) as server:
     server.serve_forever()

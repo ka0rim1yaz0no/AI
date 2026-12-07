@@ -1,0 +1,208 @@
+import { EvidencePanel, verifiedURL } from './EvidencePanel'
+import './productDataTable.css'
+
+const metricLabels = {
+  price: 'Price', sales: 'Sold count', delivery: 'Buyer shipping', freight: 'Import freight',
+  tax: 'Import duty and tax', landed: 'Landed cost', profit: 'Projected profit',
+}
+
+const priceRoles = new Map([
+  ['merchant-retail-ask', 'price'], ['county-retail-ask', 'price'], ['municipal-completed-sale', 'price'],
+  ['open-prices-receipt', 'price'], ['open-prices-shelf-tag', 'price'], ['captured-ebay-ask', 'price'],
+  ['historical-manufacturer-rrp', 'price'], ['previous-merchant-observation', 'price'],
+  ['merchant-reported-sold-units', 'sales'], ['county-reported-sold-units', 'sales'], ['municipal-sold-lots', 'sales'],
+  ['captured-ebay-listed-sold', 'sales'], ['merchant-buyer-shipping', 'delivery'], ['captured-ebay-buyer-shipping', 'delivery'],
+])
+
+const figureLabels = new Map([
+  ['Supplier cost per purchased unit', 'price'], ['Expected US-dollar selling price per sale', 'price'],
+  ['International freight per order', 'freight'], ['USPS published base postage', 'freight'],
+  ['Base duty per order', 'tax'], ['Additional tariffs per order', 'tax'], ['Import tax per order', 'tax'],
+  ['Combined duties, taxes and entry fees per order', 'tax'], ['Combined entry charges for this order quantity', 'tax'],
+  ['Order cash for base duty', 'tax'], ['Order cash for additional tariffs', 'tax'], ['Order cash for import tax', 'tax'],
+  ['USITC published General column', 'tax'], ['General-column duty scenario', 'tax'], ['Import VAT valuation provision', 'tax'],
+  ['Projected landed cash cost', 'landed'], ['Known upfront subtotal', 'landed'], ['Goods plus published USPS base postage', 'landed'],
+  ['Projected order contribution', 'profit'], ['Room for remaining costs before break-even', 'profit'],
+])
+
+const referenceTax = new Set(['USITC published General column', 'General-column duty scenario', 'Import VAT valuation provision'])
+const scenarioFields = new Map([
+  ['Supplier cost per purchased unit', 'unitPrice'], ['Expected US-dollar selling price per sale', 'sellingPrice'],
+  ['International freight per order', 'freight'],
+])
+const customsFields = new Set(['dutyRate', 'additionalRate', 'taxRate', 'customsValue', 'taxBase', 'fees', 'entryChargeTotal', 'entryChargeQuantity'])
+const landedFields = new Set(['quantity', 'unitPrice', 'supplierCurrency', 'fx', 'freight', 'insurance', 'fees', 'dutyRate',
+  'additionalRate', 'taxRate', 'customsValue', 'taxBase', 'entryChargeTotal', 'entryChargeQuantity'])
+const sellingFields = new Set(['sellable', 'sellingPrice', 'sellingFee', 'fulfillment', 'flatFee'])
+
+const missingNotes = {
+  price: 'A matching listing or supplier quote is needed.',
+  sales: 'A dated sales count for the exact product is needed.',
+  delivery: 'A listing rate for the buyer’s destination is needed.',
+  tax: 'The shipment’s applicable charges and tax basis are needed.',
+  landed: 'Supplier cost, freight and entry charges are needed.',
+  profit: 'Landed cost, resale price and selling fees are needed.',
+}
+
+const evidenceStates = {
+  historical: 'Historical', cached: 'Earlier check', 'date-unknown': 'Date unconfirmed', stale: 'Recheck required',
+  expired: 'Expired', future: 'Future-dated', unverified: 'Pending verification', directory: 'Research reference',
+}
+
+function metricFor(row) {
+  if (row.priceRole === 'ebay-browse-observation') {
+    if (/asking price|刊登标价/i.test(row.label)) return 'price'
+    if (/buyer shipping|配送至/i.test(row.label)) return 'delivery'
+    if (/estimated sold|conflicting sold estimate|预估销量/i.test(row.label)) return 'sales'
+  }
+  return priceRoles.get(row.priceRole) || figureLabels.get(row.label)
+}
+
+function stateFor(row) {
+  const quality = row.quality || row.evidence?.quality
+  if (row.status === 'conflicting' || /conflicting sold estimate|销量冲突/i.test(row.label)) return 'Conflicting reports'
+  if (row.status === 'unverified') return 'Pending verification'
+  if (row.priceRole === 'previous-merchant-observation') return 'Earlier check'
+  if (row.priceRole === 'historical-manufacturer-rrp') return 'Historical'
+  if (evidenceStates[quality?.status]) return evidenceStates[quality.status]
+  if (row.status === 'user-provided') return 'User-provided'
+  if (row.status === 'calculated') return 'Calculated'
+  if (row.status === 'estimated' || /estimated sold|预估销量/i.test(row.label)) return 'Estimated'
+  if (referenceTax.has(row.label)) return 'Official reference'
+  const evidence = row.evidence || {}
+  if (row.status === 'sourced' && (row.recordLocator || evidence.recordLocator) &&
+    verifiedURL(evidence.recordUrl || row.recordUrl || row.source)) return 'Verified record'
+  return 'Pending verification'
+}
+
+const uncertainStates = new Set(['Pending verification', 'Conflicting reports', 'Date unconfirmed',
+  'Expired', 'Future-dated', 'Recheck required', 'Research reference', 'Earlier check', 'Historical'])
+
+const dateFormatter = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const moneyFormatter = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 8 })
+
+function dateLabel(value) {
+  const day = typeof value === 'string' ? value.slice(0, 10) : ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day))) return ''
+  const date = new Date(day)
+  return date.toISOString().slice(0, 10) === day ? dateFormatter.format(date) : ''
+}
+
+function scopeFor(row) {
+  const quality = row.quality || row.evidence?.quality
+  const start = dateLabel(row.periodStart || quality?.periodStart)
+  const end = dateLabel(row.periodEnd || quality?.periodEnd)
+  const observed = dateLabel(row.observationDate || quality?.observationDate)
+  const effective = dateLabel(row.effectiveDate || quality?.effectiveDate)
+  const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
+  const scope = [when]
+  if (metricFor(row) === 'delivery') {
+    scope.push([row.country, row.destinationRegion, row.postalCode].filter(Boolean).join(' '))
+    if (Number(row.quantity) > 0) scope.push(`${row.quantity} ${Number(row.quantity) === 1 ? 'unit' : 'units'}`)
+  } else if (row.priceRole === 'open-prices-receipt' || row.priceRole === 'open-prices-shelf-tag') {
+    scope.push(row.packSize)
+  }
+  const publisher = row.sourceName || quality?.publisher
+  if (publisher && row.status === 'sourced' && !row.label.toLowerCase().includes(publisher.toLowerCase())) scope.push(publisher)
+  return scope.filter(Boolean).join(' · ')
+}
+
+function displayValue(row, report) {
+  const field = scenarioFields.get(row.label)
+  const binding = field && report.inputSources?.[field]
+  const value = field && report.economicInputs?.[field]
+  const currency = row.currency || binding?.currency
+  if (row.status === 'user-provided' && binding?.recordLocator === row.recordLocator && binding?.value === row.value &&
+    Number.isFinite(value) && /^(USD|CNY)$/.test(currency)) return `${currency} ${moneyFormatter.format(value)}`
+  return String(row.value)
+}
+
+function productFigures(report) {
+  const rows = (report.sections || []).flatMap(group => group.items || [])
+  const blocked = [
+    ...(report.sourceQuality?.excludedInputs || []),
+    ...(report.evidenceConflicts || []).filter(conflict => conflict.material !== false),
+  ]
+  const landedBlocked = blocked.some(({field}) => landedFields.has(field))
+  const profitBlocked = landedBlocked || blocked.some(({field}) => sellingFields.has(field))
+  const taxBlocked = blocked.some(({field}) => customsFields.has(field))
+  const figures = new Map()
+  const seen = new Set()
+  for (const row of rows) {
+    const metric = metricFor(row)
+    if (!metric || row.value == null || row.value === '' || (landedBlocked && metric === 'landed') ||
+      (profitBlocked && metric === 'profit') || (taxBlocked && metric === 'tax' && !referenceTax.has(row.label))) continue
+    const key = JSON.stringify([metric, row.label, row.value, row.recordUrl || row.source, row.recordLocator])
+    if (seen.has(key)) continue
+    const status = stateFor(row)
+    if (['Future-dated', 'Expired', 'Research reference'].includes(status)) continue
+    seen.add(key)
+    if (!figures.has(metric)) figures.set(metric, [])
+    figures.get(metric).push({row, key, status, value:displayValue(row, report)})
+  }
+  return figures
+}
+
+function completeFigure(metric, figure) {
+  if (uncertainStates.has(figure.status)) return false
+  if (metric === 'sales') return figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
+  if (metric === 'tax') return figure.row.label === 'Combined entry charges for this order quantity'
+  if (metric === 'landed') return figure.row.label === 'Projected landed cash cost'
+  if (metric === 'profit') return figure.row.label === 'Projected order contribution'
+  return true
+}
+
+function pendingNote(report, metric) {
+  const attempts = report.productEvidence?.attempts || []
+  if ((metric === 'price' || metric === 'sales') && /timeout|timed out|interrupted/i.test(
+    attempts.find(check => check.status === 'unavailable' && (metric === 'price' || /county|seattle|ebay/i.test(check.sourceName)))?.reason || ''
+  )) return 'The source lookup timed out. Recheck sources to try again.'
+  return missingNotes[metric]
+}
+
+function Figure({figure}) {
+  const {row,status,value} = figure
+  const scope = scopeFor(row)
+  const narrative = row.label === 'Import VAT valuation provision'
+  return <div className="product-data-figure">
+    <div className="product-data-measure">
+      <div className="product-data-value-line">
+        <strong className={narrative ? 'product-data-explanation' : undefined}>{value}</strong>
+        <span className="product-data-state" data-state={uncertainStates.has(status) ? 'pending' : status === 'Verified record' ? 'verified' : 'context'}>{status}</span>
+      </div>
+      {!narrative && <p>{row.label}</p>}
+      {scope && <small>{scope}</small>}
+    </div>
+    <EvidencePanel item={row}/>
+  </div>
+}
+
+export default function ProductDataTable({report}) {
+  const figures = productFigures(report)
+  const quantity = report.economicInputs?.quantity
+  const assumed = report.investmentContext?.quantityAssumed === true || report.inputSources?.quantity?.assumed === true
+  return <table className="product-data" aria-label="Product data">
+    <caption>Product data</caption>
+    <colgroup><col className="product-data-key"/><col/></colgroup>
+    <thead><tr><th scope="col">Metric</th><th scope="col">Result and evidence</th></tr></thead>
+    <tbody>
+      {Number(quantity) > 0 && <tr>
+        <th scope="row">Order quantity</th>
+        <td><div className="product-data-value-line"><strong>{quantity} {Number(quantity) === 1 ? 'unit' : 'units'}</strong>
+          <span className="product-data-state" data-state="context">{assumed ? 'Assumed' : 'Order input'}</span></div>
+          {assumed && <p className="product-data-note">Used when you leave quantity blank.</p>}
+        </td>
+      </tr>}
+      {Object.entries(metricLabels).map(([metric,label])=>{
+        const items = figures.get(metric) || []
+        if (metric === 'freight' && !items.length) return null
+        return <tr key={metric}><th scope="row">{label}</th><td>
+          {!items.some(figure => completeFigure(metric,figure)) && <div className="product-data-pending">
+            <strong>Pending verification</strong><p className="product-data-note">{pendingNote(report,metric)}</p>
+          </div>}
+          {items.map(figure=><Figure key={figure.key} figure={figure}/>)}
+        </td></tr>
+      })}
+    </tbody>
+  </table>
+}

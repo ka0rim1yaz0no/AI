@@ -35,6 +35,39 @@ class ProductInvestment(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}))
 
+    def test_one_unit_assumption_enables_cost_scenario_without_filling_other_gaps(self):
+        first=ask("Adafruit 4313 display")
+        self.assertEqual(first["economicInputs"]["quantity"],1)
+        self.assertTrue(first["investmentContext"]["quantityAssumed"])
+        self.assertTrue(first["inputSources"]["quantity"]["assumed"])
+        self.assertEqual(first["inputSources"]["quantity"]["evidence"]["kind"],"calculation")
+        self.assertIn("order quantity of 1 unit",first["answer"])
+        for field in ("unitPrice","freight","entryChargeTotal","sellingPrice","sellable"):
+            self.assertNotIn(field,first["economicInputs"])
+
+        quoted=ask("Supplier unit price: USD 12. Freight: USD 4 total. What is the import cost?",first)
+        self.assertIn("Known upfront subtotal: USD 16.00",quoted["answer"])
+        self.assertNotIn("entryChargeTotal",quoted["economicInputs"])
+        updated=ask("Quantity: 4",quoted)
+        self.assertEqual(updated["economicInputs"]["quantity"],4)
+        self.assertFalse(updated["investmentContext"]["quantityAssumed"])
+        self.assertNotIn("freight",updated["economicInputs"])
+        self.assertIn("Requote the shipment for 4 units",updated["answer"])
+
+    def test_explicit_or_quote_quantity_constraints_take_precedence_over_default(self):
+        first=ask("Adafruit 4313 display")
+        for quantity in ("Quantity: 0","Quantity: -2","Quantity: 1.5","Quantity: 3 to 5"):
+            with self.subTest(quantity=quantity):
+                invalid=ask(quantity,first)
+                self.assertFalse(invalid["investmentContext"]["quantityAssumed"])
+                self.assertNotIn("quantity",invalid["economicInputs"])
+        inferred=ask("All 4 units sell.",first)
+        self.assertEqual(inferred["economicInputs"]["quantity"],4)
+        self.assertFalse(inferred["investmentContext"]["quantityAssumed"])
+        tier=ask("Supplier unit price: USD 12\nMOQ: 10",first)
+        self.assertIn("minimum of 10 units",tier["answer"])
+        self.assertNotIn("unitPrice",tier["economicInputs"])
+
     def test_actual_chat_seller_named_model_proof_investment_and_recheck(self):
         seller=ask("whats the top 1 seller in china based on ebay")
         again=ask("check it",seller)
@@ -95,7 +128,7 @@ class ProductInvestment(unittest.TestCase):
                 "answer":"Gross profit per unit is the selling price minus the cost of that unit."}
         product=ask("Anker 737 Power Bank",legacy)
         self.assertEqual(product["investmentContext"]["candidates"][0]["name"],"Anker 737 Power Bank")
-        self.assertIn("How many units",product["answer"])
+        self.assertIn("assumes an order quantity of 1 unit",product["answer"])
         self.assertNotIn("Gross profit per unit",product["answer"])
         self.assertEqual(ask("Recheck sources",legacy)["kind"],"general")
         lesson=ask("What is the difference between gross margin and markup?",ask(READY))
@@ -135,7 +168,7 @@ class ProductInvestment(unittest.TestCase):
         self.assertNotIn("economicInputs",photo)
         selected=ask("2",photo)
         self.assertEqual(selected["productCandidates"][0]["name"],"Mini thermal receipt printer")
-        self.assertIn("How many units",selected["answer"])
+        self.assertIn("assumes an order quantity of 1 unit",selected["answer"])
         self.assertNotIn("sellingPrice",selected["economicInputs"])
 
     def test_expired_or_wrong_tier_quote_stays_visible_without_feeding_the_estimate(self):
@@ -319,7 +352,8 @@ class ProductInvestment(unittest.TestCase):
                     self.assertNotIn("seller ranking",r["answer"])
                     self.assertNotIn("unitPrice",r["economicInputs"])
                     self.assertNotIn("Glass garden",r["answer"])
-                    self.assertNotIn("quantity",r["economicInputs"])
+                    self.assertEqual(r["economicInputs"]["quantity"],1)
+                    self.assertTrue(state["quantityAssumed"])
                     self.assertIn("UN 38.3",r["answer"])
                     self.assertTrue(any(x["evidenceRole"]=="guidance" and "FCC-22-84" in x["url"] for x in r["sources"]))
                     self.assertFalse(any(x.get("status")=="sourced" for group in r["sections"] if group["title"]=="Model and shipment checks" for x in group["items"]))

@@ -191,7 +191,9 @@ def field_matches(q):
     ambiguous=set()
     def put(key,value,currency,clause):
         amount=decimal(value)
-        if amount is None or (key in ("quantity","sellable") and (amount!=amount.to_integral_value() or (not amount and key=="quantity"))):return
+        if amount is None or (key in ("quantity","sellable") and (amount!=amount.to_integral_value() or (not amount and key=="quantity"))):
+            if key=="quantity":ambiguous.add(key)
+            return
         if key in ("sellingFee","taxRate","dutyRate","extraRate","target") and amount>100:
             ambiguous.add(key)
             return
@@ -214,9 +216,11 @@ def field_matches(q):
             sold=m[2] or re.search(r"(?:sell(?:able)?|sold|expect to sell)\s*$",clause[:m.start()],re.I) or re.match(r"\s*(?:sold|sellable|sell)\b",clause[m.end():],re.I)
             if not re.match(r"\s*(?:per|/)\s*(?:box|pack|carton)",clause[m.end():],re.I):
                 put("sellable" if sold else "quantity",m[1],"units",clause)
-        for key,pattern in (("sellable",r"(?:sellable(?: units)?|units sold|expected (?:sales|units sold)|预计售出数量)"),("quantity",r"(?:order (?:size|quantity)|quantity|订量|数量)")):
+        for key,pattern in (("sellable",r"(?:sellable(?: units)?|units sold|expected (?:sales|units sold)|预计售出数量)"),("quantity",r"(?:order (?:size|quantity)|\b(?:quantity|qty)\b|订量|数量)")):
             if market_sales:continue
-            if m:=re.search(pattern+r"\s*(?:is|of|=|[:：])?\s*"+FIG,clause,re.I):put(key,m[1],"units",clause)
+            if m:=re.search(pattern+r"\s*(?:is|of|=|[:：])?\s*([+−-]?)\s*"+FIG,clause,re.I):
+                if key=="quantity" and re.match(r"\s*(?:[-−–~]|to\b)\s*\d",clause[m.end():],re.I):ambiguous.add(key)
+                else:put(key,m[1].replace("−","-")+m[2],"units",clause)
         if not market_sales and re.search(r"(?:sell|sold|sellable)\s+all(?:\s+(?:of )?(?:them|the units))?|all (?:are |units (?:are )?)?sellable|\ball \d[\d,]* (?:units?|pieces?|items?) (?:sell\b|(?:are |were )?(?:sellable|sold)\b)|全部售出",clause,re.I):values["allSold"]={"amount":"1","text":clipped(clause,240),"currency":"assumption"}
         if (m:=re.search(r"\ball (?:other|remaining) (?:costs|charges|expenses) (?:are |will be |= )?(?:zero|0)\b|其[他余]费用(?:均|都)?为零",clause,re.I)) and not re.search(r"\b(?:if|whether|assume that only if|unless|not|are)\s*$",clause[:m.start()],re.I) and not re.match(r"\s*\?",clause[m.end():]):
             values["otherZero"]={"amount":"0","text":m[0],"currency":"assumption"}
@@ -568,8 +572,6 @@ def analyze(payload,previous=None):
             if not currency:continue
             state["fields"][key]={"amount":str(value),"currency":currency,"text":source.get("value"),"record":source}
     state["fields"].update(incoming)
-    if state["fields"].get("allSold") and "quantity" not in state["fields"] and "sellable" in state["fields"]:
-        state["fields"]["quantity"]=dict(state["fields"]["sellable"])
     if "sellable" in incoming and "allSold" not in incoming:state["fields"].pop("allSold",None)
     return estimate(payload,state,found,previous,stamp,zh)
 
@@ -603,7 +605,14 @@ def quote_scope_issue(quote,quantity,stamp):
 
 def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     name=product["name"]
-    fields=state["fields"]=with_order_scope(state["fields"])
+    fields=dict(state["fields"])
+    if "quantity" not in fields or fields["quantity"].get("assumed"):
+        if fields.get("allSold") and decimal(fields.get("sellable",{}).get("amount")):
+            fields["quantity"]=dict(fields["sellable"])
+        else:
+            fields["quantity"]={"amount":"1","currency":"units","text":"1 unit assumed","assumed":True}
+    fields=state["fields"]=with_order_scope(fields)
+    assumed_quantity=state["quantityAssumed"]=bool(fields["quantity"].get("assumed"))
     inputs={}
     bindings={}
     supplied=[]
@@ -635,6 +644,10 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         row=record.get("record") or {"label":LABELS[key],"value":record["text"],"status":"user-provided" if amount is not None else "unverified",
               "source":"User’s scenario","checkedAt":stamp,"recordLocator":"Scenario input · "+LABELS[key],"variant":name,
               "currency":record["currency"] if record["currency"] in ("USD","CNY") else None}
+        if key=="quantity" and assumed_quantity:
+            row.update(label="Assumed order quantity",value="1",quantity=1,unit="purchased unit",assumed=True,status="calculated",
+                       source="AI/SSISTLY scenario",recordLocator="Default order quantity",
+                       conditions="Uses one purchased unit until you specify an order quantity.")
         if key=="unitPrice":
             row={**row,**{k:quote[k] for k in ("validUntil","quoteDate","priceTier","moq") if quote.get(k)}}
             if quote_blocker:row.update(status="user-provided",displayOnly=True,useForCost=False,conditions=quote_blocker)
@@ -674,6 +687,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     intro=(f"{name}（{scope}）的"+("进口成本估算。" if cost_only else "进口成本和转售利润估算。") if zh else
            f"Import cost for {name} ({scope})." if cost_only else f"Import cost and potential resale profit for {name} ({scope}).")
     lines=[intro]
+    if assumed_quantity:
+        lines.append("估算暂按采购 1 件计算。提供订购数量后会更新。" if zh else "This estimate assumes an order quantity of 1 unit. Send a quantity to update it.")
     if quote_blocker:lines.append(quote_blocker)
     if changed_orders:
         charges=", ".join(LABELS[key].lower() for key in changed_orders)
@@ -692,6 +707,9 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     if sold is not None and q is not None and sold>q:
         lines.append("预计售出数超过订量，请核对数量。" if zh else "Expected sales exceed the purchased quantity. Confirm how many units will be available to sell.")
         sold=None
+    if sold is None:
+        inputs.pop("sellable",None)
+        bindings.pop("sellable",None)
     if fields.get("allSold") and sold is not None:
         inputs["sellable"]=int(sold)
         bindings["sellable"]={"label":LABELS["sellable"],"value":fields["allSold"]["text"],"status":"user-provided","source":"User’s sell-through assumption","checkedAt":stamp,"unit":"units"}
@@ -756,7 +774,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     if goods is not None:
         known_cash=goods+sum(v for v in costs.values() if v is not None)
         calculated("Goods cost",goods,f"{q} × {money(cost)}")
-        lines.append((f"{q} 件货款为 {money(goods)}（每件 {money(cost)}）。" if zh else f"Goods cost {money(goods)} for {q} units at {money(cost)} each."))
+        unit="unit" if q==1 else "units"
+        lines.append((f"{q} 件货款为 {money(goods)}（每件 {money(cost)}）。" if zh else f"Goods cost {money(goods)} for {q} {unit} at {money(cost)} each."))
         known=[k for k,v in costs.items() if v is not None]
         if known:
             label="Known upfront subtotal" if missing_import else "Projected landed cash cost"
@@ -849,15 +868,16 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
             lines.append("计划订购多少件？如果已有供应商报价，也请发来。" if zh else
                          "How many units are you considering? If you already have a supplier quote, send it along.")
         else:
+            unit="unit" if q==1 else "units"
             lines.append(f"请发订购 {q:,} 件的供应商报价，并注明币种和包含的运费。" if zh else
-                         f"If you have a supplier quote for {q:,} units, send it with the currency and any shipping included.")
-    elif not fields and not supplied:
+                         f"If you have a supplier quote for {q:,} {unit}, send it with the currency and any shipping included.")
+    elif assumed_quantity and len(fields)==1:
         if cost_only:
-            lines.append("请先提供计划订量、对应规格的供应商单价及币种，以及已包含的运费。到岸成本为货款、国际运保费及进口税费之和。" if zh else
-                         "Start with the order quantity and the supplier’s unit quote for the exact variant, including currency and shipping terms. Landed cost equals goods plus international freight, insurance and applicable import charges.")
+            lines.append("请提供对应规格的供应商单价及币种，以及已包含的运费。到岸成本为货款、国际运保费及进口税费之和。" if zh else
+                         "Start with the supplier’s unit quote for the exact variant, including currency and shipping terms. Landed cost equals goods plus international freight, insurance and applicable import charges.")
         else:
-            lines.append("请提供具体规格和成色、采购数量、供应商单价及币种，以及目标市场同规格的预计售价。扣除销售手续费、履约费用和目标利润后，可算出每件可承受的到岸成本。" if zh else
-                         "Send the exact variant and condition, order quantity, supplier quote and expected selling price"+(f" on {channel}" if channel else "")+". Those establish the goods cost and the maximum you can spend on freight, import charges and selling fees before breaking even.")
+            lines.append("请提供具体规格和成色、供应商单价及币种，以及目标市场同规格的预计售价。扣除销售手续费、履约费用和目标利润后，可算出每件可承受的到岸成本。" if zh else
+                         "Send the exact variant and condition, supplier quote and expected selling price"+(f" on {channel}" if channel else "")+". Those establish the goods cost and the maximum you can spend on freight, import charges and selling fees before breaking even.")
     elif missing:
         lines.append(("请补充尚缺的输入（已包含或确认为零的项目请注明）：" if zh else
                       "To finish the estimate, provide ") + ", ".join(dict.fromkeys(missing)) + ("。" if zh else ". Mark charges as included or zero only when your quote confirms it."))
