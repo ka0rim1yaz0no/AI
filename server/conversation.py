@@ -864,14 +864,14 @@ def trade_answer(report, q, previous=None):
     leads=[i["label"] for s in report["sections"] if s["title"] in ("Possible US retail comparables","US retail sourcing leads") for i in s["items"]]
     if leads:
         prefix=f"With a {money(budget)} budget, " if budget is not None else ""
-        return prefix+"I found these merchant catalog entries to investigate: "+", ".join(leads[:2])+". Please confirm the variant and obtain a quantity-matched supplier quote and freight cost before deciding what fits."
+        return prefix+"the catalog records show these products to compare: "+", ".join(leads[:2])+". Their listed prices and the conditions are in the report when available."
     if report.get("clarifications"):
         return " ".join(report["clarifications"][:2])
     if budget is not None:
-        return f"I can screen candidates against {money(budget)}. Which category are you considering, and how much should stay in reserve? A supplier's MOQ and dated unit price will let me calculate a first cash requirement."
+        return f"A product name is enough to start checking what fits within {money(budget)}."
     if report["title"]==q and len(q.split())>8:
-        return "I have your import question. Which exact product, order quantity and supplier price should I use? I can estimate cash once the freight and duty evidence is available."
-    return f"For {report['title']}, I need the variant, supplier price and order quantity to assess the purchase. Do you have a listing or a dated quote? I can use that to check the next cost."
+        return "I couldn’t identify a product from this message. A product name or a numbered choice from this chat is enough to start."
+    return "The records checked did not establish a purchase price and shipment charges for this item."
 
 
 def revised_order(payload, previous):
@@ -1159,8 +1159,8 @@ def respond(payload,previous=None):
         try:
             if cat:
                 kind="product"
-                identification=(f"“{q}”对应的零售类目是“{cat['zh']}”。请确认具体型号、材质或规格。" if marketplace.chinese(q) else
-                                f"“{q}” maps to the retail category {cat['label']}. Confirm the model, materials or size to compare like-for-like items.")
+                identification=(f"“{q}”对应的零售类目是“{cat['zh']}”。" if marketplace.chinese(q) else
+                                f"“{q}” maps to the retail category {cat['label']}.")
             elif recognized:
                 kind="product"
                 identification=""
@@ -1170,9 +1170,7 @@ def respond(payload,previous=None):
                     if q.strip().casefold()=="bluetooth speaker":
                         identification="A Bluetooth speaker plays audio from a wirelessly paired device."
                     else:
-                        identification=(f"“{clipped(q,90)}”可能是商品名称。请提供型号标签或原始商品链接，核实制造商、材质和规格。"
-                            if marketplace.chinese(q) else
-                            f"“{clipped(q,90)}” may be a product name. A label photo or original listing would let me check the manufacturer, model and specifications.")
+                        identification=""
         except SourceError as exc:
             general["warnings"].append(str(exc))
             kind, identification="ambiguous",f"What does “{clipped(q,80)}” refer to here—a person, place, product or something else? Add a detail or tell me what you'd like to learn."

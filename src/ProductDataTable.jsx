@@ -2,12 +2,15 @@ import { EvidencePanel, verifiedURL } from './EvidencePanel'
 import './productDataTable.css'
 
 const metricLabels = {
-  price: 'Price', sales: 'Sold count', delivery: 'Buyer shipping', freight: 'Import freight',
+  chinaPrice: 'Mainland China sellers', price: 'Price', sales: 'Sold count', delivery: 'Buyer shipping', freight: 'Import freight',
   tax: 'Import duty and tax', landed: 'Landed cost', profit: 'Projected profit',
 }
 
 const priceRoles = new Map([
   ['merchant-retail-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'], ['municipal-completed-sale', 'price'],
+  ['merchant-comparable-ask', 'price'],
+  ['china-seller-ask', 'chinaPrice'], ['china-price-reference', 'chinaPrice'],
+  ['china-domestic-shipping', 'delivery'], ['china-goods-scenario', 'landed'],
   ['open-prices-receipt', 'price'], ['open-prices-shelf-tag', 'price'], ['captured-ebay-ask', 'price'],
   ['historical-manufacturer-rrp', 'price'], ['previous-merchant-observation', 'price'],
   ['merchant-reported-sold-units', 'sales'], ['county-reported-sold-units', 'sales'], ['municipal-sold-lots', 'sales'],
@@ -38,6 +41,7 @@ const landedFields = new Set(['quantity', 'unitPrice', 'supplierCurrency', 'fx',
 const sellingFields = new Set(['sellable', 'sellingPrice', 'sellingFee', 'fulfillment', 'flatFee'])
 
 const missingFigures = {
+  chinaPrice: ['No mainland China offer verified', 'The search could not confirm a listing for the same brand and variant in mainland China.'],
   price: ['No current price verified', 'The available records do not establish a current price for the exact product.'],
   sales: ['No dated sales count verified', 'This report has no dated count for the exact product.'],
   delivery: ['No buyer shipping rate found', 'This report has no listing rate for the buyer’s destination.'],
@@ -68,10 +72,11 @@ function stateFor(row) {
   if (row.priceRole === 'previous-merchant-observation') return 'Earlier check'
   if (row.priceRole === 'historical-manufacturer-rrp') return 'Historical'
   if (row.priceRole === 'county-catalog-price' && row.status === 'sourced') return 'Catalog reference'
+  if (row.priceRole === 'merchant-comparable-ask' && row.status === 'sourced') return 'Category example'
   if (row.salesEvidenceMode === 'saved-publisher-record') return 'Saved publisher record'
   if (evidenceStates[quality?.status]) return evidenceStates[quality.status]
   if (row.status === 'user-provided') return 'User-provided'
-  if (row.status === 'calculated') return conditionalFigures.has(row.label) ? 'Conditional calculation' : 'Calculated'
+  if (row.status === 'calculated') return conditionalFigures.has(row.label) || row.priceRole === 'china-goods-scenario' ? 'Conditional calculation' : 'Calculated'
   if (row.status === 'estimated' || /estimated sold|预估销量/i.test(row.label)) return 'Estimated'
   if (referenceTax.has(row.label)) return 'Official reference'
   const evidence = row.evidence || {}
@@ -101,6 +106,8 @@ function scopeFor(row) {
   const effective = dateLabel(row.effectiveDate || quality?.effectiveDate)
   const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
   const scope = [when]
+  if (row.priceRole === 'merchant-comparable-ask' || row.comparableExample) scope.unshift(row.variant)
+  if (row.priceRole === 'china-seller-ask' || row.priceRole === 'china-price-reference') scope.unshift(row.variant)
   if (row.salesEvidenceMode === 'saved-publisher-record') {
     const checked = dateLabel(row.checkedAt)
     if (checked) scope.push(`Last verified ${checked}`)
@@ -165,8 +172,10 @@ function productFigures(report) {
 
 function completeFigure(metric, figure) {
   if (uncertainStates.has(figure.status)) return false
-  if (metric === 'price') return figure.row.priceRole !== 'county-catalog-price'
+  if (metric === 'chinaPrice') return figure.row.priceRole === 'china-seller-ask'
+  if (metric === 'price') return !['county-catalog-price', 'merchant-comparable-ask'].includes(figure.row.priceRole)
   if (metric === 'sales') return figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
+  if (metric === 'delivery') return figure.row.priceRole !== 'china-domestic-shipping'
   if (metric === 'freight') return figure.row.label === 'International freight per order'
   if (metric === 'tax') return figure.row.label === 'Combined entry charges for this order quantity'
   if (metric === 'landed') return figure.row.label === 'Projected landed cash cost'
@@ -226,6 +235,7 @@ export default function ProductDataTable({report}) {
       </tr>}
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
+        if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'freight' && !items.length) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)
         return <tr key={metric}><th scope="row">{label}</th><td>

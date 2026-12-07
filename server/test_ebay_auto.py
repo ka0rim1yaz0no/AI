@@ -160,3 +160,22 @@ class EbayBrowse(unittest.TestCase):
             complete=marketplace.estimate_ranked_item(payload,base)
         self.assertIn("projected order contribution is USD 156.00",complete["answer"])
         self.assertEqual(complete["investmentContext"]["candidates"][0]["name"],TITLE)
+
+    def test_inline_ranked_product_costing_starts_without_supplier_inputs(self):
+        subject={"name":TITLE,"productUrl":ITEM_URL,"recordUrl":ITEM_API,"recordLocator":ITEM+" · title","checkedAt":STAMP}
+        base={"marketplace":{"platform":"eBay","categoryRanking":{"analysisRequest":"profit for product 1"}},
+              "query":"Check eBay drills and profit for product 1.","productCandidates":[subject,{"name":"Other fixture model"}],
+              "answer":"Research answer","sections":[],"sources":[]}
+        payload={"direction":"CN_US","query":base["query"]}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}):
+            report=marketplace.estimate_ranked_item(payload,base)
+            base["marketplace"]["categoryRanking"]["analysisRequest"]="complete details"
+            descriptive=marketplace.estimate_ranked_item(payload,base)
+            base["marketplace"]["categoryRanking"]["analysisRequest"]="profit"
+            ambiguous=marketplace.estimate_ranked_item(payload,base)
+        self.assertEqual(report["investmentContext"]["selected"],0)
+        self.assertEqual(report["productEvidence"]["subject"],TITLE)
+        self.assertEqual(report["economicInputs"]["quantity"],1)
+        self.assertNotIn("unitPrice",report["economicInputs"])
+        self.assertNotIn("inlineEstimate",descriptive)
+        self.assertNotIn("inlineEstimate",ambiguous)

@@ -362,7 +362,8 @@ class ProductInvestment(unittest.TestCase):
         no_item=ask(COST_ONLY)
         again=ask(COST_ONLY,no_item)
         self.assertIn("Which product",no_item["answer"])
-        self.assertIn("need the item",again["answer"])
+        self.assertIn("product name",again["answer"])
+        self.assertNotIn("quote",again["answer"].casefold())
         self.assertNotEqual(no_item["answer"],again["answer"])
         known=ask(COST_ONLY,ask(ORDER))
         self.assertIn("USD 120.00",known["answer"])
@@ -401,6 +402,42 @@ class ProductInvestment(unittest.TestCase):
         chosen=ask("Beacon Reader 256GB",amb)
         self.assertEqual(chosen["productCandidates"][0]["sku"],"B256")
         self.assertEqual(chosen["investmentContext"]["goal"],"landed-cost")
+
+    def test_number_and_name_in_profit_questions_run_product_lookup_without_a_quote(self):
+        ordinal="how many profit i can get if i choose product 1"
+        named="how many profit i can get if i choose product Vintage Scotch Whisky"
+        suggestion={"kind":"general","direction":"CN_US","query":"What are some alcohol products?",
+                    "answer":"1. **Vintage Scotch Whisky** — It could sell for USD 500.\n2. **German Wheat Beer**: another option.",
+                    "title":"Alcohol product ideas"}
+        mistaken={"kind":"trade","direction":"CN_US","query":ordinal,"title":ordinal,"economicInputs":{"budget":50}}
+        dossier={"observations":[],"facts":[],"attempts":[],"summary":[]}
+        for prompt,previous,route in ((ordinal,suggestion,"CN_US"),(named,mistaken,"US_CN")):
+            with self.subTest(prompt=prompt),patch("evidence_prices.product_evidence",return_value=dossier) as lookup:
+                report=ask(prompt,previous,direction=route)
+                lookup.assert_called_once()
+                self.assertEqual(lookup.call_args.args[1]["name"],"Vintage Scotch Whisky")
+                self.assertEqual(lookup.call_args.args[2],route)
+                self.assertEqual(report["investmentContext"]["goal"],"profit")
+                self.assertEqual(report["economicInputs"]["quantity"],1)
+                self.assertTrue(report["investmentContext"]["quantityAssumed"])
+                self.assertNotIn("unitPrice",report["economicInputs"])
+                self.assertNotIn("sellingPrice",report["economicInputs"])
+                self.assertNotIn("USD 500",report["answer"])
+                self.assertNotIn("?",report["answer"])
+
+    def test_numbered_suggestions_do_not_inherit_list_claims_or_invent_a_missing_item(self):
+        from product_investment import candidate_rows
+
+        suggestion={"kind":"general","query":"Suggest products for resale",
+                    "answer":"1. **Nikon F3**: USD 200 retail.\n2. **Thermos 470 mL Flask**: 200 sales."}
+        self.assertEqual([r["name"] for r in candidate_rows(suggestion)],["Nikon F3","Thermos 470 mL Flask"])
+        self.assertEqual(candidate_rows({**suggestion,"answer":"2. Nikon F3\n3. Thermos flask"}),[])
+        self.assertEqual(candidate_rows({**suggestion,"query":"Summarize this paragraph","answer":"- Our product was described accurately."}),[])
+        with patch("evidence_prices.product_evidence",side_effect=AssertionError("Missing selection travelled to research")):
+            missing=ask("How much profit can I make if I pick product 3?",suggestion)
+        self.assertIsNone(missing["investmentContext"]["selected"])
+        self.assertIn("1. Nikon F3",missing["answer"])
+        self.assertNotIn("quote",missing["answer"].casefold())
 
     def test_evidence_lookup_uses_current_named_subject_rechecks_and_reuses_for_quote_math(self):
         dossier={"observations":[],"facts":[],"attempts":[],"summary":["Matched reference X."],"nextStep":"Confirm quote."}

@@ -23,7 +23,7 @@ try {
         'server/evidence.py', 'server/source_quality.py', 'server/reference_checks.py', 'server/research.py',
         'server/product_grounding.py', 'server/product_investment.py', 'server/evidence_prices.py', 'server/investment_checks.py', 'server/postal_rates.py', 'server/record_math.py', 'server/marketplace.py', 'server/ebay_listings.py', 'server/ebay_bestsellers.py', 'server/ebay_auto.py', 'server/manufacturer_releases.py',
         'server/analyst_model.py', 'server/analyst_advice.py', 'server/AISSISTLY_Analyst_Model.json',
-        'server/site_crawl.py', 'server/site_products.py', 'server/site_analysis.py', 'server/open_prices.py', 'server/municipal_sales.py', 'server/pololu_shipping.py', 'server/county_sales.py', 'server/county_sales_cache.py', 'server/offer_language.py', 'server/china_trends.py',
+        'server/site_crawl.py', 'server/site_products.py', 'server/site_analysis.py', 'server/open_prices.py', 'server/municipal_sales.py', 'server/pololu_shipping.py', 'server/county_sales.py', 'server/county_sales_cache.py', 'server/offer_language.py', 'server/china_trends.py', 'server/china_retail.py',
         'server/trend_roundup.py', 'server/retail_scope.py', 'server/retail_taxonomy.py', 'server/cn_market_charts.py', 'server/cn_retail_charts.py', 'server/cn_weekly_charts.py',
         'server/cn_affiliate_boards.py', 'server/cn_taoke_charts.py', 'server/cn_diuji_charts.py', 'server/openai_provider.py',
         'server/sources.py', 'server/requirements-host.txt', 'server/AISSISTLY_Trade_Reference_Sources.json',

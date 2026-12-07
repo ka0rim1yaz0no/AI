@@ -46,7 +46,8 @@ class MarketplaceTests(unittest.TestCase):
     def test_unknown_product_model_cannot_supply_manufacturing_claims(self):
         with patch("conversation.interpret_name",return_value=("product","It is a titanium, waterproof 200-watt unit made in Germany.")):
             r=chat("Zerona XT-24")
-        self.assertIn("original listing",r["answer"])
+        self.assertEqual(r["productEvidence"]["subject"],"Zerona XT-24")
+        self.assertEqual(r["economicInputs"]["quantity"],1)
         self.assertNotIn("titanium",r["answer"])
         self.assertNotIn("Germany",r["answer"])
         self.assertNotIn("200-watt",r["answer"])

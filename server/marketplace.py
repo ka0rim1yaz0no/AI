@@ -978,15 +978,17 @@ def category_report(req,report,offline,*,allow_sample=True):
 
 
 def estimate_ranked_item(payload, report):
-    from product_investment import ORDINAL, analyze as estimate, field_matches
+    from product_investment import analyze as estimate, field_matches, selection_index
 
     plan=report["marketplace"]["categoryRanking"]
     details=plan.get("analysisRequest","")
     candidates=report.get("productCandidates",[])
-    if not details or not candidates or not field_matches(details):
+    if not details or not candidates or not (field_matches(details) or re.search(
+        r"\b(?:price|profits?|tax(?:es)?|shipping|(?:landed |import )?costs?)\b|价格|利润|税费|运费|成本",details,re.I
+    )):
         return report
-    choice=ORDINAL.search(details)
-    number=int(choice[1]) if choice else 1 if len(candidates)==1 else 0
+    choice=selection_index(details)
+    number=choice if choice is not None else 1 if len(candidates)==1 else 0
     if not 1<=number<=len(candidates):
         return report
     channel=" for resale on eBay" if payload["direction"]=="CN_US" else ""

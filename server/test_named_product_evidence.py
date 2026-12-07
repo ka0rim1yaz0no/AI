@@ -158,9 +158,9 @@ class NamedEvidence(unittest.TestCase):
              patch("site_crawl.pace"),patch("evidence_prices.discover_exact",return_value=[url]) as find, \
              patch("investment_checks.add_cost_checks",side_effect=lambda report,_:report):
             r=respond({"query":name,"direction":"CN_US"})
-        self.assertEqual(ep.subject_name(find.call_args.args[0]),name)
-        self.assertEqual(find.call_args.args[1],"CN_US")
-        self.assertTrue(find.call_args.kwargs["sales"])
+        self.assertTrue(all(ep.subject_name(call.args[0])==name and call.kwargs["sales"] for call in find.call_args_list))
+        self.assertEqual({(call.args[1],call.kwargs.get("china_sellers",False)) for call in find.call_args_list},
+                         {("CN_US",False),("US_CN",True)})
         dossier=r["productEvidence"]
         self.assertEqual(dossier["observations"][0]["value"],"USD 24.95")
         delivery=next(row for row in dossier["facts"] if row["priceRole"]=="merchant-buyer-shipping")
@@ -233,9 +233,31 @@ class NamedEvidence(unittest.TestCase):
                      patch("site_crawl.read_public",side_effect=publisher),patch("site_crawl.pace"), \
                      patch("ebay_auto.configured",return_value=False):
                     report=ep.product_evidence({},subject,route,as_of=stamp)
-                self.assertEqual(search.call_count,2)
+                self.assertTrue(any("units sold" in call.args[0] or "销量" in call.args[0] for call in search.call_args_list))
+                self.assertEqual(any(" Shanghai" in call.args[0] for call in search.call_args_list),route=="CN_US")
                 actual=[(r["recordUrl"],r["country"],r["quantity"]) for r in report["facts"] if r["priceRole"]=="merchant-reported-sold-units"]
                 self.assertEqual(actual,[(url,country,13)])
+
+    def test_broad_category_opens_a_product_page_for_a_comparable_price(self):
+        from test_site_crawl import Publisher, SHOP, html
+
+        category=SHOP+"/collections/vintage-scotch"
+        item=SHOP+"/products/vintage-scotch-whisky-1998"
+        title="Example Distillery 1998 Vintage Scotch Whisky"
+        data={"@type":"Product","name":title,"sku":"W-1998","url":item,
+              "offers":{"@type":"Offer","price":"159.99","priceCurrency":"USD","availability":"https://schema.org/InStock"}}
+        sample=html(title,'<script type="application/ld+json">'+json.dumps(data)+'</script>')
+        publisher=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /",item:sample,
+                             category:html("Vintage Scotch Whisky",f'<a href="{item}">{title}</a>')})
+        subject={"name":"Vintage Scotch Whisky","kind":"user-named"}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("evidence_prices.discover",return_value=[category]), \
+             patch("site_crawl.read_public",side_effect=publisher),patch("site_crawl.pace"), \
+             patch("ebay_auto.configured",return_value=False):
+            dossier=ep.product_evidence({},subject,"CN_US")
+        self.assertEqual(dossier["observations"],[])
+        comparable,=[row for row in dossier["facts"] if row["priceRole"]=="merchant-comparable-ask"]
+        self.assertEqual((comparable["variant"],comparable["value"],comparable["recordUrl"]),(title,"USD 159.99",item))
+        self.assertFalse(comparable["useForCost"])
 
     def test_saved_county_sales_keep_original_check_with_a_fresh_price(self):
         import county_sales

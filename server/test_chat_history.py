@@ -1,4 +1,5 @@
 """Regression tests for the owner-scoped durable chat queue."""
+import os
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -108,6 +109,53 @@ class ChatHistoryTests(unittest.TestCase):
             app.api("DELETE", "/api/chats/one", "me", {})
             self.check_problem(404, self.get, "me", a)
             self.assertEqual(app.api("GET", "/api/reports/" + doc["id"], "me", {})[1]["report"]["answer"], "saved")
+
+    def test_numbered_profit_followup_recovers_only_its_own_shortlist(self):
+        shortlist = "Which home products should I import?"
+        proof = "Show me the evidence"
+        selection = "how many profit i can get if i choose product 1"
+        records = [
+            {"name": "Citrus mug", "kind": "record", "recordUrl": "https://shop.example/products/citrus-mug",
+             "recordLocator": "Shortlist row 1"},
+            {"name": "Glass garden markers", "kind": "record", "recordUrl": "https://shop.example/products/markers",
+             "recordLocator": "Shortlist row 2"},
+        ]
+        respond = app.respond
+
+        def execute(payload, previous):
+            if payload["query"] == shortlist:
+                return {**answer(payload, previous), "productCandidates": records,
+                        "answer": "1. Citrus mug\n2. Glass garden markers"}
+            if payload["query"] != selection:
+                return answer(payload, previous)
+            reference = payload.get("_investmentReference") or {}
+            result = respond(payload, previous)
+            return {**result, "referencedShortlist": [row["name"] for row in reference.get("productCandidates", [])]}
+
+        def submit(owner, seq, query, direction="CN_US", chat="shortlist"):
+            job = app.submit(owner, turn(chat, seq, query, direction))
+            app.PENDING.join()
+            completed = self.get(owner, job)
+            self.assertEqual(completed["status"], "done")
+            return completed["result"]
+
+        with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "1"}), patch.object(app, "respond", side_effect=execute):
+            submit("me", 1, shortlist)
+            submit("me", 2, proof)
+            selected = submit("me", 3, selection)
+            self.assertEqual(selected["referencedShortlist"], ["Citrus mug", "Glass garden markers"])
+            self.assertEqual(selected["productCandidates"][0]["name"], "Citrus mug")
+            self.assertEqual(selected["economicInputs"]["quantity"], 1)
+            self.assertTrue(selected["investmentContext"]["quantityAssumed"])
+
+            submit("me", 4, "Tell me a short joke.")
+            unrelated = submit("me", 5, selection)
+            reverse = submit("me", 6, selection, "US_CN")
+            stranger = submit("another owner", 1, selection)
+            other = submit("me", 1, selection, chat="new-chat")
+            for result in (unrelated, reverse, stranger, other):
+                self.assertEqual(result["referencedShortlist"], [])
+                self.assertNotIn("Citrus mug", result["answer"])
 
     def test_active_turn_bounds_and_idempotent_retries(self):
         release = threading.Event()

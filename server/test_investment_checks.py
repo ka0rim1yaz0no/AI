@@ -83,6 +83,26 @@ class CostChecks(unittest.TestCase):
         self.assertNotIn("sellingPrice",report["economicInputs"])
         self.assertEqual(len(estimate("2026-12-07")["sections"][-1]["items"]),1)
 
+    def test_mainland_retail_purchase_scenario_converts_without_setting_quote_or_profit_inputs(self):
+        offer={"priceRole":"china-seller-ask","status":"sourced","checkedAt":"2026-12-08T10:00:00Z",
+               "observationDate":"2026-12-08","currency":"CNY","country":"CN","value":"CNY 56.00",
+               "variant":"Packing cube","unit":"listed item","recordUrl":"https://cn.example/products/cube",
+               "recordLocator":"Product.Offer.price"}
+        resale={**offer,"priceRole":"merchant-retail-ask","currency":"USD","country":"US","value":"USD 20.00",
+                "recordUrl":"https://us.example/products/cube"}
+        fx={"rawRate":"7","observationDate":"2026-12-04","recordUrl":checks.H10}
+        report={**self.market_report(offer,resale),"direction":"CN_US"}
+        checks.add_china_goods_scenario(report,fx)
+        checks.add_market_break_even(report)
+        goods,=report["sections"][0]["items"]
+        _,allowance=report["sections"][1]["items"]
+        self.assertEqual((goods["value"],goods["recordUrl"],goods["guidanceUrl"]),("USD 8.00",offer["recordUrl"],checks.H10))
+        self.assertEqual(allowance["value"],"USD 12.00")
+        self.assertEqual(report["economicInputs"],{"quantity":1})
+        without_market={**self.market_report({**offer,"country":"HK"}),"direction":"CN_US"}
+        checks.add_china_goods_scenario(without_market,fx)
+        self.assertNotIn("sections",without_market)
+
     def test_order_charge_is_parsed_from_the_visible_record(self):
         text = "For orders $10.00 or less the per order fee is $0.30, for orders over $10.00 the per order fee is $0.40."
         with patch.object(checks,"read_public",return_value=(checks.SELLER_FEES,"<p>"+text+"</p>")):

@@ -28,6 +28,7 @@ MARKETS = {"USA": ("USD", {"US", "USA", "UNITED STATES"}),
            "China": ("CNY", {"CN", "CHN", "CHINA", "MAINLAND CHINA"})}
 BREAK_EVEN = "Break-even ceiling at the observed price"
 REMAINING_ALLOWANCE = "Remaining cost allowance at the observed price"
+CHINA_GOODS = "Goods subtotal at the mainland China listed price"
 UPFRONT_FIELDS = {"quantity", "unitPrice", "fx", "freight", "insurance", "entryChargeTotal", "entryChargeQuantity",
                   "fees", "dutyRate", "additionalRate", "taxRate", "moq", "tierMin", "tierMax"}
 
@@ -36,7 +37,8 @@ def market_offer(row, records, currency, markets, as_of):
     """Verify the dated offer basis for an illustrative resale scenario."""
     role = row.get("priceRole")
     catalog = role == "county-catalog-price"
-    if role not in ("merchant-retail-ask", "county-retail-ask", "county-catalog-price") and not (
+    example = role == "merchant-comparable-ask"
+    if role not in ("merchant-retail-ask", "county-retail-ask", "county-catalog-price", "merchant-comparable-ask") and not (
         role == "ebay-browse-observation" and row.get("label") == "Asking price"
     ):
         return None
@@ -70,7 +72,7 @@ def market_offer(row, records, currency, markets, as_of):
                          and item.get("variant") == row["variant"] and item.get("sku") == row.get("sku")
                          and str(item.get("country") or "").upper() in markets), None)
         country = str((delivery or {}).get("country") or "").upper()
-    if country not in markets:
+    if country not in markets and (country or not example):
         return None
 
     value = str(row.get("value") or "")
@@ -131,7 +133,9 @@ def add_market_break_even(report):
     eligible = [record for row in records if (record := market_offer(row, records, currency, markets, as_of))]
     if not eligible:
         return report
-    catalog, _, _, price, country, delivery, record = max(eligible, key=lambda item: (not item[0], item[1], item[2]))
+    exact = [item for item in eligible if item[-1].get("priceRole") != "merchant-comparable-ask"]
+    catalog, _, _, price, country, delivery, record = max(exact, key=lambda item: (not item[0], item[1], item[2])) if exact else eligible[0]
+    example = record.get("priceRole") == "merchant-comparable-ask"
     total = price * count
 
     def money(number):
@@ -142,30 +146,75 @@ def add_market_break_even(report):
     label = "dated catalog price" if catalog else "observed asking price"
     assumption = f"If {'1 listed unit sells' if count == 1 else f'{count:,} listed units sell'} at {money(price)} each"
     formula = f"{count:,} × {money(price)} = {money(total)}"
-    terms = (f"{assumption}, total costs cannot exceed {money(total)} to break even. "
+    terms = (f"Example from the category: {record['variant']}. " if example else "") + (
+             f"{assumption}, total costs cannot exceed {money(total)} to break even. "
              f"This uses the {label} from {observed}. The ceiling covers goods, freight, import charges and selling costs. "
              "Actual proceeds and individual costs remain unknown.")
+    if example and not country:
+        terms += " The listing does not establish the buyer market for this scenario."
     if delivery:
         terms += " The same product record publishes delivery to this buyer market."
     conditions = " ".join(filter(None, (terms, f"Source unit: {record['unit']}.", record.get("conditions"))))
     scenario = {**record, "label": BREAK_EVEN, "priceRole": "market-break-even", "value": money(total),
-                "amount": str(total), "country": country, "quantity": count, "unit": "total order cost ceiling",
+                "amount": str(total), "country": country or None, "quantity": count, "unit": "total order cost ceiling",
                 "status": "calculated", "displayOnly": True, "useForCost": False, "actionablePrice": False,
                 "formula": formula, "conditions": conditions}
+    if example:
+        scenario["comparableExample"] = True
     figures = [scenario]
     allowance_note = ""
-    if currency == "USD" and (upfront := usable_upfront_subtotal(report, as_of)):
-        subtotal, row = upfront
+    upfront = usable_upfront_subtotal(report, as_of) if not example and currency == "USD" else None
+    china_goods = next((row for section in report.get("sections", []) for row in section.get("items", [])
+                        if row.get("priceRole") == "china-goods-scenario"), None) if not example and currency == "USD" and not upfront else None
+    if upfront or china_goods:
+        if upfront:
+            subtotal, row = upfront
+        else:
+            subtotal, row = Decimal(china_goods["amount"]), china_goods
         allowance = total-subtotal
-        allowance_note = (f"After the stated {money(subtotal)} in upfront costs, {money(allowance)} remains for selling fees "
-                          "and other charges outside that subtotal." if allowance >= 0 else
-                          f"The stated upfront costs exceed that ceiling by {money(-allowance)} before selling fees and other remaining charges.")
+        cost_basis = "at the mainland-listed goods price" if china_goods else "in stated upfront costs"
+        remaining = "freight, import charges, selling fees and other charges" if china_goods else "selling fees and other charges outside that subtotal"
+        allowance_note = (f"After {money(subtotal)} {cost_basis}, {money(allowance)} remains for {remaining}." if allowance >= 0 else
+                          f"The subtotal exceeds that ceiling by {money(-allowance)} before {remaining}.")
         figures.append({**scenario, "label": REMAINING_ALLOWANCE, "value": money(allowance), "amount": str(allowance),
                         "unit": "remaining allowance per order", "formula": f"{money(total)} − {money(subtotal)} = {money(allowance)}",
                         "conditions": f"{terms} {allowance_note} {row['label']}: {row['formula']}."})
     report.setdefault("sections", []).append({"title": "Automatic break-even scenario", "items": figures})
     report["answer"] = "\n\n".join(filter(None, (report.get("answer"), terms, allowance_note)))
     return report
+
+
+def add_china_goods_scenario(report, exchange):
+    """Calculate a retail purchase scenario from a current exact China offer and a dated reference rate."""
+    inputs=report.get("economicInputs", {})
+    state=report.get("investmentContext", {})
+    if report.get("direction")!="CN_US" or not exchange or "unitPrice" in (state.get("fields") or {}):
+        return
+    quantity=amount_key(inputs.get("quantity"))
+    as_of=boundary(report.get("checkedAt"))
+    fx_day=boundary(exchange.get("observationDate"))
+    rate=amount_key(exchange.get("rawRate"))
+    if not as_of or not fx_day or not 0<=(as_of.date()-fx_day.date()).days<=14 or not rate or not quantity:
+        return
+    facts=report.get("productEvidence",{}).get("facts",[])
+    for row in facts:
+        if row.get("priceRole")!="china-seller-ask":
+            continue
+        offer=market_offer({**row,"priceRole":"merchant-retail-ask"},[],"CNY",{"CN"},as_of)
+        if not offer:
+            continue
+        local=offer[3]*quantity
+        usd=(local/rate).quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
+        formula=f"{quantity:,} × CNY {offer[3]:,.2f} ÷ {rate} CNY per USD = USD {usd:,.2f}"
+        conditions=("Uses the exact mainland retail listing and the Federal Reserve reference rate for "
+                    f"{fx_day.date().isoformat()}. Published retail price applies to the listed item. "
+                    "The subtotal covers goods only. Freight, entry charges, resale costs, and actual exchange fees remain separate.")
+        calc={**row,"label":CHINA_GOODS,"priceRole":"china-goods-scenario","status":"calculated","value":f"USD {usd:,.2f}",
+              "amount":str(usd),"currency":"USD","unit":"goods subtotal for the stated quantity","quantity":str(quantity),
+              "formula":formula,"conditions":conditions,"guidanceUrl":exchange.get("recordUrl"),"useForCost":False}
+        report.setdefault("sections",[]).append({"title":"Automatic mainland retail cost scenario","items":[calc]})
+        report["answer"]+="\n\n"+formula+". This is the goods subtotal at the published mainland retail price."
+        return
 
 
 def plain(fragment):
@@ -358,6 +407,7 @@ def add_cost_checks(report, payload):
                             "checkedAt":row["checkedAt"],"recordLocator":row["recordLocator"]})
     quote = fields.get("unitPrice",{})
     exchange = next((r for r in rows if r.get("rawRate")),None)
+    add_china_goods_scenario(report, exchange)
     if quote.get("currency")=="CNY" and not fields.get("fx") and exchange and not state.get("quoteBlocker"):
         try:
             amount = Decimal(quote["amount"])

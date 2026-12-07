@@ -11,12 +11,21 @@ PROFIT=re.compile(r"\b(?:profits?|profitable|invest(?:ment|ing)?|import cost|lan
 REFER=re.compile(r"\b(?:that|this|these|those|the same|the selected|the first|the second) (?:one|product|item|model|sku)|\bfrom the shortlist|\bfor it\b|这款|那款|该产品|这个产品|这件商品",re.I)
 COST_QUESTION=re.compile(r"\b(?:cost(?:s)?(?: me| us)? (?:to|of|for) (?:import(?:ing)?|bring(?:ing)? in)|cost(?:s)? if (?:I|we) import|(?:I|we) import.{1,100}(?:what|how much).{0,25}cost|how much (?:to|would it be to) import|landed cost (?:of|for)|cost to (?:ship|bring) (?:this|that)|how much (?:would|does|will).{1,75} cost to import)\b|进口.{1,45}(?:多少钱|成本多少|需要多少)|(?:到岸成本|进口成本).{0,30}(?:这款|该产品)",re.I)
 INVEST_VERB=re.compile(r"\b(?:invest(?:ing)?(?:\s+(?:in|into|on|to))?|import(?:ing)?|resell(?:ing)?|selling|bring(?:ing)?\s+in)\s+|(?:投资|进口|倒卖)\s*",re.I)
+SELECTION_VERB=re.compile(r"\b(?:choose|pick|select|go with|buy|purchase)\s+|(?:选择|选中|选用)\s*",re.I)
 COST_INTENT=re.compile(r"\b(?:profit(?:able|ability|s)?|invest(?:ment|ing)?|make money|margin|earn(?:ings)?)\b|投资|利润",re.I)
 CHANNELS={"ebay":"eBay","amazon":"Amazon","etsy":"Etsy","walmart":"Walmart","shopify":"Shopify","京东":"JD","淘宝":"Taobao","天猫":"Tmall"}
 CHANNEL=re.compile(r"\b(?:on|via|through|using)\s+(?:the\s+)?(eBay|Amazon|Etsy|Walmart|Shopify)\b|(?:通过|在)(京东|淘宝|天猫)(?:上)?",re.I)
 TRAILING_SCOPE=re.compile(r"\s+(?:(?:from|to|into|in|for)\s+(?:(?:the|mainland)\s+)?(?:China|Chinese market|U\.?S(?:\.?A)?\.?|United States|America)\b|(?:on|via|through|using|based on)\s+(?:eBay|Amazon|Etsy|Walmart|Shopify)\b|(?:for |and |to )?(?:re)?sell\b|(?:with|at)\s+(?:a budget|a price|USD|CNY|\$)|(?:what|how much|would it|does it|is the|will it|if (?:I|we))\b)|(?:到|至|从)(?:美国|中国)|[?？!！,，;；\n]",re.I)
-ORDINAL=re.compile(r"(?:item|option|number|model|product|#|第)\s*#?(\d{1,3})\b",re.I)
-SHORT=re.compile(r"^(?:use |choose |pick |select |go with |the |option |number |item |#|第)*(\d{1,3}|first|second|third|fourth|fifth|一|二|三|四|五)(?:st|nd|rd|th| one| item| model|个|款|项)?[.!?。！ ]*$",re.I)
+INDEX=r"\d{1,3}|first|second|third|fourth|fifth|一|二|三|四|五"
+SHORT=re.compile(rf"^(?:use |choose |pick |select |go with |the |option |number |item |product |model |#\s*|第\s*)*({INDEX})(?:st|nd|rd|th| one| item| model| product|个|款|项)?[.!?。！ ]*$",re.I)
+SELECTION_INDEX=re.compile(
+    rf"(?:\b(?:item|option|number|model|product)\s+|#\s*|第\s*)#?({INDEX})(?:st|nd|rd|th|个|款|项)?"
+    r"(?=$|\s*(?:[.,:;!?。！？：；，]|\b(?:on|via|using|in|to|from|for|and|be|would|will|is|could)\b))"
+    rf"|\b({INDEX})(?:st|nd|rd|th)?\s+(?:one|item|option|product|model)\b",re.I)
+SUGGESTION_SCOPE=re.compile(r"\b(?:products?|items?|goods|merchandise|resell(?:ing)?|resale|import(?:s|ing)?|sourcing|alcohol|whisk(?:e)?y)\b|商品|产品|进口|酒类",re.I)
+SUGGESTION_INTENT=re.compile(r"\b(?:suggest\w*|recommend\w*|list|shortlist|ideas|popular|trending|best[- ]sell\w*|import\w*|resell\w*|(?:what|which) are (?:some|the top))\b|推荐|畅销|热销|进口|清单",re.I)
+SUGGESTION_HEADING=re.compile(r"^\s*(?:#|\*)*(?:suggested|recommended|top|potential|possible|here are (?:some|a few|several))\b(?:\s+[\w-]+){0,4}\s+(?:products?|items?|goods|whisk(?:e)?ys?)\b",re.I|re.M)
+SUGGESTION_LINE=re.compile(r"^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:(?:product|item|option)\s+)?(?:(\d{1,2})[.):：、]\s*|[-*•]\s+)(.+?)\s*$",re.I)
 FIG=r"(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\d|[.,]\d)"
 MONEY=re.compile(r"(?P<currency>US\$|\$|USD|RMB|CNY|CN¥|人民币|美元)\s*(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|[.,]\d)",re.I)
 MONEY_AFTER=re.compile(r"(?<![\w.,])(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.,])\s*(?P<currency>USD|CNY|RMB|美元|人民币)",re.I)
@@ -67,6 +76,7 @@ REQUEST_LESSON=re.compile(r"\b(?:explain|define|meaning of|difference between|fo
 SCENARIO_PROFIT=re.compile(
     r"^(?:(?:and|so)[, ]+)?(?:what(?:'s| is| would be) (?:my|our|the|total|projected) (?:profit|margin|break-even)"
     r"|what about (?:the |my )?(?:profit|margin)|how much (?:could|would|will) (?:i|we) (?:make|earn)"
+    r"|how (?:much|many) (?:profits?|money) (?:(?:can|could|would|will|do) (?:i|we)|(?:i|we) (?:can|could|would|will)) (?:get|make|earn|expect)"
     r"|(?:what(?:'s| is)|how much is) (?:the )?profit (?:then|now)|(?:那|这单|这笔订单).{0,15}(?:赚多少|利润多少))",re.I)
 PRODUCT_FIELD=re.compile(r"^\s*(?:product(?: name)?|item(?: name)?|model|sku|商品(?:名称)?|产品(?:名称)?|型号)\s*[:：=]\s*([^\r\n;；]+)",re.I|re.M)
 PRODUCT_LEAD=re.compile(r"^(?:(?:the|my|this) (?:product|item)(?: name)? (?:is|will be)|(?:it|this) (?:is|will be)|it's|here(?:'s| is)(?:(?: the| my) (?:name|product|item))?[: ,]*|i(?:'m| am) (?:thinking of|considering)|(?:let's|lets) (?:do|try|start with)|(?:the )?label (?:says|shows)|(?:我想做|产品是|商品是|就是|这款是))\s*",re.I)
@@ -83,13 +93,17 @@ def identity(value):
 def requested_names(query):
     """Read the object of the commercial verb, preserving product and variant spelling."""
     if not (COST_INTENT.search(query) or COST_QUESTION.search(query)):return []
-    verbs=list(INVEST_VERB.finditer(query))
+    selections=list(SELECTION_VERB.finditer(query))
+    verbs=[*selections,*INVEST_VERB.finditer(query)]
     if re.search(r"\b(?:resell|profit from selling|resale)\b",query,re.I):
         verbs=sorted([*verbs,*re.finditer(r"\b(?:buy|purchase|source)\s+",query,re.I)],key=lambda hit:hit.start())
     if not verbs:
         verbs=list(re.finditer(r"\b(?:landed costs?|import costs?|import profit|resale profit|costs? and (?:potential )?profits?) (?:of|for|on)\s+",query,re.I))
     for verb in verbs:
         tail=query[verb.end():]
+        if SELECTION_VERB.fullmatch(verb[0]):
+            if SHORT.fullmatch(TRAILING_SCOPE.split(tail,maxsplit=1)[0].strip()):continue
+            tail=re.sub(r"^(?:(?:the\s+)?(?:product|item|option|model|sku)\b|商品|产品|型号)\s*[:：#-]?\s*", "",tail,flags=re.I)
         if verb[0].strip().lower() in ("import","importing") and re.match(r"(?:cost|charges|tax|duty|fees|and|to)\b",tail,re.I):continue
         if re.match(r"(?:price|prices|fees?|expenses?|cost|at|for|each|them|it|USD|CNY|\$)\b",tail,re.I) and not verb[0].strip().lower().startswith("invest"):continue
         tail=re.sub(r"^(?:(?:USD|US\$|\$|CNY|RMB)\s*\d[\d,.]*\s+(?:in|into|on)\s+)", "",tail,flags=re.I)
@@ -109,12 +123,22 @@ def requested_names(query):
 
 def refers_to_estimate(query):
     return bool((COST_INTENT.search(query) or COST_QUESTION.search(query)) and
-                (REFER.search(query) or re.search(r"\b(?:import|export|sell|resell) (?:it|them)\b|"
+                (selection_index(query) is not None or REFER.search(query) or re.search(r"\b(?:import|export|sell|resell) (?:it|them)\b|"
                                                  r"\b(?:price|cost|profit|margin) (?:of|on|for) (?:it|them)\b",query,re.I)))
 
 
 def keeps_product_context(query):
-    return bool(refers_to_estimate(query) or re.search(r"\b(?:gross profit|net profit|mark[ -]?up|profit margin|break[- ]even|show (?:me )?(?:the )?(?:formula|evidence)|how (?:is|do you) (?:that )?calculat|check it|are you sure|verify again)\b|利润率|毛利|加价率",query,re.I))
+    return bool(refers_to_estimate(query) or selection_index(query) or re.search(r"\b(?:gross profit|net profit|mark[ -]?up|profit margin|break[- ]even|show (?:me )?(?:the )?(?:formula|evidence)|how (?:is|do you) (?:that )?calculat|check it|are you sure|verify again)\b|利润率|毛利|加价率",query,re.I) or
+                REFER.search(query) and re.search(r"\b(?:quote|supplier|price|cost|freight|duty)\b|报价|供应商|运费",query,re.I))
+
+
+def selection_index(query):
+    """Read a displayed choice number without turning it into a product label."""
+    lead=str(query or "").partition("\n")[0].strip()
+    match=SHORT.fullmatch(lead) or SELECTION_INDEX.search(lead)
+    if not match:return None
+    value=next(group for group in match.groups() if group).casefold()
+    return int(value) if value.isdigit() else ORDINAL_WORDS.get(value)
 
 
 def marketplace_channel(query):
@@ -181,8 +205,34 @@ def candidate_rows(previous):
     if not rows and previous.get("launchResearch"):
         rows=[{"name":r.get("value"),"recordUrl":r.get("recordUrl"),"recordLocator":r.get("recordLocator"),"kind":"manufacturer identity"} for s in previous.get("sections",[]) for r in s.get("items",[]) if r.get("releaseDate")]
     if not rows and previous.get("kind")=="trade" and not previous.get("marketplace") and (previous.get("productCategory") or previous.get("economicInputs")):
-        rows=[{"name":previous.get("title"),"kind":"product from prior analysis"}]
+        title=previous.get("title") or ""
+        if title and intake_label(title)==title:
+            rows=[{"name":title,"kind":"product from prior analysis"}]
+    if not rows and previous.get("kind")=="general":
+        rows=suggested_products(previous.get("query",""),previous.get("answer",""))
     return [r for r in rows if isinstance(r,dict) and isinstance(r.get("name"),str) and r["name"].strip()]
+
+
+def suggested_products(query,answer):
+    """Recover names from an already displayed list without trusting its claims."""
+    if not isinstance(answer,str) or not (isinstance(query,str) and SUGGESTION_SCOPE.search(query) and SUGGESTION_INTENT.search(query)
+                                         or SUGGESTION_HEADING.search(answer)):return []
+    numbered=[]
+    bullets=[]
+    for line in answer.splitlines()[:35]:
+        if not (match:=SUGGESTION_LINE.match(line)):continue
+        number,label=match.groups()
+        label=label.strip().removeprefix("**").removeprefix("__")
+        label=re.split(r"\*\*|__|\s+[—–-]\s+|[:：]|\s+\((?:e\.g\.|such as)\b",label,maxsplit=1,flags=re.I)[0].strip(" `")
+        if not label or intake_label(label)!=label or SHORT.fullmatch(label) or re.search(r"\b(?:selling price|profit margin|cost estimate|import duty|shipping fees?)\b",label,re.I):
+            if number:return []
+            continue
+        product={"name":label,"kind":"product from prior analysis"}
+        if number:
+            if int(number)!=len(numbered)+1:return []
+            numbered.append(product)
+        else:bullets.append(product)
+    return (numbered or (bullets if len({identity(row['name']) for row in bullets})>=2 else []))[:12]
 
 
 def field_matches(q):
@@ -372,8 +422,7 @@ def product_intake(payload,previous=None):
         promise=("我会核查价格并估算到岸成本和利润。" if old["goal"]=="profit" else "我会核查价格并估算到岸成本。") if zh else (
             "I’ll check available prices and estimate landed cost and potential profit." if old["goal"]=="profit" else
             "I’ll check available prices and estimate landed cost.")
-        extra="如果已有供应商报价或计划订量，也可以一起发来。" if zh else " Include a quote or planned quantity if you have one."
-        return intake_reply(payload,state,("可以。" if zh else "Yes. ")+ask+("" if zh else " ")+promise+extra)
+        return intake_reply(payload,state,("可以。" if zh else "Yes. ")+ask+("" if zh else " ")+promise)
     if REQUEST_LESSON.search(query) or re.match(r"^(?:write|rewrite|summari[sz]e|translate|caption|proofread|compare|draft|tell me a story|who)\b",query,re.I):
         return None
     if len(query)>9000:return None
@@ -386,12 +435,10 @@ def product_intake(payload,previous=None):
     url=seed_for(query) or (canonical_link(source[1].strip()) if source and re.fullmatch(r"https?://\S+",source[1].strip(),re.I) else "")
     name=intake_label(query)
     choices=old.get("choices") or []
-    ordinal=SHORT.fullmatch(query)
+    ordinal=selection_index(query) if not name else None
     chosen=find_intake_choice(name,choices)
-    if not chosen and choices and ordinal:
-        value=ordinal[1].lower()
-        i=int(value) if value.isdigit() else ORDINAL_WORDS.get(value,0)
-        if 1<=i<=len(choices):chosen=choices[i-1]
+    if not chosen and ordinal is not None and 1<=ordinal<=len(choices):
+        chosen=choices[ordinal-1]
     if url:
         venue=marketplace_request(query)
         if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):return None
@@ -440,8 +487,7 @@ def product_intake(payload,previous=None):
         state.update(candidates=[product],selected=0)
         return estimate(payload,state,product,prior,now(),zh,first_look=True)
     if refers_to_estimate(query):
-        return intake_reply(payload,state,"请发要估算的商品名称、链接或照片。" if zh else
-                            f"I still need the item you want to price for {state['destination']}. Send its name, a listing link, or a photo.")
+        return intake_reply(payload,state,ask)
     if fields or marketplace_channel(query) or destination_for(query,None) or NO_PRODUCT.fullmatch(query.strip(" .?!。！？")) or (choices and ordinal):
         return intake_reply(payload,state,ask)
     return None
@@ -498,12 +544,16 @@ def analyze(payload,previous=None):
     old=(previous or {}).get("investmentContext") or {}
     if payload.get("image") or len(q)>9000 or old.get("awaitingProduct"):return None
     active=bool(old)
-    choice=SHORT.fullmatch(q)
     named_products=requested_names(q)
+    choice=SHORT.fullmatch(q.partition("\n")[0])
+    index=selection_index(q) if not named_products else None
     cost_ask=bool(COST_QUESTION.search(q) and not COST_INTENT.search(q))
-    profit_followup=active and SCENARIO_PROFIT.search(q.replace("’","'")) and not REQUEST_LESSON.search(q)
-    asks=bool(cost_ask or named_products or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
     candidates=candidate_rows(previous)
+    profit_followup=(active or candidates) and SCENARIO_PROFIT.search(q.replace("’","'")) and not REQUEST_LESSON.search(q)
+    asks=bool(cost_ask or named_products or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
+    category_rank=((previous or {}).get("marketplace") or {}).get("categoryRanking")
+    if choice and (len(candidates)>1 and not category_rank or re.search(r"\b(?:product|item|option)\b|^(?:choose|select|pick|go with)\b",choice[0],re.I)):
+        asks=True
     if candidates and ORDER_COST_FOLLOWUP.search(q):
         cost_ask=asks=True
     if named_products:
@@ -521,11 +571,8 @@ def analyze(payload,previous=None):
     dest=destination_for(q,old.get("destination") or ("USA" if payload["direction"]=="CN_US" else "China"))
     stamp=now()
     selected=old.get("selected") if active and not named_products else None
-    index=ORDINAL.search(q) if asks else None
-    if index or choice:
-        raw=(index or choice)[1].casefold()
-        idx=int(raw) if raw.isdigit() else ORDINAL_WORDS.get(raw,0)
-        selected=idx-1 if 1<=idx<=len(candidates) else None
+    if index is not None and (asks or active and choice):
+        selected=index-1 if 1<=index<=len(candidates) else None
     elif choice_name is not None:selected=choice_name
     elif len(candidates)==1:selected=0
     old_index=old.get("selected")
@@ -542,8 +589,10 @@ def analyze(payload,previous=None):
         if candidates:
             lead="请先选择商品：" if zh else "Which product should I cost for "+dest+"?"
             answer=lead+"\n"+"\n".join(f"{i}. {r['name']}"+(f" · {r['sku']}" if r.get("sku") else "") for i,r in enumerate(candidates,1))
-        elif old and cost_ask:answer=("请把该商品的名称或链接发来，我才能匹配采购和运输费用。" if zh else f"I still need the item you want to price for {dest}. Paste the listing or type its product name. If you have a quote, include its quantity and currency.")
-        else:answer=("请发来具体商品名称、型号或商品链接，并注明计划采购数量和供应商报价。" if zh else "Which product would you import into "+dest+"? Send its name, model or listing, plus the quantity and any supplier quote you have.")
+        elif index is not None:
+            answer=(f"这次对话中没有看到商品 {index} 的记录。发商品名称即可自动查询。" if zh else
+                    f"Product {index} isn’t listed in this chat. Send its name to start the lookup.")
+        else:answer="发商品名称、链接或照片即可开始查询。" if zh else "Which product? A name, listing link, or photo starts the lookup."
         report=result(payload,"Import cost" if goal=="landed-cost" else "Import cost and profit",answer,[],stamp,answer)
         return {**report,"investmentContext":state}
     found=candidates[selected]
@@ -688,7 +737,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
            f"Import cost for {name} ({scope})." if cost_only else f"Import cost and potential resale profit for {name} ({scope}).")
     lines=[intro]
     if assumed_quantity:
-        lines.append("估算暂按采购 1 件计算。提供订购数量后会更新。" if zh else "This estimate assumes an order quantity of 1 unit. Send a quantity to update it.")
+        lines.append("估算暂按采购 1 件计算。" if zh else "This estimate assumes an order quantity of 1 unit.")
     if quote_blocker:lines.append(quote_blocker)
     if changed_orders:
         charges=", ".join(LABELS[key].lower() for key in changed_orders)
