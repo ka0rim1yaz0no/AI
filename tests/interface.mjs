@@ -336,6 +336,8 @@ try {
   await expect(verifiedData.getByRole('row',{name:/^Buyer shipping\b/})).toContainText('Pending verification')
   const evidence=soldCount.getByText('View evidence',{exact:true}).first()
   await evidence.click()
+  const publisher=soldCount.locator('.ec-evidence-record dt').filter({hasText:/^Source$/}).locator('xpath=following-sibling::dd[1]')
+  await expect(publisher).toHaveText('Montgomery County Alcohol Beverage Services')
   await expect(soldCount.getByRole('link',{name:'data.montgomerycountymd.gov'}).first()).toHaveAttribute('href',/data\.montgomerycountymd\.gov\/resource\/v76h-r7br\.json/)
   assert(await a.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
   await a.setViewportSize({width:1440,height:900})

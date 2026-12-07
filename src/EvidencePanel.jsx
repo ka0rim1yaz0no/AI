@@ -23,6 +23,7 @@ export function EvidenceRecord({item={},context={}}) {
   const sourceText=typeof source==='string'?source:source?.url || source?.name;
   const sourceKind=evidence.recordType || evidence.sourceKind || ({record:'Exact source record','user-evidence':'User-supplied evidence',calculation:'Calculation',directory:'Directory / general guidance',missing:'Missing evidence'})[evidence.kind] || (item.status==='user-provided'?'User-supplied evidence':item.status==='calculated'?'Calculation':item.status==='estimated'?'Estimate':'Unverified source scope');
   const quality=evidence.quality || item.quality;
+  const publisher=item.sourceName || evidence.sourceName || quality?.publisher;
   const dimensionValues={...context,...evidence,...(evidence.dimensions||{}),variant:evidence.variant||evidence.productVariant||evidence.dimensions?.variant||context.variant,effectiveDate:evidence.effectiveDate||context.effectiveDate};
   return <div className="ec-evidence-record">
     {quality && <div className="source-check">
@@ -35,7 +36,7 @@ export function EvidenceRecord({item={},context={}}) {
     </div>}
     <dl><dt>Evidence type</dt><dd>{sourceKind}</dd><dt>Status</dt><dd>{item.status || evidence.status || 'Unverified'}</dd>
     <dt>Observed value</dt><dd>{String(item.observedValue??evidence.value??'').trim()||'Not specified'}</dd>
-    <dt>Source</dt><dd>{typeof evidence.source==='string'&&!verifiedURL(evidence.source)?evidence.source:'See record or guidance link'}</dd>
+    <dt>Source</dt><dd>{publisher || (typeof evidence.source==='string'&&!verifiedURL(evidence.source)?evidence.source:'See record or guidance link')}</dd>
     <dt>Exact record</dt><dd><DocumentLink value={sourceText}/></dd>
     {verifiedURL(evidence.listingUrl) && <><dt>Public listing</dt><dd><DocumentLink value={evidence.listingUrl} label="Open listing"/></dd></>}
     {evidence.recordLocator && <><dt>Record locator</dt><dd>{evidence.recordLocator}</dd></>}
