@@ -4,7 +4,7 @@ import { EvidencePanel, verifiedURL } from './EvidencePanel'
 import './productDataTable.css'
 
 const metricLabels = {
-  chinaPrice: 'Mainland China sellers', price: 'Price', sales: 'Sold count', delivery: 'Buyer shipping', freight: 'Import freight',
+  chinaPrice: 'Mainland China sellers', usPrice: 'US retail offers', price: 'Price', sales: 'Sold count', delivery: 'Buyer shipping', freight: 'Import freight',
   tax: 'Import duty and tax', landed: 'Landed cost', profit: 'Projected profit',
 }
 
@@ -12,6 +12,7 @@ const priceRoles = new Map([
   ['merchant-retail-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'], ['municipal-completed-sale', 'price'],
   ['merchant-comparable-ask', 'price'],
   ['china-seller-ask', 'chinaPrice'], ['china-price-reference', 'chinaPrice'],
+  ['us-source-retail-ask', 'usPrice'],
   ['china-domestic-shipping', 'delivery'], ['china-goods-scenario', 'landed'],
   ['open-prices-receipt', 'price'], ['open-prices-shelf-tag', 'price'], ['captured-ebay-ask', 'price'],
   ['historical-manufacturer-rrp', 'price'], ['previous-merchant-observation', 'price'],
@@ -44,6 +45,7 @@ const sellingFields = new Set(['sellable', 'sellingPrice', 'sellingFee', 'fulfil
 
 const missingFigures = {
   chinaPrice: ['No mainland China offer verified', 'The search could not confirm a listing for the same brand and variant in mainland China.'],
+  usPrice: ['No US retail offer verified', 'The public records checked did not establish an active US offer for this exact item.'],
   price: ['No current price verified', 'The available records do not establish a current price for the exact product.'],
   sales: ['No dated sales count verified', 'This report has no dated count for the exact product.'],
   delivery: ['No buyer shipping rate found', 'This report has no listing rate for the buyer’s destination.'],
@@ -109,7 +111,7 @@ function scopeFor(row) {
   const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
   const scope = [when]
   if (row.priceRole === 'merchant-comparable-ask' || row.comparableExample) scope.unshift(row.variant)
-  if (row.priceRole === 'china-seller-ask' || row.priceRole === 'china-price-reference') scope.unshift(row.variant)
+  if (['china-seller-ask', 'china-price-reference', 'us-source-retail-ask'].includes(row.priceRole)) scope.unshift(row.variant)
   if (row.salesEvidenceMode === 'saved-publisher-record') {
     const checked = dateLabel(row.checkedAt)
     if (checked) scope.push(`Last verified ${checked}`)
@@ -198,6 +200,9 @@ function completeFigure(metric, figure) {
 
 function missingFigure(report, metric) {
   const attempts = report.productEvidence?.attempts || []
+  if (metric === 'price' && report.direction === 'US_CN' && attempts.some(check => check.sourceName === 'US retail source-market search')) {
+    return ['No destination resale price verified', 'The available records do not establish a Chinese resale price for this exact item.']
+  }
   if (metric === 'sales') {
     const lookup = attempts.find(check => check.sourceName === 'Public product-page discovery')
     if (lookup?.status === 'unavailable') return ['Sales lookup interrupted', 'The automatic check could not finish.']
@@ -250,6 +255,7 @@ export default function ProductDataTable({report}) {
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
+        if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
         if (metric === 'freight' && !items.length) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)
         return <tr key={metric}><th scope="row">{label}</th><td>

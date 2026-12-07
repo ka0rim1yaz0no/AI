@@ -40,6 +40,7 @@ export function EvidenceRecord({item={},context={}}) {
     <dt>Exact record</dt><dd><DocumentLink value={sourceText}/></dd>
     {verifiedURL(evidence.listingUrl) && <><dt>Public listing</dt><dd><DocumentLink value={evidence.listingUrl} label="Open listing"/></dd></>}
     {evidence.recordLocator && <><dt>Record locator</dt><dd>{evidence.recordLocator}</dd></>}
+    {evidence.marketRecordLocator && <><dt>Retail market evidence</dt><dd>{evidence.marketRecordLocator}{evidence.marketRecordUrl && evidence.marketRecordUrl !== source && <> · <DocumentLink value={evidence.marketRecordUrl}/></>}</dd></>}
     {(evidence.guidanceUrl||guidance) && <><dt>General guidance</dt><dd><DocumentLink value={evidence.guidanceUrl||evidence.source||evidence.url}/></dd></>}
     <dt>Date checked</dt><dd>{item.chartTiming?chinaCheckTime(evidence.checkedAt):String(evidence.checkedAt || '').slice(0,10) || 'Not recorded'}</dd>
     {Object.entries({...evidenceDimensions,publicationDate:'Publication date',observationDate:'Observation date',packSize:'Pack size',condition:'Product condition',shippingTerms:'Shipping terms',taxTreatment:'Tax treatment'}).map(([key,label])=><React.Fragment key={key}><dt>{label}</dt><dd>{String(dimensionValues[key]??'').trim() || 'Not specified'}</dd></React.Fragment>)}</dl>

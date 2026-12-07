@@ -7,7 +7,7 @@ from urllib.parse import urljoin
 
 from cn_market_charts import ChartPage
 from site_crawl import Robots, pace
-from site_products import Markup, amount_key, types
+from site_products import Markup, amount_key, offer_quality, types
 from sources import SourceError, now, read_public
 
 
@@ -70,7 +70,7 @@ def listed_product(body, category, name):
     return urls[0] if len(urls) == 1 else ""
 
 
-def product_record(body, url, name, stamp):
+def product_record(body, url, name, stamp, *, source_only=False):
     markup = Markup()
     markup.feed(body)
     markup.close()
@@ -92,6 +92,15 @@ def product_record(body, url, name, stamp):
         (offer.get("url") or offer.get("URL")) != url or offer.get("priceCurrency") != "USD" or
         str(offer.get("availability", "")).split("/")[-1] != "InStock"):
         return None
+    quality={}
+    if source_only:
+        seller=offer.get("seller")
+        seller_name=seller.get("name") if isinstance(seller,dict) else seller
+        if seller is not None and str(seller_name).strip().casefold()!="pololu":return None
+        if offer.get("priceSpecification") or "AggregateOffer" in types(offer) or str(offer.get("sku",wanted))!=wanted:return None
+        descriptions=[{"field":field,"value":offer[field]} for field in ("name","description") if offer.get(field)]
+        quality=offer_quality({**offer,"currency":offer["priceCurrency"],"type":"Offer","fields":descriptions},stamp)
+        if quality["conditionalPrice"] or quality["validityStatus"] not in ("unknown","within-window"):return None
     amount = amount_key(offer.get("price"))
     if amount is None or amount <= 0:
         return None
@@ -108,7 +117,8 @@ def product_record(body, url, name, stamp):
             "observationDate": stamp[:10], "variant": product_title, "sku": wanted, "seller": "Pololu",
             "currency": "USD", "country": "US", "status": "sourced", "actionablePrice": False,
             "displayOnly": True, "useForCost": False}
-    row = {**base, "label": "Observed Pololu asking price", "amount": str(amount), "value": f"USD {amount:,.2f}",
+    row = {**base, **{key:quality[key] for key in ("availabilityStatus","effectiveDate","expiresAt") if key in quality},
+           "label": "Observed Pololu asking price", "amount": str(amount), "value": f"USD {amount:,.2f}",
            "unit": "listed unit", "priceRole": "merchant-retail-ask", "recordLocator": locator+".offers.price",
            "conditions": "Retail asking price from the exact in-stock product offer. Check the order quantity and checkout charges."}
     return row, free_shipping
@@ -123,7 +133,11 @@ def shipping_policy(body):
 
 def observations(subject, direction, as_of=None):
     """Verify a public US retail offer and an optional standalone free-delivery term."""
-    if direction != "CN_US" or not eligible(subject) or os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
+    return us_retail(subject,as_of) if direction == "CN_US" else []
+
+
+def us_retail(subject, as_of=None, *, source_only=False):
+    if not eligible(subject) or os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
         return []
     name = subject_name(subject)
     deadline = time.monotonic() + 8
@@ -138,10 +152,15 @@ def observations(subject, direction, as_of=None):
         url = listed_product(allowed_body(category, policy, deadline), category, name)
         if not url:
             return []
-    record = product_record(allowed_body(url, policy, deadline), url, name, as_of or now())
+    record = product_record(allowed_body(url, policy, deadline), url, name, as_of or now(),source_only=source_only)
     if record is None:
         return []
     price, free = record
+    if source_only:
+        if not shipping_policy(allowed_body(ORDERING,policy,deadline)):
+            return []
+        return [{**price,"marketRecordUrl":ORDERING+"#freeshipping",
+                 "marketRecordLocator":"Ordering policy · Free shipping within the United States"}]
     if not free:
         return [price]
     try:

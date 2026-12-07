@@ -73,6 +73,7 @@ def site_observations(report,subject,as_of):
                      "unit":"listed offer","variant":item["name"],"sku":item.get("sku"),"source":url,"recordUrl":url,"recordLocator":locator,
                      "checkedAt":stamp,"observationDate":stamp[:10],"effectiveDate":o.get("effectiveDate"),"expiresAt":o.get("expiresAt"),
                      "status":"sourced","priceRole":"merchant-retail-ask","useForCost":False,"actionablePrice":False,
+                     "availabilityStatus":o["availabilityStatus"],
                      "seller":o.get("seller"),"condition":o.get("itemCondition"),"packQuantity":o.get("packQuantity"),
                      "conditions":" ".join(terms)})
     return rows[:1] if len(amounts)==1 else []
@@ -91,7 +92,7 @@ def original_product_urls(previous,subject):
     return list(dict.fromkeys(v for v in links if v))[:2]
 
 
-def merchant_url(value, *, collection_terms=(), china_sellers=False):
+def merchant_url(value, *, collection_terms=(), china_sellers=False, us_sellers=False):
     from site_crawl import SHARED_HOST, normalize, path_kind
     from marketplace_directory import record_restriction
 
@@ -106,7 +107,7 @@ def merchant_url(value, *, collection_terms=(), china_sellers=False):
         return ""
     if path_kind(url)=="product" or re.search(r"/[^/]+(?:-p-|/)[A-Z0-9]*\d{4,}[A-Z0-9]*\.html$",path,re.I):
         return url
-    if china_sellers and re.fullmatch(r"/(?:[\w-]+/){0,3}[\w]+(?:-[\w]+)+\.html",path,re.I):
+    if (china_sellers or us_sellers) and re.fullmatch(r"/(?:[\w-]+/){0,3}[\w]+(?:-[\w]+)+\.html",path,re.I):
         return url
     collection=re.fullmatch(r"/(?:collections|category)/([\w-]+)/?",path,re.I)
     if collection and collection_terms:
@@ -116,7 +117,7 @@ def merchant_url(value, *, collection_terms=(), china_sellers=False):
     return ""
 
 
-def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,china_sellers=False):
+def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,china_sellers=False,us_sellers=False):
     """Discover candidates from a short catalog identity. Each result still requires an opened offer."""
     name=subject_name(subject).strip()
     if not sales and (direct:=ADAFRUIT_ID.fullmatch(name)):
@@ -133,10 +134,12 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
     else:secondary=f"{term} shop listing price {exclusions}"
     price_query=term.replace('"', '') if sales else f"{term} {country} product price {exclusions}"
     queries=[(price_query,language),(secondary,language if sales else "en-US")]
-    collection_terms=comparable_terms(name) if sales and not china_sellers else ()
+    collection_terms=comparable_terms(name) if sales and not (china_sellers or us_sellers) else ()
     if china_sellers:
         local_name=re.sub(r"(?<=\d)\s+(ml|l|mm|cm|gb|tb)\b",lambda m:m[1].lower(),price_query,flags=re.I)
         queries=[(f"{price_query} 中国 现货 价格","zh-CN"),(f"{local_name} Shanghai","en-US")]
+    elif us_sellers:
+        queries=[(f"{term} US retail in stock USD {exclusions}","en-US"),(f"{term} US manufacturer store {exclusions}","en-US")]
     elif collection_terms:
         queries.append((f"{price_query} {country} in stock",language))
     results=[]
@@ -162,7 +165,7 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
             known_mainland=accepts(url) or parts.hostname.endswith(".cn")
         return not known_mainland,-len(words&path_words),host is not None and parts.hostname!=host
 
-    batches=[sorted(dict.fromkeys(url for raw in candidates if (url:=merchant_url(raw,collection_terms=collection_terms,china_sellers=china_sellers)) and
+    batches=[sorted(dict.fromkeys(url for raw in candidates if (url:=merchant_url(raw,collection_terms=collection_terms,china_sellers=china_sellers,us_sellers=us_sellers)) and
                                   urlsplit(url).hostname.removeprefix("www.") not in excluded),key=candidate_priority)
              for candidates in results]
     ordered=sorted(dict.fromkeys(url for batch in batches for url in batch),key=candidate_priority)
@@ -520,10 +523,11 @@ def comparable_terms(name):
     return ()
 
 
-def merchant_record(url,name,direction,*,china_sellers=False):
+def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False):
     from site_analysis import assemble
     from site_crawl import scan_site
-    collection=not merchant_url(url,china_sellers=china_sellers)
+    collection=not merchant_url(url,china_sellers=china_sellers,us_sellers=us_sellers)
+    if collection and us_sellers:return []
     if collection and not merchant_url(url,collection_terms=comparable_terms(name)):
         raise SourceError("The URL is outside the public merchant product sources.")
     if collection:
@@ -536,16 +540,19 @@ def merchant_record(url,name,direction,*,china_sellers=False):
         if any(row.get("httpStatus")==403 or "HTTP 403" in row.get("reason","") for row in pages.get("skipped",[])):
             raise SourceHTTPError(403)
         raise SourceError(next((x["reason"] for x in pages.get("skipped",[]) if x.get("reason")), "The retailer did not expose the product page."))
-    rows=merchant_report_rows(report,name,boundary(report["checkedAt"]),collection=collection,china_sellers=china_sellers)
+    rows=merchant_report_rows(report,name,boundary(report["checkedAt"]),collection=collection,china_sellers=china_sellers,us_sellers=us_sellers)
+    if us_sellers:
+        markets={page["url"]:page["storefrontMarket"] for page in batch["pages"] if page.get("storefrontMarket")}
+        rows=us_source_offers(rows,markets)
     if not rows and any(row.get("httpStatus")==403 or "HTTP 403" in row.get("reason","") for row in pages.get("skipped",[])):
         raise SourceHTTPError(403)
     return rows
 
 
-def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=False):
+def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=False,us_sellers=False):
     pages=report["websiteScan"]
     sections={section["productId"]:section["items"] for section in report["sections"] if section.get("productId")}
-    records={page["url"] for page in pages["pages"] if merchant_url(page["url"],china_sellers=china_sellers) and (stamp:=boundary(page.get("checkedAt")))
+    records={page["url"] for page in pages["pages"] if merchant_url(page["url"],china_sellers=china_sellers,us_sellers=us_sellers) and (stamp:=boundary(page.get("checkedAt")))
              and clock and 0<=(clock-stamp).total_seconds()<=86400}
     prices,observations,identities,examples=[],[],[],[]
     requested=product_url(name)
@@ -562,6 +569,11 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
         codes={row["value"] for row in fields if row.get("field") in ("model","mpn")}
         exact_url=requested and (product_url(item.get("productUrl"))==requested or not item.get("productUrl") and
             item.get("sku") and name in item.get("pageUrls",[]) and len(pages["products"])==1)
+        if us_sellers and not (exact_url or wanted_gtin):
+            title=identity(item.get("name"))
+            exact_titles={title,*(identity(brand+" "+title) for brand in brands)}
+            exact_titles.update(identity(brand+" "+code) for brand in brands for code in codes if any(c.isdigit() for c in code))
+            if identity(name) not in exact_titles:continue
         if not exact_url and not wanted_gtin and not acceptable_model(name,item.get("name",""),identifiers=identifiers,
                                                   published_brand=next(iter(brands)) if len(brands)==1 else "",
                                                   published_codes=codes):
@@ -597,6 +609,32 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
                                    variant=item["name"],sku=item.get("sku")))
             break
     return prices[:3]+observations[:6]+identities[:3]+examples[:2]
+
+
+def us_source_offers(records,markets=None):
+    """Retain exact active US offers solely as source-market retail references."""
+    result=[]
+    for offer in records:
+        if (offer.get("priceRole")!="merchant-retail-ask" or offer.get("status")!="sourced" or offer.get("currency")!="USD" or
+            offer.get("availabilityStatus")!="reported-available" or not offer.get("recordUrl") or not offer.get("recordLocator")):
+            continue
+        country,locator=(markets or {}).get(offer["recordUrl"],(offer.get("country"),offer.get("marketRecordLocator")))
+        if country and country!="US":continue
+        if not locator:
+            # Tie the domestic destination to the exact offer in the publisher's structured record.
+            prefix=offer["recordLocator"].rpartition(".")[0]
+            match=next((row for row in records if row.get("priceRole")=="merchant-buyer-shipping" and row.get("status")=="sourced" and
+                        row.get("country")=="US" and all(row.get(k)==offer.get(k) for k in ("recordUrl","sku")) and
+                        row.get("variant") in (offer["variant"],offer.get("sku")) and
+                        prefix and row.get("recordLocator","").startswith(prefix+".")),None)
+            if not match:continue
+            country,locator="US",match["recordLocator"]
+        if country!="US":continue
+        result.append({**offer,"label":"US retail asking price","priceRole":"us-source-retail-ask","country":"US",
+                       "market":"US retail","marketRecordUrl":offer.get("marketRecordUrl",offer["recordUrl"]),"marketRecordLocator":locator,
+                       "displayOnly":True,"useForCost":False,
+                       "conditions":offer["conditions"]+" US retail reference only. Wholesale terms, manufacturing origin, export delivery and Chinese resale require separate evidence."})
+    return result
 
 
 def ebay_host(url):
@@ -706,6 +744,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             from marketplace_directory import MIC_DISCOVERY, supplier_links
             dossier["supplierLinks"]=[]
             tasks.append(("Made-in-China supplier discovery",MIC_DISCOVERY,"supplierLinks",lambda:(supplier_links(term,discover,refresh=refresh),[])))
+        if direction=="US_CN":
+            tasks.append(("US retail source-market search",None,"facts",lambda:us_merchants()))
     scanned=previous.get("websiteScan") or {}
     scanned_urls={product_url(page.get("url")) for page in scanned.get("pages",[])
                   if (checked_at:=boundary(page.get("checkedAt"))) and 0<=(clock-checked_at).total_seconds()<=86400}
@@ -766,6 +806,21 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     def public_merchants(primary_hosts):
         urls=[url for url in discover_exact(subject,direction,excluded_hosts=primary_hosts,sales=True) if not ebay_host(url)]
         return read_independent(urls,merchant_task,{"merchant-reported-sold-units","merchant-retail-ask","merchant-comparable-ask"})
+
+    def us_merchants():
+        import pololu_shipping
+
+        attempts=[]
+        if pololu_shipping.eligible(name):
+            url=pololu_shipping.ORDERING
+            _,rows,attempts=probe(("Pololu US retail",url,"facts",lambda:(
+                us_source_offers(pololu_shipping.us_retail(name,as_of=stamp,source_only=True)),[])))
+            if rows:return rows,attempts
+        urls=discover_exact(subject,"CN_US",sales=True,us_sellers=True)
+        def task(url):
+            return urlsplit(url).hostname,url,"facts",lambda:(merchant_record(url,name,"US_CN",us_sellers=True),[])
+        rows,details=read_independent(urls,task,{"us-source-retail-ask"})
+        return rows,[*attempts,*details]
 
     def china_merchants():
         import china_retail
@@ -831,6 +886,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         if prior_offer:
             dossier["facts"].append(prior_offer)
             dossier["summary"].append(f"At {prior_offer['checkedAt']}, XTECHZ+ displayed {prior_offer['value']} for {prior_offer['variant']}. The latest check could not reconfirm that offer or stock.")
+    for row in [r for r in dossier["facts"] if r["priceRole"]=="us-source-retail-ask"][:2]:
+        dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} lists {row['variant']} at {row['value']} in the US retail market. This is a sourcing reference for the USA → China route.")
     grocery=[row for row in dossier["facts"] if row["priceRole"] in ("open-prices-receipt","open-prices-shelf-tag")]
     for row in grocery[:2]:
         kind="receipt" if row["priceRole"]=="open-prices-receipt" else "shelf tag"

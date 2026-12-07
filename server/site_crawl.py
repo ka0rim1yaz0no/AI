@@ -132,6 +132,8 @@ class ShopPage(HTMLParser):
         self.password=False
         self.sitemap=""
         self.hidden=0
+        self.store_script=False
+        self.storefront_markets=set()
         self.in_title=False
         self.block=""
         self.words=[]
@@ -143,6 +145,8 @@ class ShopPage(HTMLParser):
 
     def handle_starttag(self,tag,attrs):
         attr={k:(v or "") for k,v in attrs}
+        if tag=="script":
+            self.store_script=not self.hidden and "src" not in attr and attr.get("type","").lower() in ("","text/javascript","application/javascript")
         if tag in ("script","style","noscript","svg","template"):
             self.hidden+=1
         if self.hidden:
@@ -193,6 +197,8 @@ class ShopPage(HTMLParser):
                 self.caption=True
 
     def handle_data(self,data):
+        if self.store_script and re.search(r'(?m)^\s*Shopify\.shop\s*=\s*["\'][\w-]+\.myshopify\.com["\']\s*;',data):
+            self.storefront_markets.update(re.findall(r'(?m)^\s*Shopify\.country\s*=\s*["\']([A-Z]{2})["\']\s*;',data))
         if self.hidden or not data.strip():
             return
         if self.in_title:
@@ -217,6 +223,7 @@ class ShopPage(HTMLParser):
         self.block=""
 
     def handle_endtag(self,tag):
+        if tag=="script":self.store_script=False
         if tag in ("script","style","noscript","svg","template"):
             self.hidden=max(0,self.hidden-1)
             return
@@ -567,7 +574,8 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
         kind=path_kind(final)
         if kind in ("home","other") and len(products)==1:
             kind="product"
-        return {"url":final,"requestedUrl":requested,"title":title,"description":doc.description,"kind":kind,**publisher_dates(doc.dates),
+        store_market={"storefrontMarket":(next(iter(doc.storefront_markets)),"Shopify.country on the product storefront")} if len(doc.storefront_markets)==1 else {}
+        return {"url":final,"requestedUrl":requested,"title":title,"description":doc.description,"kind":kind,**store_market,**publisher_dates(doc.dates),
                 "checkedAt":checked,"passages":doc.passages,"headings":doc.headings,"links":useful,"tables":doc.tables,
                 "products":products}
 

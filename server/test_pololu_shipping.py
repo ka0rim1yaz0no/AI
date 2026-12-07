@@ -18,9 +18,9 @@ POLICY = ("<h3>Free shipping within the United States</h3><ul><li>Some items are
 STAMP = "2026-12-08T02:03:00+00:00"
 
 
-def listing(*, title=TITLE, sku=4975, availability="InStock", badge="Free shipping in USA", form_sku=4975, order_url=PRODUCT):
+def listing(*, title=TITLE, sku=4975, availability="InStock", badge="Free shipping in USA", form_sku=4975, order_url=PRODUCT, offer_fields=None):
     record = {"@type": "Product", "name": title, "sku": sku, "brand": "Pololu", "offers": {
-        "@type": "Offer", "priceCurrency": "USD", "price": "194.95", "URL": order_url, "availability": availability}}
+        "@type": "Offer", "priceCurrency": "USD", "price": "194.95", "URL": order_url, "availability": availability, **(offer_fields or {})}}
     return (f'<h1>{title}</h1><script type="application/ld+json">{json.dumps(record)}</script>'
             f'<form data-product-id="{form_sku}" data-product-ui="short_order_form">'
             '<input name="product[quantity]" value="1">'
@@ -54,6 +54,21 @@ class PololuDelivery(unittest.TestCase):
     def test_sku_lookup_skips_category_with_no_native_search(self):
         self.assertEqual(len(pololu.observations("Pololu 4975", "CN_US", STAMP)), 2)
         self.assertEqual([call.args[0] for call in self.opened.call_args_list], [ROBOTS, PRODUCT, pololu.ORDERING])
+
+    def test_source_market_retail_uses_separate_market_policy_and_has_no_export_shipping(self):
+        self.pages[PRODUCT]=listing(badge="")
+        offer,=pololu.us_retail("Pololu 4975",STAMP,source_only=True)
+        self.assertEqual((offer["marketRecordUrl"],offer["availabilityStatus"]),(pololu.ORDERING+"#freeshipping","reported-available"))
+        for terms in ({'priceValidUntil':'2020-01-01'},{'validFrom':'2040-01-01'},{'eligibleQuantity':2},
+                      {'priceSpecification':{'price':5}},{'description':'Members only price'},{'seller':{'name':'Third party'}}):
+            with self.subTest(terms=terms):
+                self.pages[PRODUCT]=listing(offer_fields=terms)
+                self.assertEqual(pololu.us_retail("Pololu 4975",STAMP,source_only=True),[])
+        self.pages[PRODUCT]=listing(offer_fields={"@id":"#offer","description":"Current offer","seller":{"name":"Pololu"},"priceValidUntil":"2028-01-01"})
+        self.assertEqual(pololu.us_retail("Pololu 4975",STAMP,source_only=True)[0]["expiresAt"],"2028-01-01")
+        self.pages[PRODUCT]=listing()
+        self.pages[pololu.ORDERING]="US dollars"
+        self.assertEqual(pololu.us_retail("Pololu 4975",STAMP,source_only=True),[])
 
     def test_short_edition_name_is_exact_and_conflicting_ratio_is_rejected(self):
         short = "Pololu 3pi+ 32U4 OLED Robot Standard Edition Assembled"
