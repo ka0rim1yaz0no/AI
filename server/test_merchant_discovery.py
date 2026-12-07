@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from evidence_prices import acceptable_model, discover_exact, merchant_search_identity, merchant_url
+from evidence_prices import acceptable_model, discover_exact, merchant_search_identity, merchant_url, supplemental_search_identity
 
 
 class MerchantDiscovery(unittest.TestCase):
@@ -33,6 +33,19 @@ class MerchantDiscovery(unittest.TestCase):
             self.assertEqual(discover_exact("Adafruit 4313"),["https://www.adafruit.com/product/4313"])
             search.assert_not_called()
 
+    def test_supplemental_search_excludes_the_primary_seller_and_marketplaces(self):
+        target="https://www.robotshop.com/products/pololu-4975"
+        with patch("evidence_prices.discover",return_value=[target,"https://pololu.com/product/4975",
+                   "https://www.ebay.com/itm/123456789012"]) as search:
+            self.assertEqual(discover_exact("Pololu 4975",excluded_hosts=("www.pololu.com",)),[target])
+        self.assertTrue(all('"Pololu" "4975"' in call.args[0] and "-site:pololu.com" in call.args[0]
+                            for call in search.call_args_list))
+
+    def test_supplemental_search_rejects_category_only_requests(self):
+        for name in ("Vodka 750ml", "Bourbon Whiskey 750ml", "tomato pasta sauce", "Cotton tote bag"):
+            with self.subTest(name=name):
+                self.assertFalse(supplemental_search_identity(name))
+
     def test_search_route_and_merchant_access_guards(self):
         with patch("evidence_prices.discover",return_value=[]) as search:
             self.assertEqual(discover_exact("DeWalt DCD791","US_CN"),[])
@@ -49,6 +62,8 @@ class MerchantDiscovery(unittest.TestCase):
         self.assertTrue(acceptable_model("Breville Bambino Plus","Breville the Bambino Plus Espresso Machine"))
         self.assertTrue(acceptable_model("Breville Bambino Plus","The Bambino Plus Espresso Machine",identifiers=("Breville",)))
         self.assertTrue(acceptable_model("Adafruit 4313","Adafruit Color Display",identifiers=("4313",)))
+        self.assertTrue(acceptable_model("Pololu 4975","3pi+ OLED Robot",identifiers=("Pololu","4975")))
+        self.assertFalse(acceptable_model("Pololu 4975","Pololu 3pi+ OLED Robot",identifiers=("4976",)))
         self.assertFalse(acceptable_model("Breville Bambino","Breville Bambino Plus Espresso Machine"))
         self.assertFalse(acceptable_model("DeWalt DCD791","DeWalt DCD7910 20V Compact Drill"))
         self.assertFalse(acceptable_model("DeWalt DCD791","DeWalt DCD791 / DCD7910 20V Compact Drill"))

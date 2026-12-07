@@ -1,4 +1,6 @@
 import json
+import csv
+from io import StringIO
 import os
 import unittest
 from unittest.mock import patch
@@ -21,6 +23,14 @@ SALE = {
     "item_description": "TITO'S HANDMADE VODKA - 750ML", "item_type": "LIQUOR",
     "rtl_sales": "367.67", "whs_sales": "59", "rtl_transfers": "400",
 }
+
+
+def exported(fields, row):
+    body = StringIO()
+    writer = csv.DictWriter(body, fields.split(","), extrasaction="ignore")
+    writer.writeheader()
+    writer.writerow(row)
+    return body.getvalue()
 
 
 class CountySales(unittest.TestCase):
@@ -122,6 +132,48 @@ class CountySales(unittest.TestCase):
             self.assertIn("separate single-row recheck did not complete", row["conditions"])
             self.assertIn("row-", row["recordLocator"])
             self.assertFalse(row["useForCost"])
+
+    def test_primary_beer_endpoints_time_out_and_alternate_views_verify_the_exact_sku(self):
+        beer = {**PRICE, "code": "10112", "size": "6pk", "category": "DOMESTIC BOTTLE BEER",
+                "description": "ALLAGASH WHITE 4/6 NR - 12.0Z (6-Pack)"}
+        beer_sale = {**SALE, "item_code": "10112", "item_description": "ALLAGASH WHITE 4/6 NR",
+                     "item_type": "BEER", "rtl_sales": "44.75", "whs_sales": "97"}
+
+        def alternate(url, **kwargs):
+            self.urls.append(url)
+            if url.endswith("/robots.txt"):
+                return url, "User-agent: *\nAllow: /resource"
+            if url.startswith((county.INVENTORY + "?", county.SALES + "?")):
+                raise TimeoutError()
+            if url.startswith(county.INVENTORY_EXPORT + "?"):
+                return url, exported(county.INVENTORY_FIELDS, beer)
+            if url.startswith(county.BEER_SALES + "?"):
+                return url, json.dumps([beer_sale])
+            self.fail(f"Unexpected publisher call to {url}")
+
+        with patch.object(county, "read_public", side_effect=alternate):
+            price, retail, wholesale = county.observations(BEER, "CN_US")
+        self.assertTrue(price["recordUrl"].startswith(county.INVENTORY_EXPORT + "?"))
+        self.assertEqual([row["value"] for row in (retail, wholesale)], ["44.75 cases", "97 cases"])
+        for row in (retail, wholesale):
+            self.assertTrue(row["recordUrl"].startswith(county.BEER_SALES + "?"))
+            self.assertEqual(row["salesEvidenceMode"], "alternate-publisher-record")
+            self.assertEqual(row["sku"], "10112")
+
+    def test_other_county_skus_can_fall_back_to_a_filtered_csv_export(self):
+        def publisher(url, **kwargs):
+            if url.startswith(county.SALES + "?"):
+                raise SourceHTTPError(504)
+            if url.startswith(county.SALES_EXPORT + "?"):
+                self.assertTrue(kwargs["csv_data"])
+                return url, exported(county.SALES_FIELDS, SALE)
+            return self.publisher(url, **kwargs)
+
+        with patch.object(county, "read_public", side_effect=publisher):
+            _, retail, wholesale = county.observations(VODKA, "CN_US")
+        self.assertEqual([row["value"] for row in (retail, wholesale)], ["367.67 cases", "59 cases"])
+        for row in (retail, wholesale):
+            self.assertTrue(row["recordUrl"].startswith(county.SALES_EXPORT + "?"))
 
     def test_site_access_policy_before_looking_up_any_item(self):
         def policy(url, **kwargs):

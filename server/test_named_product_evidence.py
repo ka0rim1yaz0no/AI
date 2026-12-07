@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from datetime import datetime, timezone
+from threading import Event
 from unittest.mock import patch
 
 import evidence_prices as ep
@@ -119,6 +120,7 @@ class NamedEvidence(unittest.TestCase):
                          url:html(variant,'<script type="application/ld+json">'+json.dumps(listing)+'</script>')})
         with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("site_crawl.read_public",side_effect=fetch), \
              patch("site_crawl.pace"),patch("conversation.interpret_name") as model, \
+             patch("evidence_prices.discover",return_value=[]), \
              patch("investment_checks.add_cost_checks",side_effect=lambda report,_:report):
             product=respond({"query":name,"direction":"CN_US"})
             recovered=respond({"query":ask,"direction":"CN_US","messages":[{"role":"user","content":name},
@@ -164,6 +166,66 @@ class NamedEvidence(unittest.TestCase):
         self.assertTrue(all(row["recordUrl"]==url and row["recordLocator"] and not row["useForCost"] for row in (delivery,sales)))
         for field in ("unitPrice","sellingPrice","freight","sellable"):
             self.assertNotIn(field,r["economicInputs"])
+
+    def test_county_timeout_keeps_an_exact_merchant_sales_record(self):
+        from test_site_crawl import Publisher, SHOP, html
+
+        name="Allagash White 6-Pack"
+        stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
+        today=stamp[:10]
+        url=SHOP+"/products/allagash-white-6-pack"
+        wrong_url=SHOP+"/products/allagash-white-12-pack"
+        search_started=Event()
+
+        def county(*args,**kwargs):
+            self.assertTrue(search_started.wait(3),"The merchant lookup must start before the county request finishes.")
+            raise TimeoutError("County request timed out.")
+
+        def search(query,language):
+            self.assertIn('"Allagash White 6-Pack"',query)
+            search_started.set()
+            return [wrong_url,url]
+
+        def listing(title,product_url,count):
+            record={"@type":"Product","name":title,"sku":"test-sku","url":product_url,
+                    "additionalProperty":{"@type":"PropertyValue","name":"Units sold","value":count,
+                                          "periodStart":today,"periodEnd":today,"country":"US"}}
+            return html(title,'<script type="application/ld+json">'+json.dumps(record)+'</script>')
+
+        fetch=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /",url:listing(name,url,12),
+                         wrong_url:listing("Allagash White 12-Pack",wrong_url,99)})
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("county_sales.observations",side_effect=county), \
+             patch("site_crawl.read_public",side_effect=fetch),patch("site_crawl.pace"), \
+             patch("evidence_prices.discover",side_effect=search),patch("ebay_auto.configured",return_value=False):
+            dossier=ep.product_evidence({},name,"CN_US",as_of=stamp)
+
+        sold=[row for row in dossier["facts"] if row["priceRole"]=="merchant-reported-sold-units"]
+        self.assertEqual([(row["quantity"],row["periodEnd"],row["recordUrl"]) for row in sold],[(12,today,url)])
+        self.assertTrue(any(attempt["sourceName"]=="Montgomery County Alcohol Beverage Services" and attempt["status"]=="unavailable"
+                            for attempt in dossier["attempts"]))
+        self.assertFalse(any("dated product-level sold count" in summary for summary in dossier["summary"]))
+
+    def test_saved_county_sales_keep_original_check_with_a_fresh_price(self):
+        import county_sales
+
+        name="Allagash White 6-Pack"
+        stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
+        original="2026-12-06T10:00:00+00:00"
+        price={"priceRole":"county-retail-ask","status":"sourced","checkedAt":stamp,
+               "value":"USD 10.00","variant":name,"packSize":"6-Pack","observationDate":stamp[:10]}
+        saved={"priceRole":"county-reported-sold-units","status":"sourced","checkedAt":original,
+               "salesEvidenceMode":"saved-publisher-record","label":"Montgomery County retail cases sold",
+               "value":"12 cases","variant":name,"packSize":"6-Pack","periodStart":"2026-11-01","periodEnd":"2026-11-30"}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("county_sales.observations",return_value=[price,saved]), \
+             patch("evidence_prices.discover",return_value=[]),patch("ebay_auto.configured",return_value=False):
+            dossier=ep.product_evidence({},name,"CN_US",as_of=stamp)
+
+        attempts=[check for check in dossier["attempts"] if check["sourceName"]==county_sales.PUBLISHER]
+        self.assertEqual(len(attempts),1)
+        self.assertEqual(attempts[0]["status"],"unavailable")
+        self.assertIn("asking price was verified separately",attempts[0]["reason"])
+        self.assertEqual(dossier["facts"],[price,saved])
+        self.assertEqual(sum(original in summary for summary in dossier["summary"]),1)
 
     def test_failed_refresh_preserves_only_a_dated_previous_public_observation(self):
         rows=ep.xtechz_offers(MODEL,shop([offer()]),STAMP)

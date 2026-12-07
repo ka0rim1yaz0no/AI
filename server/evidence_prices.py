@@ -105,18 +105,22 @@ def merchant_url(value):
     return url if path_kind(url)=="product" or re.search(r"/[^/]+-p-\d+\.html$",path,re.I) else ""
 
 
-def discover_exact(subject,direction="CN_US"):
+def discover_exact(subject,direction="CN_US",*,excluded_hosts=()):
     """Discover candidates from a short catalog identity. Each result still requires an opened offer."""
     name=subject_name(subject).strip()
-    if direct:=ADAFRUIT_ID.fullmatch(name):
+    if not excluded_hosts and (direct:=ADAFRUIT_ID.fullmatch(name)):
         return ["https://www.adafruit.com/product/"+direct[1]]
-    term=merchant_search_identity(name)
+    term=supplemental_search_identity(name) if excluded_hosts else merchant_search_identity(name)
     if not term:return []
     country="mainland China" if direction=="US_CN" else "US"
     language="zh-CN" if direction=="US_CN" or re.search(r"[\u3400-\u9fff]",term) else "en-US"
     host=next((domain for pattern,domain in RETAIL_PREFERENCES if pattern.search(term)),None) if direction=="CN_US" else None
-    queries=[(f'{term} {country} product price -site:ebay.com -site:amazon.com',language),
-             (f'{term} site:{host}' if host else f'{term} shop listing price -site:ebay.com -site:amazon.com',"en-US")]
+    excluded={domain.removeprefix("www.") for domain in excluded_hosts}
+    exclusions=" ".join(f"-site:{domain}" for domain in ("ebay.com","amazon.com",*sorted(excluded)))
+    if excluded_hosts:secondary=f"{term} {country} units sold {exclusions}"
+    elif host:secondary=f"{term} site:{host}"
+    else:secondary=f"{term} shop listing price {exclusions}"
+    queries=[(f"{term} {country} product price {exclusions}",language),(secondary,"en-US")]
     results=[]
     failures=[]
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -125,7 +129,8 @@ def discover_exact(subject,direction="CN_US"):
             try:results.extend(search.result())
             except WEB_ERRORS as exc:failures.append(exc)
     if not results and len(failures)==len(searches):raise failures[0]
-    links=list(dict.fromkeys(url for raw in results if (url:=merchant_url(raw))))
+    links=list(dict.fromkeys(url for raw in results if (url:=merchant_url(raw))
+                             and urlsplit(url).hostname.removeprefix("www.") not in excluded))
     words=set(re.findall(r"\w+",term.casefold()))
 
     def candidate_priority(url):
@@ -173,7 +178,7 @@ WEB_ERRORS = (SourceError, OSError, ValueError, UnicodeError, http.client.HTTPEx
 MATE = re.compile(r"(?:huawei\s*|华为\s*)?mate\s*60\s*pro(?![+\w])", re.I)
 SIZES = re.compile(r"(\d+)\s*(GB|TB)\b", re.I)
 RESTRICTED_MERCHANTS = {
-    "abbeybiketools.com","breville.com","kingarthurbaking.com","lego.com","moccamaster.com","pimoroni.com","thermos.com",
+    "abbeybiketools.com","breville.com","bringatrailer.com","kingarthurbaking.com","lego.com","moccamaster.com","pimoroni.com","thermos.com",
 }
 ADAFRUIT_ID = re.compile(
     r"Adafruit\s+(?:(?:product|SKU|PID)\s*[:#]?\s*|#\s*)?([1-9]\d{0,5})"
@@ -186,6 +191,9 @@ PACK_COUNT = re.compile(r"\b(?:(?:pack|set) of\s+(\d+)|(\d+)\s*[- ]?(?:pack|coun
 CATALOG_KIND = re.compile(
     r"(?:\d{1,3}(?:[- ]pack|[- ]piece) )?(?:(?:cotton|canvas|insulated|reusable|silicone|stainless steel|cordless|folding|wireless) )*"
     r"(?:tote bags?|water bottles?|tumblers?|spatulas?|food containers?|keyboards?|laptop stands?|espresso machines?|coffee makers?|fishing reels?|drills?)",re.I)
+ALCOHOL_KIND = re.compile(
+    r"(?:(?:vodka|tequila|gin|bourbon|whisk(?:e)?y|rum|brandy|cognac|liqueur|schnapps|beer|ale|lager|"
+    r"wine|chardonnay|pinot|sauvignon|merlot|riesling|cabernet|champagne|prosecco)(?:\s+|$))+",re.I)
 CATALOG_FAMILIES = (
     ("Breville",r"(?:the )?(?:Bambino(?: Plus)?|Barista(?: Express(?: Impress)?| Pro| Touch(?: Impress)?)|Oracle(?: Jet| Touch)?)"),
     ("Nintendo",r"Switch(?: OLED| Lite| 2)?(?: Model)?"),
@@ -358,6 +366,7 @@ def earlier_xtechz(name,stamp):
 
 def acceptable_model(name,title,*,identifiers=()):
     from manufacturer_releases import ACCESSORY, model_key, models, publishers
+    from pololu_shipping import PART_NUMBER
     from product_grounding import capacities
 
     def same_title(value):
@@ -378,6 +387,8 @@ def acceptable_model(name,title,*,identifiers=()):
     recorded={identity(value) for value in identifiers}
     if direct:=ADAFRUIT_ID.fullmatch(name):
         return bool((re.search(r"\bAdafruit\b",title,re.I) or "adafruit" in recorded) and direct[1] in recorded)
+    if part:=PART_NUMBER.fullmatch(name):
+        return bool((re.search(r"\bPololu\b",title,re.I) or "pololu" in recorded) and part[1] in recorded)
     brands=set(publishers(name,"China")+publishers(name,"USA"))
     for brand in brands:
         wanted={model_key(model) for model in models(name,brand)}
@@ -433,6 +444,23 @@ def merchant_search_identity(name):
     codes=list(dict.fromkeys(MODEL_CODE.findall(name)))
     if not brand or len(codes)!=1:return ""
     return '"'+brand[0]+'" "'+codes[0]+'"'
+
+
+def supplemental_search_identity(name):
+    """Limit supplemental searches to public catalog identities recognized by an existing source."""
+    import county_sales
+    import municipal_sales
+    import open_prices
+    import pololu_shipping
+
+    if not catalog_phrase(name):return ""
+    if part:=pololu_shipping.PART_NUMBER.fullmatch(name):return f'"Pololu" "{part[1]}"'
+    county_product=county_sales.product_request(name)
+    if (county_product and not ALCOHOL_KIND.fullmatch(county_product[0]) or
+        municipal_sales.eligible(name) or pololu_shipping.eligible(name) or
+        open_prices.eligible(name) and (open_prices.sku_key(name) or open_prices.FOOD_BRAND.match(name))):
+        return f'"{name}"'
+    return merchant_search_identity(name) if ADAFRUIT_ID.fullmatch(name) else ""
 
 
 def merchant_record(url,name,direction):
@@ -558,24 +586,32 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         if ebay else "Match a dated supplier quote for your quantity with completed destination sales for the same variant and condition.")
     if os.getenv("AISSISTLY_OFFLINE","").lower() in {"1","true","yes"} or abs((clock-datetime.now(timezone.utc)).total_seconds())>300:
         return dossier
+
+    def merchant_task(url):
+        return urlsplit(url).hostname,url,"merchant",lambda:(merchant_record(url,name,direction),[])
+
     deadline=time.monotonic()+9
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
     if phone:
         for label,url,reader in (("Huawei China purchase guide",HUAWEI_GUIDE,launch_prices),("Giztop",GIZTOP,giztop_stock)):
             tasks.append((label,url,"facts",lambda u=url,r=reader:(r(name,fixed_record(u,deadline),now()),[])))
-    links=[qualified for url in original_product_urls(previous,name) if (qualified:=merchant_url(url))]
+    known_links=[qualified for url in original_product_urls(previous,name) if (qualified:=merchant_url(url))]
+    links=known_links
     adafruit=ADAFRUIT_ID.fullmatch(name)
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
+    if (specialists or adafruit) and not known_links and supplemental_search_identity(name):
+        primary_urls=[url for _,url,_ in specialists]+links
+        primary_hosts=tuple(urlsplit(url).hostname for url in primary_urls)
+        tasks.append(("Public product-page discovery",None,"merchant",lambda:supplemental_merchants(primary_hosts)))
     if not links and not specialists and merchant_search_identity(name) and not phone and not dossier["observations"]:
         try:links=[url for url in discover_exact(name,direction) if not ebay_host(url)]
         except WEB_ERRORS as exc:
             dossier["attempts"].append(checked("Public product-page discovery",None,"unavailable",str(exc)))
     if not dossier["observations"] or refresh:
-        for url in links[:3]:
-            tasks.append((urlsplit(url).hostname,url,"merchant",lambda u=url:(merchant_record(u,name,direction),[])))
+        tasks.extend(merchant_task(url) for url in links[:3])
     from ebay_auto import configured as browse_configured
     if direction=="CN_US" and browse_configured() and merchant_search_identity(name):
         tasks.append(("eBay Browse listings",EBAY,"facts",lambda:browse_offers(name)))
@@ -583,11 +619,23 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         label,url,key,read=task
         try:
             rows,details=read()
+            if any(row.get("priceRole")=="county-reported-sold-units" and row.get("salesEvidenceMode")=="saved-publisher-record" for row in rows):
+                reason="The live county sales check could not be completed. The report shows the last verified monthly sales records."
+                if any(row.get("priceRole")=="county-retail-ask" for row in rows):
+                    reason+=" The county's retail asking price was verified separately."
+                return key,rows,[checked(label,url,"unavailable",reason),*details]
             reason="Verified the cited product-specific fields." if rows else (
                 "No matching active offer with listing-level evidence was verified." if label.startswith("eBay") else
                 "The opened record did not establish the required fields for this product and variant.")
             return key,rows,[checked(label,url,"confirmed" if rows else "opened-no-match",reason),*details]
         except WEB_ERRORS as exc:return key,[],[checked(label,url,"unavailable",str(exc))]
+
+    def supplemental_merchants(primary_hosts):
+        urls=discover_exact(name,direction,excluded_hosts=primary_hosts)[:2]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(probe,(merchant_task(url) for url in urls)))
+        return [row for _,rows,_ in results for row in rows],[attempt for _,_,attempts in results for attempt in attempts]
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         for key,rows,attempts in pool.map(probe,tasks):
             if key=="merchant":
@@ -634,6 +682,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if fleet_count:
         dossier["summary"].append(f"Seattle's fleet dataset records {fleet_count['value']} matching assets sold from {fleet_count['periodStart']} through {fleet_count['periodEnd']}. Its most recent matching sale was on {fleet_count['observationDate']}.")
     county_sales=[row for row in dossier["facts"] if row["priceRole"]=="county-reported-sold-units" and row["status"]=="sourced"]
+    saved_checks=list(dict.fromkeys(row["checkedAt"] for row in county_sales if row.get("salesEvidenceMode")=="saved-publisher-record"))
+    if saved_checks:
+        dossier["summary"].append(f"The live county sales check could not be completed. The monthly sales records shown were last verified at {', '.join(saved_checks)}.")
     for row in county_sales[:2]:
         dossier["summary"].append(f"{row['label']} totaled {row['value']} for {row['variant']} ({row['packSize']}) from {row['periodStart']} through {row['periodEnd']}.")
     for row in (row for row in dossier["facts"] if row["priceRole"]=="county-retail-ask" and row["status"]=="sourced"):

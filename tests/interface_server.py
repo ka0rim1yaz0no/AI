@@ -12,6 +12,7 @@ import app
 import conversation
 import china_trends
 import county_sales
+import county_sales_cache
 import trend_roundup
 import ebay_auto
 import ebay_bestsellers
@@ -142,14 +143,16 @@ def fixture_county_records(url, **_kwargs):
     global county_attempts
     if url == county_sales.HOST + "/robots.txt":
         county_attempts += 1
-        if county_attempts == 1:
+        if county_attempts == 2:
             raise county_sales.CountyTransportError("The county portal connection timed out or was interrupted.")
         return url, "User-agent: *\nAllow: /resource"
     if url.startswith(county_sales.INVENTORY + "?"):
         rows = [{":id": "row-test.inventory01", ":updated_at": county_sales.now(), "code": "10112",
                  "description": "ALLAGASH WHITE 4/6 NR - 12.0Z (6-Pack)", "category": "BEER",
                  "size": "6pk", "totalinventory": "5", "price": "13.49"}]
-    elif url.startswith(county_sales.SALES + "?"):
+    elif url.startswith((county_sales.SALES + "?", county_sales.BEER_SALES + "?")):
+        if county_attempts == 1 and url.startswith(county_sales.SALES + "?"):
+            raise TimeoutError("Simulated primary sales timeout")
         last_month = date.fromisoformat(county_sales.now()[:10]).replace(day=1) - timedelta(days=1)
         rows = [{":id": "row-test.county-sales", "calendar_year": str(last_month.year), "cal_month_num": str(last_month.month),
                  "item_code": "10112", "item_description": "ALLAGASH WHITE 4/6 NR - 12.0Z (6-Pack)", "item_type": "BEER",
@@ -161,6 +164,7 @@ def fixture_county_records(url, **_kwargs):
 
 county_sales.read_public = fixture_county_records
 county_sales.pace = lambda *args, **kwargs: None
+county_sales_cache.enable_public_cache(app.DB)
 
 
 def fixture_fx():

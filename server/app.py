@@ -25,6 +25,7 @@ import chat_history
 from chat_history import Problem
 from research import ROUTES, generate, image_payload
 from conversation import respond
+import county_sales_cache
 from evidence import annotate_report
 import openai_provider
 import trend_roundup
@@ -75,6 +76,9 @@ def initialize():
             db.execute("INSERT OR IGNORE INTO config VALUES ('signing', ?)", (secrets.token_hex(32),))
             signing = bytes.fromhex(db.execute("SELECT value FROM config WHERE key='signing'").fetchone()[0])
             recovered = chat_history.recover(db)
+        if PUBLIC and os.getenv("AISSISTLY_OFFLINE", "").lower() not in ("1", "true", "yes"):
+            trend_roundup.enable_public_cache(DB)
+            county_sales_cache.enable_public_cache(DB)
         for turn in recovered:
             key = turn["job"]
             JOBS[key] = {"id": key, "owner": turn["owner"], "chatId": turn["chat"], "turnId": turn["id"],
@@ -85,8 +89,6 @@ def initialize():
             thread.start()
             WORKERS.append(thread)
         SECRET = signing
-        if PUBLIC and os.getenv("AISSISTLY_OFFLINE","").lower() not in ("1","true","yes"):
-            trend_roundup.enable_public_cache(DB)
 
 
 def session(env):

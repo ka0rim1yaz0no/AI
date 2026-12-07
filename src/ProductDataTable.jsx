@@ -64,6 +64,7 @@ function stateFor(row) {
   if (row.status === 'unverified') return 'Pending verification'
   if (row.priceRole === 'previous-merchant-observation') return 'Earlier check'
   if (row.priceRole === 'historical-manufacturer-rrp') return 'Historical'
+  if (row.salesEvidenceMode === 'saved-publisher-record') return 'Saved publisher record'
   if (evidenceStates[quality?.status]) return evidenceStates[quality.status]
   if (row.status === 'user-provided') return 'User-provided'
   if (row.status === 'calculated') return 'Calculated'
@@ -96,7 +97,13 @@ function scopeFor(row) {
   const effective = dateLabel(row.effectiveDate || quality?.effectiveDate)
   const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
   const scope = [when]
-  if (metricFor(row) === 'delivery') {
+  if (row.salesEvidenceMode === 'saved-publisher-record') {
+    const checked = dateLabel(row.checkedAt)
+    if (checked) scope.push(`Last verified ${checked}`)
+    scope.push('Current recheck unavailable')
+  } else if (row.salesEvidenceMode === 'alternate-publisher-record') {
+    scope.push('Alternate county record')
+  } else if (metricFor(row) === 'delivery') {
     scope.push([row.country, row.destinationRegion, row.postalCode].filter(Boolean).join(' '))
     if (Number(row.quantity) > 0) scope.push(`${row.quantity} ${Number(row.quantity) === 1 ? 'unit' : 'units'}`)
   } else if (row.priceRole === 'open-prices-receipt' || row.priceRole === 'open-prices-shelf-tag') {
