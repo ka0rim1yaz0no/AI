@@ -16,9 +16,18 @@ from sources import SourceError, now, read_public
 API = "https://prices.openfoodfacts.org/api/v1"
 LICENSE = "https://openfoodfacts.github.io/open-prices/guides/data/"
 MAX_RECORD_AGE = timedelta(days=30)
-MEASURE = r"\d+(?:\.\d+)?\s*(?:fl\s*oz|oz|lb|kg|g|m[lL]|l|qt|ct|count|pack)"
+UNITS = {
+    "floz": "floz", "fluidounce": "floz", "fluidounces": "floz",
+    "oz": "oz", "ounce": "oz", "ounces": "oz", "lb": "lb", "lbs": "lb",
+    "pound": "lb", "pounds": "lb", "kg": "kg", "kilogram": "kg", "kilograms": "kg",
+    "g": "g", "gram": "g", "grams": "g", "ml": "ml", "milliliter": "ml", "milliliters": "ml",
+    "l": "l", "liter": "l", "liters": "l", "qt": "qt", "ct": "count", "count": "count", "pack": "count",
+}
+UNIT_PATTERN = r"fl\s*oz|fluid\s*ounces?|" + "|".join(sorted(UNITS, key=len, reverse=True))
+MEASURE = rf"\d+(?:\.\d+)?\s*(?:{UNIT_PATTERN})"
 PACKAGE = re.compile(rf"\s+\(?({MEASURE})\)?$", re.I)
 PACK_SIZE = re.compile(rf"({MEASURE})(?:\s*\(({MEASURE})\))?", re.I)
+MEASURE_PARTS = re.compile(rf"(\d+(?:\.\d+)?)\s*({UNIT_PATTERN})", re.I)
 GTIN = re.compile(r"(?:(?:UPC(?:-A)?|EAN(?:-13)?|GTIN)\s+)?(\d{8}|\d{12,14})", re.I)
 PUBLIC_NAME = re.compile(r"[\w][\w\s'&.(),+-]{2,109}")
 PACKAGED_FOOD = re.compile(
@@ -26,7 +35,7 @@ PACKAGED_FOOD = re.compile(
     r"chips|crisps|crackers|cookies?|ice cream|candy|chocolate|granola|cereal|"
     r"oats|bars?|coffee|tea|juice|soda|yogurt|milk|kefir|cheese|bread|"
     r"butter|jam|honey|pickles|olives|tuna|beans|flour|baking|extract|"
-    r"seasoning|vinegar|oil|popcorn|snacks?|raisins|fruit|nuts?)\b",
+    r"seasoning|vinegar|oil|popcorn|snacks?|raisins|fruit|(?:blue|black|rasp|straw)?berr(?:y|ies)|nuts?)\b",
     re.I,
 )
 FOOD_BRAND = re.compile(
@@ -77,7 +86,8 @@ def eligible(subject):
 
 def branded_names(product):
     name = text(product.get("product_name"))
-    brands = tuple(brand.strip() for brand in text(product.get("brands")).split(",") if brand.strip())
+    brands = tuple(brand.strip() for brand in text(product.get("brands")).split(",")
+                   if brand.strip() and "\ufffd" not in brand)
     if not name or not brands:
         return []
     return [name if name_key(name).startswith(name_key(brand) + " ") else f"{brand} {name}" for brand in brands]
@@ -85,7 +95,13 @@ def branded_names(product):
 
 def packages(value):
     match = PACK_SIZE.fullmatch(text(value))
-    return frozenset(re.sub(r"\s+", "", item.lower()) for item in match.groups() if item) if match else frozenset()
+    if not match:
+        return frozenset()
+    sizes = set()
+    for size in filter(None, match.groups()):
+        amount, unit = MEASURE_PARTS.fullmatch(size).groups()
+        sizes.add(format(Decimal(amount).normalize(), "f") + UNITS[re.sub(r"\s+", "", unit.lower())])
+    return frozenset(sizes)
 
 
 def open_json(path, deadline, **params):
@@ -156,6 +172,8 @@ def positive_amount(value):
 
 
 def price_observation(record, item, stamp, first_day, last_day):
+    if not isinstance(record, dict):
+        return None
     market, proof, product = (record.get(key) for key in ("location", "proof", "product"))
     if not all(isinstance(value, dict) for value in (market, proof, product)):
         return None
@@ -164,10 +182,14 @@ def price_observation(record, item, stamp, first_day, last_day):
         return None
     currency, published = record.get("currency"), record.get("date")
     proof_type = proof.get("type")
+    try:
+        if not isinstance(published, str) or date.fromisoformat(published).isoformat() != published:
+            return None
+    except ValueError:
+        return None
     if (
         record.get("type") != "PRODUCT" or record.get("duplicate_of") is not None
-        or not isinstance(published, str) or not first_day <= published <= last_day
-        or proof.get("date") != published or date.fromisoformat(published).isoformat() != published
+        or not first_day <= published <= last_day or proof.get("date") != published
         or proof_type not in ("PRICE_TAG", "RECEIPT") or proof.get("draft") is not False
         or market.get("type") != "OSM" or market.get("osm_address_country_code") != "US"
         or currency != "USD" or proof.get("currency") != currency
@@ -199,9 +221,10 @@ def price_observation(record, item, stamp, first_day, last_day):
         discount = record.get("discount_type")
         terms = f" ({discount.lower().replace('_', ' ')})" if isinstance(discount, str) and re.fullmatch(r"[A-Z_]+", discount) else ""
         conditions.append(f"This record shows a discount{terms}.")
-    conditions.append("Retail observation only. Order terms, tax treatment, delivery, and market-wide volume require separate evidence.")
+    conditions.append("One retail purchase. Delivery, fees, taxes and market-wide sales are outside this record." if receipt else
+                      "Retail shelf price at the time of observation.")
     row = {
-        "label": "Observed grocery receipt price" if receipt else "Observed grocery shelf price",
+        "label": "U.S. retail purchase price · receipt" if receipt else "Observed grocery shelf price",
         "value": f"USD {amount:f}",
         "amount": str(amount),
         "currency": currency,
@@ -219,6 +242,7 @@ def price_observation(record, item, stamp, first_day, last_day):
         "observationDate": published,
         "status": "sourced",
         "priceRole": "open-prices-receipt" if receipt else "open-prices-shelf-tag",
+        "displayOnly": True,
         "useForCost": False,
         "actionablePrice": False,
         "conditions": " ".join(conditions),
@@ -226,9 +250,39 @@ def price_observation(record, item, stamp, first_day, last_day):
         "sourceLicenseUrl": LICENSE,
     }
     if quantity is not None:
-        row["quantity"] = int(quantity)
         row["receiptQuantity"] = int(quantity)
+        row["quantity"] = int(quantity)
+    if receipt:
+        row["saleMarketType"] = "consumer-retail"
+        row["evidenceMode"] = "receipt-backed-retail-price"
     return row
+
+
+def verified_price_records(items, item, stamp, first_day, last_day, deadline, *, proof_type=None):
+    rows, proof_ids, unavailable = [], set(), None
+    if not isinstance(items, list):
+        return rows, unavailable
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        candidate = price_observation(entry, item, stamp, first_day, last_day)
+        if not candidate:
+            continue
+        proof = entry["proof"]
+        if proof["id"] in proof_ids or (proof_type and proof["type"] != proof_type):
+            continue
+        try:
+            record = open_json(f"/prices/{entry['id']}", deadline)
+        except READ_ERRORS as exc:
+            unavailable = exc
+            continue
+        verified = price_observation(record, item, stamp, first_day, last_day)
+        if verified == candidate:
+            rows.append(verified)
+            proof_ids.add(proof["id"])
+        if len(rows) == 2:
+            break
+    return rows, unavailable
 
 
 def observations(subject, direction, as_of=None):
@@ -245,39 +299,33 @@ def observations(subject, direction, as_of=None):
         name = name[:given_pack.start()].rstrip(" ,-")
     deadline = time.monotonic() + 10
     stamp = now()
-    rows, proof_ids = [], set()
+    rows = []
     try:
         day = datetime.fromisoformat(as_of or stamp).date()
         first_day, last_day = (day - MAX_RECORD_AGE).isoformat(), day.isoformat()
         item = exact_product(name, barcode, pack, deadline)
         if not item or not packages(item.get("quantity")):
             return []
-        result = open_json("/prices", deadline, product_code=item["code"], currency="USD", date__gte=first_day,
-                           date__lte=last_day, order_by="-date,-id", size=12, duplicate_of__isnull="true")
-        items = result.get("items")
-        if not isinstance(items, list):
-            return []
-        candidates = [entry for entry in items if isinstance(entry, dict)]
-        unavailable = None
-        for entry in candidates:
-            candidate = price_observation(entry, item, stamp, first_day, last_day)
-            if not candidate or entry["proof"]["id"] in proof_ids:
-                continue
+        params = {"product_code": item["code"], "currency": "USD", "date__gte": first_day,
+                  "date__lte": last_day, "order_by": "-date,-id", "size": 12, "duplicate_of__isnull": "true"}
+        try:
+            result = open_json("/prices", deadline, **params)
+            rows, unavailable = verified_price_records(result.get("items"), item, stamp, first_day, last_day, deadline)
+        except READ_ERRORS as exc:
+            unavailable = exc
+        receipts = [row for row in rows if row["priceRole"] == "open-prices-receipt"]
+        if not receipts and time.monotonic() < deadline:
             try:
-                record = open_json(f"/prices/{entry['id']}", deadline)
+                result = open_json("/prices", deadline, proof__type="RECEIPT", **params)
+                receipts, receipt_error = verified_price_records(result.get("items"), item, stamp, first_day, last_day,
+                                                                  deadline, proof_type="RECEIPT")
+                unavailable = receipt_error or unavailable
             except READ_ERRORS as exc:
                 unavailable = exc
-                continue
-            verified = price_observation(record, item, stamp, first_day, last_day)
-            if verified != candidate:
-                continue
-            rows.append(verified)
-            proof_ids.add(entry["proof"]["id"])
-            if len(rows) == 2:
-                break
-        if not rows and unavailable:
+        if not rows and not receipts and unavailable:
             raise unavailable
-        return rows
+        shelf_tags = [row for row in rows if row["priceRole"] == "open-prices-shelf-tag"]
+        return [*receipts, *shelf_tags][:2]
     except READ_ERRORS as exc:
         if not rows:
             raise SourceError("Open Prices could not verify the price record. " + str(exc)) from exc

@@ -17,6 +17,7 @@ import trend_roundup
 import ebay_auto
 import ebay_bestsellers
 import evidence_prices
+import duty_paid_merchants
 import investment_checks
 import research
 import site_crawl
@@ -79,6 +80,7 @@ def name_fixture(name):
 
 research.discover = delayed_lookup
 evidence_prices.discover = delayed_lookup
+duty_paid_merchants.lookup_buycn_freight = lambda *_args, **_kwargs: {"rows":[], "attempts":[]}
 research.open_source = listing
 research.exchange = unavailable
 research.federal_exchange = unavailable

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from reference_checks import federal_exchange, reference_plan, vat_provision
 from site_products import amount_key, boundary
 from sources import SourceError, exact_tariff_line, now
+from delivered_offers import DELIVERED, fresh
 from marketplace_fee_sources import EBAY_STANDARD, MERCARI_FEES, observations as fee_observations
 import cn_commercial
 import oxo_us_tariff
@@ -348,6 +349,16 @@ def add_cost_checks(report, payload):
     customs_label="U.S. International Trade Commission"
     code=""
     customs_url=None
+    declared_codes = []
+    if state.get("destination") == "USA" and not codes and (checked_at := boundary(report.get("checkedAt"))):
+        records = [row for section in report.get("sections", []) for row in section["items"]]
+        if not any(row.get("priceRole") == DELIVERED and row.get("status") == "calculated" and fresh(row, checked_at) for row in records):
+            candidates = [row for row in records if row.get("priceRole") == "merchant-us-tariff-code" and row.get("status") == "sourced"
+                          and row.get("matchedProduct") == name and row.get("recordUrl") and row.get("recordLocator") and fresh(row, checked_at)]
+            published = {re.sub(r"\D", "", row["value"]) for row in candidates}
+            if len(published) == 1 and len(next(iter(published))) in {8, 10}:
+                codes = published
+                declared_codes = candidates
     if state.get("destination")=="USA" and len(codes)==1:
         digits=next(iter(codes))
         if not digits.startswith(("98","99")):
@@ -382,6 +393,11 @@ def add_cost_checks(report, payload):
                     if row.get("categoryId") and (row["categoryId"], row["plan"]) in exact]
         selected = selected or [row for row in reviewed if row.get("generalReference")]
         results["selling_fees"] = (selected, None if selected else "The last reviewed fee schedule is outside its review window.")
+    if declared_codes and (official := results.get("customs", ([], None))[0]):
+        for row in official:
+            row["calculationInputs"] = [{"label":r["label"], "recordUrl":r["recordUrl"], "value":r["value"],
+                                         "recordLocator":r["recordLocator"], "checkedAt":r["checkedAt"], "variant":r["variant"]}
+                                        for r in declared_codes]
     rows = []
     attempts = []
     for key,(records,error) in results.items():
@@ -409,8 +425,9 @@ def add_cost_checks(report, payload):
         sections.append({"title":"Official tax and tariff references","items":customs_rows})
         if code and results.get("customs",([],None))[0]:
             row=customs_rows[0]
-            scope=(f"the supplied HTS line {code}" if row["tariffLine"]==code else
-                   f"HTS subheading {row['tariffLine']}, the parent of the supplied statistical line {code}")
+            basis = "merchant’s published" if declared_codes else "supplied"
+            scope=(f"the {basis} HTS line {code}" if row["tariffLine"]==code else
+                   f"HTS subheading {row['tariffLine']}, the parent of the {basis} statistical line {code}")
             report["answer"]+=f"\n\nUSITC publishes {row['value']} in the General column for {scope}. The shipment amount still depends on classification, manufacture origin, entry date, Chapter 99 and any applicable trade order."
             if scenario:=general_duty_example(row,fields.get("customs",{})):
                 sections[-1]["items"].append(scenario)

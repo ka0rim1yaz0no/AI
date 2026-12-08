@@ -223,7 +223,11 @@ def add_delivered_spread(report):
 
 
 def same_catalog_item(cost, resale):
-    if (cost.get("packQuantity") or 1) != (resale.get("packQuantity") or 1):
+    if ((cost.get("packQuantity") or 1) != (resale.get("packQuantity") or 1)
+            or cost.get("bundleKey") != resale.get("bundleKey")):
+        return False
+    if any(cost.get(key) and resale.get(key) and str(cost[key]).strip().casefold() != str(resale[key]).strip().casefold()
+           for key in ("gtin", "brand", "mpn")):
         return False
     conditions = [str(row.get("condition") or "").strip().casefold() for row in (cost, resale)]
     if all(conditions) and conditions[0] != conditions[1]:

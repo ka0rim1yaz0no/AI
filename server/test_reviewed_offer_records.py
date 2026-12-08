@@ -40,3 +40,11 @@ class ReviewedImportOfferTests(unittest.TestCase):
         for discordant in ({"condition": "used"}, {"mpn": "F5020-B-E"}, {"packQuantity": 2}):
             self.assertEqual(documented_pairs([sold, {**landed, **discordant}], "CN_US", "eBay", boundary(STAMP)), [])
         self.assertEqual(documented_pairs([sold, landed, {**landed, "amount": "89.00"}], "CN_US", "eBay", boundary(STAMP)), [])
+
+    def test_exact_openelab_kit_uses_separate_official_shipping_and_clearance(self):
+        price, freight, prepaid, landed = self.offer("FNIRSI HS-02A soldering iron")
+        self.assertEqual((price["amount"], freight["amount"], landed["amount"]), ("57.79", "0.00", "57.79"))
+        self.assertNotEqual(price["recordUrl"], freight["recordUrl"])
+        self.assertTrue(landed["bundleKey"])
+        self.assertIn("Customs & Taxes", prepaid["recordLocator"])
+        self.assertEqual(self.offer("FNIRSI HS-02A 6-tip kit"), [])

@@ -60,6 +60,8 @@ class OpenPrices(unittest.TestCase):
         self.assertEqual(row["recordUrl"], f"{open_prices.API}/prices/372590")
         self.assertEqual(row["sourceLicense"], "ODbL")
         self.assertIn("one transaction", row["conditions"])
+        self.assertEqual(row["saleMarketType"], "consumer-retail")
+        self.assertTrue(row["displayOnly"])
         self.assertFalse(row["useForCost"])
         self.assertNotIn("shipping", row)
         self.assertNotIn("soldCount", row)
@@ -73,6 +75,43 @@ class OpenPrices(unittest.TestCase):
         self.assertNotIn("receiptQuantity", row)
         with patch.object(open_prices, "open_json", side_effect=responses([product()], [tag], {**tag, "price": "3.31"})):
             self.assertEqual(open_prices.observations(NAME, "CN_US"), [])
+
+    def test_searches_directly_for_recent_receipts_hidden_by_shelf_tags(self):
+        tags = [receipt(id=point, date="2026-12-07", proof={**receipt()["proof"], "id": point,
+                        "type": "PRICE_TAG", "date": "2026-12-07"}) for point in (900, 899)]
+        masked_receipt = receipt()
+        provider_response = responses([product()], [*tags, masked_receipt])
+
+        def answer(path, deadline, **params):
+            if path == "/prices":
+                return {"items": [masked_receipt] if params.get("proof__type") == "RECEIPT" else tags}
+            return provider_response(path, deadline, **params)
+
+        with patch.object(open_prices, "open_json", side_effect=answer) as opened:
+            matched = open_prices.observations(NAME, "CN_US")
+        self.assertEqual([row["priceRole"] for row in matched], ["open-prices-receipt", "open-prices-shelf-tag"])
+        self.assertEqual(matched[0]["recordUrl"], f"{open_prices.API}/prices/372590")
+        self.assertTrue(any(call.kwargs.get("proof__type") == "RECEIPT" for call in opened.call_args_list))
+
+    def test_filtered_receipt_lookup_survives_error_on_unfiltered_search(self):
+        provider_response = responses([product()], [receipt()])
+
+        def answer(path, deadline, **params):
+            if path == "/prices" and "proof__type" not in params:
+                raise SourceError("Publisher returned HTTP 403")
+            return provider_response(path, deadline, **params)
+
+        with patch.object(open_prices, "open_json", side_effect=answer):
+            row, = open_prices.observations(NAME, "CN_US")
+        self.assertEqual(row["observationDate"], "2026-12-06")
+        self.assertEqual(row["priceRole"], "open-prices-receipt")
+
+    def test_recognizes_spelled_out_package_units(self):
+        self.assertEqual(open_prices.packages("908 grams"), frozenset({"908g"}))
+        self.assertEqual(open_prices.packages("19.0 ounces"), frozenset({"19oz"}))
+        self.assertTrue(open_prices.eligible("Driscoll's Sweetest Batch Blueberries"))
+        with patch.object(open_prices, "open_json", side_effect=responses([product()], [receipt()])):
+            self.assertTrue(open_prices.observations(NAME + " 19 ounces", "CN_US"))
 
     def test_rejects_other_variants_and_ambiguous_packages(self):
         variant = product(code="0072830081412", quantity="30 oz")

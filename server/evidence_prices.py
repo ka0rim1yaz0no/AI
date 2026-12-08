@@ -658,6 +658,16 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
                         origin["recordLocator"],origin["checkedAt"],"merchant-declared-origin",
                         "Declared for the exact matched product record. The shipment's origin is subject to customs determination.",
                         variant=item["name"],sku=item.get("sku"),matchedProduct=name,displayOnly=True))
+        if not collection and (exact_url or wanted_gtin or match):
+            for declaration in fields:
+                if (declaration.get("field") == "usImportTariffCode" and declaration.get("status") == "sourced"
+                        and product_url(declaration["recordUrl"]) == offer_page
+                        and re.fullmatch(r"\d{4}(?:\.\d{2}){2,3}|\d{8}|\d{10}", declaration.get("value", ""))):
+                    origins.append(fact("Merchant’s US tariff classification", declaration["value"], declaration["recordUrl"],
+                                        declaration["recordLocator"], declaration["checkedAt"], "merchant-us-tariff-code",
+                                        "Published for this exact item. It is a classification lead for the official US tariff lookup.",
+                                        variant=item["name"], sku=item.get("sku"), country="US", matchedProduct=name,
+                                        unit="US tariff code", displayOnly=True, useForCost=False))
         observations.extend({**row,"displayOnly":True,"useForCost":False} for row in fields
                             if row.get("status") in ("sourced","unverified") and row.get("priceRole") in (
                                 "merchant-buyer-shipping","merchant-reported-sold-units") and
@@ -813,6 +823,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from duty_paid_merchants import eligible as duty_paid_eligible, lookup_duty_paid_offer
     from photo_market_refs import CANDIDATE, observations as photo_observations, scope as photo_scope
     from reviewed_offer_records import reviewed_import_offers
+    from mana_pool_sales import eligible as mana_pool_eligible, lookup_mana_pool_sales
 
     def checkout_records(candidate, *, discovered=False, lookup=lookup_public_merchant_offer):
         offer = lookup(candidate, direction, as_of=stamp, order_text=order_text) or {}
@@ -880,6 +891,14 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             return outcome.get("rows", []), outcome.get("attempts", [])
 
         tasks.insert(0, ("U.S. completed auction archive", METHODOLOGY, "facts", archive_sales))
+    if (not photo and marketplace in (None, "Mana Pool") and (not completed_rows or refresh)
+            and (mana_pool_eligible(subject, direction) or direction == "CN_US" and
+                 re.search(r"\b(?:magic|mtg|trading card|non.foil|near mint)\b", name, re.I))):
+        def card_sales():
+            outcome = lookup_mana_pool_sales(subject, direction, as_of=stamp)
+            return outcome["rows"], outcome["attempts"]
+
+        tasks.insert(0, ("Mana Pool trading card sales",None,"facts",card_sales))
     checkout_subject = next((candidate for candidate in original_product_urls(previous, name)
                              if checkout_eligible(candidate, direction)), name)
     checkout_host = publisher_host(checkout_subject, direction)

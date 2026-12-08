@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from marketplace_fee_sources import observations
 from resale_economics import (
-    BENCHMARK_CEILING, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE, COMPLETED_SPREAD, PROJECTED_NET,
+    BENCHMARK_CEILING, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE, BENCHMARK_RESALE_FLOOR, COMPLETED_SPREAD, PROJECTED_NET,
     TRANSACTION_FEE, add_completed_resale, add_public_resale_scenario,
 )
 
@@ -102,10 +102,29 @@ class ResaleEconomics(unittest.TestCase):
         quote = record("postage", postage, conditions="One-pound Zone 1 parcel") if postage else None
         with patch("postal_rates.us_domestic_postage", return_value=quote):
             add_public_resale_scenario(report)
-        if quote and len(report["sections"]) == 2:
+        if quote and any(row["priceRole"] == BENCHMARK_POSTAGE for group in report["sections"][1:] for row in group["items"]):
             self.assertIn(quote["recordUrl"], {source["url"] for source in report["sources"]})
         self.assertEqual(report["economicInputs"], {"quantity":1})
-        return {row["priceRole"]:row for row in report["sections"][-1]["items"]}
+        return {row["priceRole"]:row for group in report["sections"] for row in group["items"]}
+
+    def test_duty_paid_offer_without_sale_still_shows_after_fee_price_floor(self):
+        landed = {**cost(), "postalCode":"97201", "variant":"Example kit"}
+        findings = self.benchmark(landed)
+        self.assertEqual(findings[BENCHMARK_RESALE_FLOOR]["value"], "USD 58.33")
+        self.assertIn("before US postage", findings[BENCHMARK_RESALE_FLOOR]["label"])
+        self.assertNotIn(BENCHMARK_NET, findings)
+        self.assertNotIn(BENCHMARK_RESALE_FLOOR, self.benchmark({**landed, "postalCode":"90210"}))
+        self.assertEqual(self.benchmark({**landed, "amount":"8.34"})[BENCHMARK_RESALE_FLOOR]["value"], "USD 10.00")
+
+    def test_exact_local_asking_price_can_support_a_conditional_net_after_fees(self):
+        offer = {**cost(), "postalCode":"97201", "variant":"Example kit"}
+        ask = record("merchant-retail-ask", "100.00", variant="Example kit", unit="one kit", condition="new",
+                     availabilityStatus="reported-available", brand="Example", mpn="TEST12", packQuantity=1, packagedWeightLb="0.8")
+        net = self.benchmark(offer, ask)[BENCHMARK_NET]
+        self.assertEqual(net["value"], "USD 25.95")
+        self.assertEqual(net["marketBasis"], "matching U.S. asking price")
+        for different in ({"country":"CA"}, {"packQuantity":2}, {"condition":"used"}, {"mpn":"OTHER"}):
+            self.assertNotIn(BENCHMARK_NET, self.benchmark(offer, {**ask, **different}))
 
     def test_photo_asking_price_yields_landed_cost_limit_but_no_profit(self):
         ask = record("merchant-photo-candidate-ask", "45.00", variant="Black cap", unit="listed offer")

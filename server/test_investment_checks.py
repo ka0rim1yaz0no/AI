@@ -11,6 +11,25 @@ class CostChecks(unittest.TestCase):
                 "investmentContext":{"goal":"profit","destination":destination}, "economicInputs":{"quantity":quantity},
                 "productEvidence":{"facts":list(records)}}
 
+    def test_named_item_uses_a_single_merchant_htsus_code_as_a_base_rate_lead(self):
+        report = self.market_report()
+        report["direction"] = "CN_US"
+        row = {"label":"Merchant’s US tariff classification", "priceRole":"merchant-us-tariff-code", "status":"sourced",
+               "recordUrl":"https://seller.example/products/packing-cube", "recordLocator":"Product › HTSUS",
+               "checkedAt":report["checkedAt"], "matchedProduct":report["description"], "variant":report["description"],
+               "value":"4202.92.31.31"}
+        report["sections"] = [{"title":"Product evidence", "items":[row]}]
+        tariff = {"label":"USITC published General column", "tariffLine":"4202.92.31", "value":"17.6%",
+                  "recordLocator":"4202.92.31 · General column", "recordUrl":"https://hts.usitc.gov/?query=42029231",
+                  "checkedAt":report["checkedAt"], "sourceName":"USITC", "status":"sourced"}
+        with (patch.dict(os.environ, {"AISSISTLY_OFFLINE":"0"}), patch.object(checks, "lookup", return_value=([], None)),
+              patch.object(checks, "customs_record", return_value=([tariff], None)) as official):
+            checks.add_cost_checks(report, {"query":"Packing cube"})
+        official.assert_called_once_with("4202.92.31.31", checks.HTS)
+        self.assertIn("merchant’s published", report["answer"])
+        self.assertEqual(tariff["calculationInputs"][0]["recordUrl"], row["recordUrl"])
+        self.assertEqual(report["economicInputs"], {"quantity":1})
+
     def test_recent_county_catalog_price_supports_a_source_linked_ceiling(self):
         row={"priceRole":"county-catalog-price","status":"sourced","checkedAt":"2026-12-08T10:00:01+00:00",
              "observationDate":"2026-11-29","country":"US","currency":"USD","value":"USD 12.99",

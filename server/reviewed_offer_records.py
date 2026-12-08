@@ -59,6 +59,42 @@ def speedpak_offer(item, price, freight, variant, brand, mpn, city, seller, alia
     return {**product, "_aliases": aliases, "rows": (offer, delivery, clearance, total)}
 
 
+def openelab_standard_kit():
+    """Use the exact buyable kit and the Global Warehouse rate from the same seller."""
+    url = "https://openelab.com/products/fnirsi-hs02-intelligent-temperature-controlled?country=US&currency=USD&variant=56751441576260"
+    policy = "https://openelab.com/pages/shipping-order"
+    stamp = "2026-12-08T16:25:00+00:00"
+    variant = "FNIRSI HS-02A soldering iron with KU tip, C2C cable and storage bag"
+    common = {"recordUrl": url, "sourceName": "OpenELAB", "checkedAt": stamp, "observationDate": stamp[:10],
+              "expiresAt": (boundary(stamp) + REVIEW_PERIOD).isoformat(), "evidenceMode": "manually-reviewed-import-offer",
+              "variant": variant, "brand": "FNIRSI", "mpn": "HS-02A", "sku": "FNIRSI-HS02A", "packQuantity": 1,
+              "bundleKey": "fnirsi-hs02a-ku-c2c-storage-bag", "quantity": 1, "condition": "new",
+              "availabilityStatus": "reported-available", "currency": "USD", "country": "US", "shipsFromCountry": "CN",
+              "destinationRegion": "Portland, OR", "postalCode": "97201", "shippingOrigin": "Shenzhen, China",
+              "route": "CN_US", "seller": "OpenELAB", "displayOnly": True, "useForCost": False, "status": "sourced"}
+    goods = {**common, "priceRole": "merchant-retail-ask", "crossBorderOffer": True, "label": "OpenELAB China-warehouse item price",
+             "amount": "57.79", "value": "USD 57.79", "unit": "USD per kit", "recordLocator": "Variant 56751441576260 · price, buy button and SKU",
+             "conditions": "The selected US-store variant showed Add to cart. The kit includes a KU tip, USB-C cable and bag."}
+    freight = {**common, "priceRole": FREIGHT, "recordUrl": policy, "label": "OpenELAB published YunExpress delivery",
+               "amount": "0.00", "value": "USD 0.00", "unit": "USD per one-unit order",
+               "recordLocator": "§ 2.3 · Global Warehouse · contiguous United States · over USD 55",
+               "conditions": "The published Global Warehouse rate is free for a one-unit USD 57.79 order. Final delivery depends on checkout."}
+    clearance = {**common, "priceRole": PREPAID, "recordUrl": policy, "label": "Published import duties and clearance",
+                 "value": "Included in the price", "unit": "one delivered order", "recordLocator": "§ 4 · Customs & Taxes",
+                 "conditions": "The product page and seller policy include import duties and customs clearance fees. Local sales tax is determined at checkout."}
+    tax = {"label": "Oregon general sales tax", "value": "No general sales tax", "status": "sourced", "recordUrl": TAX,
+           "recordLocator": "Sales Tax in Oregon · Sales tax", "checkedAt": stamp, "country": "US"}
+    total = {**common, "priceRole": DELIVERED, "label": "Published one-unit landed cost to Portland, OR", "status": "calculated",
+             "amount": "57.79", "value": "USD 57.79", "unit": "USD per delivered order", "conditional": True,
+             "recordLocator": "Variant 56751441576260 · price and China warehouse · published YunExpress and customs terms",
+             "formula": "USD 57.79 item + USD 0.00 published freight = USD 57.79",
+             "conditions": "One new kit from Shenzhen to Portland under published rates. Duties and clearance are included. Checkout confirms availability and final delivery.",
+             "calculationInputs": components(goods, freight, clearance, tax)}
+    return {**common, "_aliases": ("FNIRSI HS-02A", "FNIRSI HS02A", "FNIRSI HS-02A soldering iron", "FNIRSI HS-02A soldering iron kit",
+                                    "FNIRSI HS02A soldering pen", "FNIRSI HS-02A 100W USB-C Soldering Iron with C2C Cable & Storage Bag"),
+            "rows": (goods, freight, clearance, total)}
+
+
 REVIEWED = (
     speedpak_offer("187012513038?var=695038782571", "79.00", "0.00",
                    "TTArtisan 50mm f/2 black lens for Fujifilm X", "TTArtisan", "F5020-B-X", "Shenzhen, China", "photo.video-xcj",
@@ -75,7 +111,12 @@ REVIEWED = (
                    "EBG0187", "China", "zhangjinlong", ("Hiya Toys EBG0187", "Hiya Toys Energized Godzilla EBG0187"),
                    catalog="https://www.hiyatoys.com/products/hiya-exquisite-basic-series-none-scale-7-inch-godzilla-x-kong-the-new-empire-energized-godzilla-action-figure",
                    checked_at=COLLECTIBLES_CHECKED_AT),
+    openelab_standard_kit(),
 )
+
+
+def known_reviewed_import_product(name):
+    return any(exact_match({"name": name}, record) for record in REVIEWED)
 
 
 def reviewed_import_offers(subject, direction, *, as_of=None, order_text=""):

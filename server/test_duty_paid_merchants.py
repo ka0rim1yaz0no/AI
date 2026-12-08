@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
-from duty_paid_merchants import DFROBOT, POLICY, lookup_duty_paid_offer
+from duty_paid_merchants import BUYCN, DFROBOT, POLICY, lookup_buycn_freight, lookup_duty_paid_offer
 
 
 ITEM = DFROBOT + "/product-2231.html"
@@ -63,3 +63,56 @@ class DutyPaidMerchantTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertNotIn(BEFORE_DUTIES, [item["priceRole"] for item in rows])
         self.assertFalse(bind_delivery(rows, "CN_US"))
+
+
+class BuyCNTests(unittest.TestCase):
+    stamp = "2026-12-08T15:40:00Z"
+    updated = "2026-12-06T13:41:50Z"
+
+    def source(self, weight, market="US", updated=None):
+        channels = [
+            {"channel": 21, "name": "US Commercial Small Packet - General Cargo", "days": "8-10d",
+             "freight_usd": 13.17, "freight_cny": 84.6, "updated_at": updated or self.updated},
+            {"channel": 17, "name": "Global Special Line Small Packet - Apparel", "days": "10-17d",
+             "freight_usd": 15.69, "freight_cny": 100.8, "updated_at": updated or self.updated},
+        ]
+        return {"code": 1, "data": {"country": market, "weight_g": weight, "rate_usd_per_cny": 0.15569632,
+                                     "channels": channels}}
+
+    def test_current_price_is_freight_only_and_displays_provider_date_and_weight_assumption(self):
+        with patch("duty_paid_merchants._buycn_quotes", return_value=self.source(500)) as source:
+            result = lookup_buycn_freight("OXO Swivel Peeler", "CN_US", as_of=self.stamp)
+        self.assertEqual(source.call_args.args[0], BUYCN+"/api/public/quotes?country=US&weight=500")
+        row = result["rows"][0]
+        self.assertEqual((row["amount"], row["originAmount"], row["observationDate"]), ("13.17", "84.6", "2026-12-06"))
+        self.assertEqual(row["importChargesPaidBy"], "buyer")
+        self.assertEqual(row["assumedWeightGrams"], 500)
+        self.assertTrue(row["benchmark"])
+        self.assertFalse(row["useForCost"])
+        self.assertFalse(bind_delivery(result["rows"], "CN_US"))
+
+    def test_apparel_uses_apparel_channel_and_conservative_chargeable_weight(self):
+        with patch("duty_paid_merchants._buycn_quotes", return_value=self.source(1200)) as source:
+            result = lookup_buycn_freight("Canvas baseball cap", "CN_US", as_of=self.stamp,
+                                          order_text="packed weight 500 g; dimensions 30 × 20 × 10 cm")
+        self.assertEqual(source.call_args.args[0].split("weight=")[1], "1200")
+        row = result["rows"][0]
+        self.assertEqual(row["amount"], "15.69")
+        self.assertIsNone(row["assumedWeightGrams"])
+        self.assertIn("Apparel", row["shippingOption"])
+
+    def test_stale_or_wrong_country_or_wrong_weight_remains_unpriced(self):
+        for payload in (self.source(500, "CN"), self.source(1), self.source(500, updated="2026-11-06T13:41:50Z")):
+            with self.subTest(payload=payload), patch("duty_paid_merchants._buycn_quotes", return_value=payload):
+                result = lookup_buycn_freight("Ceramic mug", "CN_US", as_of=self.stamp)
+            self.assertFalse(result["rows"])
+
+    def test_prohibited_oversized_regional_or_multiple_parcel_requests_skip_external_source(self):
+        with patch("duty_paid_merchants._buycn_quotes") as source:
+            for subject, order in (("Electric battery mug", ""), ("Ceramic mug", "for Hawaii"),
+                                   ("Ceramic mug", "2 packages"), ("Backpack", "packed dimensions 70 x 40 x 30 cm"),
+                                   ("Oversize tool cabinet", ""), ("Food storage container with fresh food", "")):
+                with self.subTest(subject=subject, order=order):
+                    result = lookup_buycn_freight(subject, "CN_US", as_of=self.stamp, order_text=order)
+                self.assertFalse(result["rows"])
+            source.assert_not_called()

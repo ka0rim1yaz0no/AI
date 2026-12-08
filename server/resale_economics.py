@@ -1,5 +1,5 @@
 """Compare a published acquisition offer with a matching completed resale."""
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from urllib.parse import urlsplit
 
 from delivered_offers import DELIVERED, ROUTES, cash, components, current_offer, fresh, same_catalog_item, valid_on
@@ -13,11 +13,15 @@ BENCHMARK_FEE = "benchmark-marketplace-fee"
 BENCHMARK_POSTAGE = "benchmark-domestic-fulfillment"
 BENCHMARK_CEILING = "benchmark-landed-cost-ceiling"
 BENCHMARK_NET = "benchmark-one-unit-net"
+BENCHMARK_RESALE_FLOOR = "benchmark-resale-floor-after-fees"
 SALE_WINDOW_DAYS = 90
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
 PORTLAND_ZIP = "97201"
 CONTIGUOUS_US = {"contiguous united states", "contiguous united states street address",
                  "continental united states", "contiguous us", "lower 48 united states"}
+EBAY_SCENARIO = ("Models one sale to an Oregon buyer with seller-paid shipping, under eBay's published Most Categories "
+                 "No Store schedule, within the free insertion allowance. It assumes the listing qualifies for that schedule "
+                 "and has no paid promotions, handling, or account surcharges. Oregon has no general sales tax.")
 
 
 def exact_record(row):
@@ -55,9 +59,6 @@ def applies_to_portland(offer):
 
 def eligible_sale(row, cost, market, as_of):
     condition = str(cost.get("condition") or "").strip().casefold()
-    conflicting_identifiers = any(row.get(key) and cost.get(key)
-                                  and str(row[key]).strip().casefold() != str(cost[key]).strip().casefold()
-                                  for key in ("gtin", "brand", "mpn"))
     return (row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
             and row.get("saleMarketType") == "consumer-resale" and row.get("saleState") == "completed"
             and row.get("priceBasis") == "item-only"
@@ -68,7 +69,7 @@ def eligible_sale(row, cost, market, as_of):
             and row.get("marketplace") and row.get("transactionId")
             and usable_completed_sale(row, as_of) and row.get("recordUrl") != cost.get("recordUrl")
             and condition and condition == str(row.get("condition") or "").strip().casefold()
-            and not conflicting_identifiers and same_catalog_item(cost, row) and bool(amount_key(row.get("amount"))))
+            and same_catalog_item(cost, row) and bool(amount_key(row.get("amount"))))
 
 
 def sourced_amount(rows, role, parent, binding, as_of):
@@ -129,6 +130,13 @@ def documented_pairs(rows, direction, channel, as_of):
     for row in completed:
         key = row.get("marketplace"), row.get("transactionId")
         amounts.setdefault(key, set()).add((row.get("currency"), amount_key(row.get("amount"))))
+    return [(sale, offer) for offer in available_delivered_orders(rows, direction, as_of)
+            for sale in completed if eligible_sale(sale, offer, market, as_of)
+            and len(amounts[(sale["marketplace"], sale["transactionId"])]) == 1]
+
+
+def available_delivered_orders(rows, direction, as_of):
+    market = ROUTES[direction][1]
     offers = [row for row in rows if row.get("priceRole") == DELIVERED and row.get("status") == "calculated"
               and row.get("route") == direction and row.get("country") == market and current_offer(row, as_of)
               and exact_record(row) and amount_key(row.get("quantity")) == 1
@@ -137,9 +145,7 @@ def documented_pairs(rows, direction, channel, as_of):
     for offer in offers:
         key = offer["recordUrl"], offer["recordLocator"]
         offer_amounts.setdefault(key, set()).add(amount_key(offer["amount"]))
-    return [(sale, offer) for offer in offers if len(offer_amounts[(offer["recordUrl"], offer["recordLocator"])]) == 1
-            for sale in completed if eligible_sale(sale, offer, market, as_of)
-            and len(amounts[(sale["marketplace"], sale["transactionId"])]) == 1]
+    return [offer for offer in offers if len(offer_amounts[(offer["recordUrl"], offer["recordLocator"])]) == 1]
 
 
 def pair_priority(pair, as_of):
@@ -232,6 +238,77 @@ def public_resale_basis(rows, state, as_of):
     return None
 
 
+def minimum_item_price(cost, schedule, margin=Decimal(0)):
+    """Find the lowest cent on the published fee schedule that covers the stated costs."""
+    from marketplace_fee_sources import scheduled_fee
+
+    def proceeds(cents):
+        price = Decimal(cents) / 100
+        fee = scheduled_fee(schedule, sale_basis=price, order_total=price)
+        return price * (1 - margin / 100) - fee if fee is not None else Decimal(0)
+
+    start = max(1, int((cost * 100).to_integral_value(rounding=ROUND_CEILING)))
+    for tier in schedule["orderFeeTiers"]:
+        upper = amount_key(tier["through"])
+        end = int(upper * 100) if upper is not None else 99_999_999_999
+        if start <= end and proceeds(end) >= cost:
+            while start < end:
+                mid = (start + end) // 2
+                if proceeds(mid) >= cost:
+                    end = mid
+                else:
+                    start = mid + 1
+            return Decimal(start).scaleb(-2)
+        start = max(start, end + 1)
+    return None
+
+
+def delivered_resale_floor(report, rows, as_of, schedule, target):
+    """Show the sale price needed even when there is no public transaction or firm parcel rate."""
+    offers = [row for row in available_delivered_orders(rows, "CN_US", as_of)
+              if row.get("currency") == "USD" and applies_to_portland(row) and row.get("variant")]
+    if not offers or not schedule:
+        return
+    offer = min(offers, key=lambda row: amount_key(row["amount"]))
+    acquisition = amount_key(offer["amount"])
+    from marketplace_fee_sources import scheduled_fee
+
+    scoped = {**schedule, "generalReference": False}
+    price = minimum_item_price(acquisition, scoped, target)
+    if price is None:
+        return
+    fee = scheduled_fee(scoped, sale_basis=price, order_total=price)
+    note = "at your target margin" if target else "at break-even"
+    reserve = f" − {target:f}% target margin" if target else ""
+    row = {**offer, "label": f"Resale price needed {note} before US postage", "priceRole": BENCHMARK_RESALE_FLOOR,
+           "amount": str(price), "value": cash("USD", price), "unit": "USD per item sold",
+           "formula": (f"{cash('USD', price)} item price − {cash('USD', fee)} eBay fee{reserve} "
+                       f"covers {cash('USD', acquisition)} landed cost"),
+           "conditions": (f"{EBAY_SCENARIO} This is a minimum price before US postage, packing, returns and overhead. "
+                          "The market price and sell-through depend on actual demand."),
+           "calculationInputs": [*offer["calculationInputs"], *components(schedule),
+                                 *([{"label":"Your target margin","value":f"{target:f}%","unit":"% of item revenue",
+                                     "status":"user-provided","recordLocator":"Scenario input · target margin"}] if target else [])]}
+    report["sections"].append({"title":"Minimum resale price after selling fees","items":[row]})
+
+
+def local_asking_pair(rows, as_of):
+    """Use a reopened, in-stock U.S. price for the exact delivered variant as a scenario input."""
+    from investment_checks import MARKETS, market_offer
+
+    currency, countries = MARKETS["USA"]
+    candidates = [row for row in rows if row.get("priceRole") == "merchant-retail-ask"
+                  and row.get("availabilityStatus") == "reported-available" and current_offer(row, as_of)
+                  and type(row.get("packQuantity")) is int and row.get("condition")
+                  and (basis := market_offer(row, rows, currency, countries, as_of)) and basis[4] in countries]
+    pairs = [(ask, offer) for offer in available_delivered_orders(rows, "CN_US", as_of) if applies_to_portland(offer)
+             and type(offer.get("packQuantity")) is int for ask in candidates
+             if ask["recordUrl"] != offer["recordUrl"] and ask["currency"] == offer["currency"]
+             and str(ask["condition"]).casefold() == str(offer.get("condition") or "").casefold()
+             and same_catalog_item(ask, offer) and amount_key(ask.get("amount"))]
+    return min(pairs, key=lambda pair: (amount_key(pair[0]["amount"]), amount_key(pair[1]["amount"])), default=None)
+
+
 def add_public_resale_scenario(report):
     """Calculate a decision threshold from observed prices without claiming missing transaction amounts."""
     from marketplace_fee_sources import scheduled_fee
@@ -252,24 +329,32 @@ def add_public_resale_scenario(report):
                       if not state.get("photoIdentification") and applies_to_portland(offer)]
     paired = max(portland_pairs, key=lambda pair: pair_priority(pair, as_of)) if portland_pairs else None
     basis = (paired[0], "completed sale") if paired else public_resale_basis(rows, state, as_of)
-    if not basis:
-        return report
-    price, basis_label = basis
+    if not paired and not state.get("photoIdentification") and (not basis or basis[1] != "completed sale"):
+        if asking_pair := local_asking_pair(rows, as_of):
+            paired = asking_pair
+            basis = (asking_pair[0], "matching U.S. asking price")
     rates = [row for row in rows if row.get("priceRole") == "marketplace-fee-schedule"
              and row.get("marketplace") == "ebay-us" and row.get("plan") == "no-store"
-             and row.get("rateTiers") and row.get("orderFeeTiers") and exact_record(row)]
+             and row.get("rateTiers") and row.get("orderFeeTiers") and exact_record(row) and valid_on(row, as_of)]
+    general = next((row for row in rates if row.get("generalReference") is True), None)
+    target = fields.get("target") or {}
+    margin = amount_key(target.get("amount")) if target.get("currency") == "%" else None
+    margin = margin if margin is not None and 0 < margin < 100 else Decimal(0)
+    if not basis:
+        if not state.get("photoIdentification"):
+            delivered_resale_floor(report, rows, as_of, general, margin)
+        return report
+    price, basis_label = basis
     category = price.get("categoryId")
     schedule = next((row for row in rates if category and row.get("categoryId") == category), None)
-    schedule = schedule or next((row for row in rates if row.get("generalReference") is True), None)
+    schedule = schedule or general
     if not schedule:
         return report
     revenue = amount_key(price["amount"])
     fee = scheduled_fee({**schedule, "generalReference":False}, sale_basis=revenue, order_total=revenue)
     if fee is None:
         return report
-    assumptions = ("Models one sale to an Oregon buyer with seller-paid shipping, under eBay's published Most Categories "
-                   "No Store schedule, within the free insertion allowance. It assumes the listing qualifies for that schedule "
-                   "and has no paid promotions, handling, or account surcharges. Oregon has no general sales tax.")
+    assumptions = EBAY_SCENARIO
     state_tax = {"label":"Oregon general sales tax", "value":"No general sales tax", "recordUrl":OREGON_TAX,
                  "recordLocator":"Sales Tax in Oregon > Sales tax", "sourceName":"Oregon Department of Revenue", "country":"US"}
     sources = [*components(price, schedule, state_tax), *price.get("calculationInputs", []),
@@ -289,7 +374,7 @@ def add_public_resale_scenario(report):
     cap = revenue - fee
     deduction = f"{cash('USD', revenue)} {basis_label} − {cash('USD', fee)} eBay fee"
     tail = "Domestic shipping, packing, returns and overhead must fit within this amount along with acquisition."
-    weight = amount_key(price.get("packagedWeightLb"))
+    weight = amount_key(price.get("packagedWeightLb")) or (amount_key(paired[1].get("packagedWeightLb")) if paired else None)
     postage = us_domestic_postage(weight)
     if postage and (amount := amount_key(postage.get("amount"))):
         source = {"url":postage["recordUrl"], "title":postage.get("sourceName") or "USPS Postal Explorer",
@@ -306,9 +391,7 @@ def add_public_resale_scenario(report):
     net_before_acquisition = cap
     net_formula = deduction
     net_sources = list(sources)
-    target = fields.get("target") or {}
-    margin = amount_key(target.get("amount")) if target.get("currency") == "%" else None
-    margin_reserve = (revenue * margin / 100) if margin is not None and 0 < margin < 100 else Decimal(0)
+    margin_reserve = revenue * margin / 100
     if margin_reserve:
         cap = (cap - margin_reserve).quantize(Decimal(".01"), rounding=ROUND_FLOOR)
         deduction += f" − {margin:f}% of item revenue"
@@ -324,9 +407,13 @@ def add_public_resale_scenario(report):
         _, cost = paired
         acquisition = amount_key(cost["amount"])
         net = net_before_acquisition - acquisition
-        profit = figure(BENCHMARK_NET, "Modeled net after landed cost, eBay fees and postage", net, terms,
+        label = ("Modeled net after landed cost, eBay fees and postage" if basis_label == "completed sale"
+                 else "Modeled net if it sells at the matching asking price")
+        profit = figure(BENCHMARK_NET, label, net, terms,
                         [*cost["calculationInputs"], *net_sources],
                         f"{net_formula} − {cash('USD', acquisition)} duty-paid acquisition = {cash('USD', net)}")
         figures.append({**profit, "acquisitionRecordUrl":cost["recordUrl"], "acquisitionRecordLocator":cost["recordLocator"]})
     report["sections"].append({"title":"One-unit US resale scenario", "items":figures})
+    if not state.get("photoIdentification") and not any(row["priceRole"] == BENCHMARK_NET for row in figures):
+        delivered_resale_floor(report, rows, as_of, schedule if paired else general, margin)
     return report

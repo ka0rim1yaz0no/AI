@@ -7,7 +7,7 @@ from automatic_economics import (
 )
 from delivered_offers import BEFORE_DUTIES, DELIVERED, ROUTES, cash, current_offer, fresh
 from resale_economics import (
-    BENCHMARK_CEILING, BENCHMARK_NET, COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time,
+    BENCHMARK_CEILING, BENCHMARK_NET, BENCHMARK_RESALE_FLOOR, COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time,
     usable_completed_sale,
 )
 from site_products import amount_key, boundary
@@ -207,6 +207,8 @@ def build_import_decision(report):
                       and row.get("calculationInputs") and exact_amount(row, checked)), None)
     scenario_net = next((row for row in rows if row.get("priceRole") == BENCHMARK_NET and row.get("conditional")
                          and row.get("calculationInputs") and exact_amount(row, checked)), None)
+    resale_floor = next((row for row in rows if row.get("priceRole") == BENCHMARK_RESALE_FLOOR
+                         and row.get("calculationInputs") and exact_amount(row, checked) and scope_matches(row, product)), None)
     if scenario_net:
         related = [row for row in rows if (row.get("recordUrl"), row.get("recordLocator")) ==
                    (scenario_net.get("acquisitionRecordUrl"), scenario_net.get("acquisitionRecordLocator"))]
@@ -222,16 +224,19 @@ def build_import_decision(report):
                             (checkpoint("resale", "Completed sale", "The comparison uses the matched condition, pack, and payment records."),),
                             [net])
         if scenario_net and landed:
-            headline = "One-unit resale modeled from a matching completed sale."
+            asking = scenario_net.get("marketBasis") == "matching U.S. asking price"
+            headline = ("One-unit resale modeled at a matching U.S. asking price." if asking else
+                        "One-unit resale modeled from a matching completed sale.")
             return decision(outcome(calculated_amount(scenario_net)), headline,
                             "Check the packed weight, listing plan and delivery address for your order.",
-                            (checkpoint("scope", "Modeled sale", "Uses the completed item price and published selling fees and postage."),),
+                            (checkpoint("scope", "Modeled sale", ("Assumes the item sells at the asking price and applies published selling fees and postage."
+                                                                   if asking else "Uses the completed item price and published selling fees and postage.")),),
                             [landed, scenario_net])
         if spread and landed:
             return decision("pending", "A comparable sale establishes the item-price spread.",
                             "Verify the seller fee, local purchase tax, buyer shipping charge, and outbound fulfillment for the matched sale.",
                             (checkpoint("resale", "Completed sale", "The spread compares item price with delivered acquisition."),),
-                            [spread, *([benchmark] if benchmark else [])])
+                            [spread, *([resale_floor] if resale_floor else []), *([benchmark] if benchmark else [])])
     if landed:
         figures = [landed]
         details = [checkpoint("cost", "Published delivered acquisition", "The seller includes import charges for the cited delivery scope.")]
@@ -246,6 +251,9 @@ def build_import_decision(report):
             else:
                 next_step = "Check whether selling fees, fulfillment, and local purchase tax fit the remaining allowance."
         elif goal != "landed-cost":
+            if resale_floor and (resale_floor["recordUrl"], resale_floor["recordLocator"]) == (landed["recordUrl"], landed["recordLocator"]):
+                figures.append(resale_floor)
+                next_step = "Compare the required resale price with a completed sale and the postage for the packed item."
             if sale:
                 figures.append(sale)
                 details.append(checkpoint("sales", "Completed sale", "The sale records a transaction for comparison. Check its variant and condition."))

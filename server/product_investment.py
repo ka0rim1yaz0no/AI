@@ -856,6 +856,9 @@ def product_overview(report, product, zh):
     if report.get("economicInputs", {}).get("quantity") == 1 and not set(state.get("fields") or {}) - {"quantity", "budget", "target"}:
         modeled = finding(PROJECTED_NET, "calculated") or finding(BENCHMARK_NET, "calculated")
         if modeled:
+            if modeled.get("marketBasis") == "matching U.S. asking price":
+                return with_source(modeled, (f"按同款标价卖出时，单件预计净额为 {modeled['value']}。" if zh else
+                                             f"Modeled one-unit net is {modeled['value']} if it sells at the matching U.S. asking price."))
             return with_source(modeled, (f"按同款已成交价格、到岸成本、销售费用和出库运费计算，单件预计净额为 {modeled['value']}。" if zh else
                                         f"Modeled one-unit net is {modeled['value']} using a matching completed sale, landed cost, selling fees and outbound postage."))
         row = finding(DELIVERED, "calculated")
@@ -1263,31 +1266,35 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     attach_plan(report,name,payload.get("query",""),links=dossier.get("supplierLinks",[]),budget=budget)
     report=add_cost_checks(report,payload)
     has_delivery=any(row.get("priceRole")=="exact-international-freight"
-                     for section in report["sections"] for row in section["items"])
+                     and row.get("status")=="sourced" for section in report["sections"] for row in section["items"])
     from county_sales import eligible as beverage_pack
-    from beelle_offers import eligible_beelle_subject
 
     beverage=beverage_pack(name) or any(row.get("priceRole","").startswith("county-") for row in dossier.get("facts",[]))
-    beelle = eligible_beelle_subject(name, route)
-    if not postage and not has_delivery and not beverage and not beelle and q == 1 and "freight" not in fields:
+    if not postage and not has_delivery and not beverage and q == 1 and "freight" not in fields:
         from postal_rates import lookup_usps_benchmark
         from sf_rates import lookup_sf_benchmark
         from dhl_rates import lookup_dhl_benchmark
+        from duty_paid_merchants import lookup_buycn_freight
+        from sources import in_parallel
 
-        query=payload.get("query","")
         lookup_benchmark=lookup_usps_benchmark if route=="US_CN" else lookup_sf_benchmark
-        primary=lookup_benchmark(route,variant=name,query=query)
-        primary_rows=(primary or {}).get("rows",[])
-        has_rate=any(row.get("amount") is not None and
-                     (route=="US_CN" or row.get("shippingRole")=="carrier-shipping-benchmark") for row in primary_rows)
-        alternate=lookup_dhl_benchmark(route,variant=name,query=query) if route=="US_CN" or not has_rate else None
-        rows=[*primary_rows,*(alternate or {}).get("rows",[])]
+        checks = [("USPS Postal Explorer" if route=="US_CN" else "SF International", lookup_benchmark, (route, name, query)),
+                  ("DHL Express China", lookup_dhl_benchmark, (route, name, query))]
+        if route == "CN_US":
+            checks.insert(0, ("BuyCN", lambda: lookup_buycn_freight(name, route, dossier["facts"], as_of=stamp,
+                                                                   order_text=query, quantity=1), ()))
+        rows, attempts = [], []
+        for carrier, carrier_result, error in in_parallel(checks, workers=len(checks)):
+            if carrier_result:
+                rows.extend(carrier_result.get("rows", []))
+                attempts.extend(carrier_result.get("attempts", []))
+            elif error:
+                attempts.append({"sourceName": carrier, "status":"unavailable", "checkedAt": stamp, "reason":clipped(error, 180)})
         if rows:
             report["sections"].append({"title":"Published international parcel rates","items":rows})
             report["sources"].extend({"url":row["recordUrl"],"title":row["sourceName"],"evidenceRole":"record",
                                       "recordLocator":row["recordLocator"],"checkedAt":row["checkedAt"]}
                                      for row in rows if row.get("recordUrl"))
-        attempts=[*(primary or {}).get("attempts",[]),*(alternate or {}).get("attempts",[])]
         if attempts:
             report.setdefault("costSourceChecks",[]).extend(attempts)
     from automatic_economics import add_published_costs, add_freight_screen

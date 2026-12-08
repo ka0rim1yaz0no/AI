@@ -168,6 +168,9 @@ VISIBLE={
     "returns":"returnTerms","return policy":"returnTerms","退货政策":"returnTerms",
     "review count":"reviewCount","评价数":"reviewCount","rating":"ratingValue","评分":"ratingValue"}
 
+US_TARIFF_LABELS = {"htsus", "htsus code", "us hts", "us hts code", "u.s. hts code", "us import tariff code"}
+VISIBLE.update(dict.fromkeys(US_TARIFF_LABELS, "usImportTariffCode"))
+
 
 MONEY_FIELDS={"price","lowPrice","highPrice","minPrice","maxPrice","displayPrice"}
 START_FIELDS=("validFrom","availabilityStarts")
@@ -583,6 +586,14 @@ class Records:
                        "condition":exact_text(node.get("itemCondition"))}
         if variant and "ProductGroup" not in types(node) and not node.get("hasVariant"):
             rows.extend(self.published_sales(node,variant,product_scope))
+            for entry in self.related(node.get("additionalProperty")):
+                if "PropertyValue" not in types(entry) or not any(exact_text(entry.get(key)).casefold() in US_TARIFF_LABELS
+                                                                 for key in ("name", "propertyID")):
+                    continue
+                code = exact_text(entry.get("value"))
+                if row := self.observed("usImportTariffCode", "Published US tariff code", code,
+                                        self.loc[id(entry)] + ".value", variant):
+                    rows.append(row)
         for rating in self.related(node.get("aggregateRating")):
             rows+=self.fields(rating,RATING,variant,"Published customer feedback; counts measure ratings or reviews")
         for review in list(self.related(node.get("review")))[:4]:

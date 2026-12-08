@@ -30,16 +30,17 @@ const priceRoles = new Map([
   ['captured-ebay-listed-sold', 'sales'], ['merchant-buyer-shipping', 'delivery'], ['captured-ebay-buyer-shipping', 'delivery'],
   ['published-cost-subtotal', 'landed'], ['published-cost-resale-floor', 'profit'], ['us-distilled-spirits-excise', 'tax'],
   ['exact-international-freight', 'freight'], ['seller-prepaid-import-charges', 'tax'],
+  ['buycn-freight-estimate', 'freight'],
   ['merchant-delivered-landed-cost', 'landed'], ['merchant-delivered-gross-spread', 'profit'],
   ['completed-resale-item-spread', 'profit'], ['completed-resale-projected-net', 'profit'],
   ['marketplace-fee-schedule', 'sellingFees'], ['marketplace-withdrawal-fee-reference', 'sellingFees'],
   ['marketplace-completed-sale-fee', 'sellingFees'], ['benchmark-marketplace-fee', 'sellingFees'],
   ['benchmark-domestic-fulfillment', 'outbound'], ['benchmark-landed-cost-ceiling', 'landed'],
-  ['benchmark-one-unit-net', 'profit'],
+  ['benchmark-one-unit-net', 'profit'], ['benchmark-resale-floor-after-fees', 'profit'],
   ['merchant-price-and-international-delivery', 'landed'],
   ['published-freight-shortfall', 'profit'],
   ['china-us-origin-surcharge-reference', 'tax'], ['china-us-origin-surcharge-scenario', 'tax'],
-  ['us-base-duty-reference', 'tax'], ['us-section-301-product-exclusion', 'tax'],
+  ['us-base-duty-reference', 'tax'], ['us-section-301-product-exclusion', 'tax'], ['merchant-us-tariff-code', 'tax'],
 ])
 
 const figureLabels = new Map([
@@ -113,6 +114,7 @@ function stateFor(row) {
   if (row.status === 'calculated') return row.conditional || conditionalFigures.has(row.label) ||
     ['china-goods-scenario', 'us-distilled-spirits-excise'].includes(row.priceRole) ? 'Conditional calculation' : 'Calculated'
   if (['marketplace-fee-schedule', 'marketplace-withdrawal-fee-reference'].includes(row.priceRole)) return 'Published schedule'
+  if (row.priceRole === 'buycn-freight-estimate' && row.status === 'sourced') return 'Published freight estimate'
   if (row.label === 'USPS published small-parcel postage benchmark' || row.shippingRole === 'carrier-shipping-benchmark') return 'Published benchmark'
   if (['china-us-origin-surcharge-reference', 'us-base-duty-reference', 'us-section-301-product-exclusion'].includes(row.priceRole)) return 'Official reference'
   if (row.status === 'estimated' || /estimated sold|预估销量/i.test(row.label)) return 'Estimated'
