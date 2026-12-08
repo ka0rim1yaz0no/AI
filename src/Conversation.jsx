@@ -405,9 +405,9 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
         {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.categoryShortlist?<ProductShortlist report={turn.result} busy={busy} onEstimate={onEstimate && (number=>onEstimate(turn,number))}/>:showProductData?<>
           {focused ? <header className="chat-product-overview"><h2>{overview.name}</h2></header> :
             <ProductIntro overview={overview} direction={turn.result.direction || turn.direction}/>}
-          {!focused && <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>}
           {!focused && showComparisonFirst && <CompetitorAnalysis analysis={turn.result.competitorAnalysis} expanded
             attempts={turn.result.productEvidence?.attempts} busy={busy} onRecheck={onCompare && (()=>onCompare(turn))}/>}
+          {!focused && <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>}
           <ProductDataTable report={turn.result}/>
           {!focused && !showComparisonFirst && <CompetitorAnalysis analysis={turn.result.competitorAnalysis}
             expanded={turn.result.competitorAnalysis?.sellerCount > 1} attempts={turn.result.productEvidence?.attempts}

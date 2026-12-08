@@ -385,7 +385,8 @@ def comparison_groups(offers):
                        "itemPriceSpread":item_spread, "bestDeliveredOffer":best_delivered, "deliveryComparison":delivery_notes,
                        "deliveredPriceSpread":delivery_spread, "deliveredSellerCount":delivery_count,
                        "shippingDestination":delivery_destination or common_destination})
-    return groups
+    return sorted(groups, key=lambda group: (group["deliveredSellerCount"] < 2,
+                  not any(row["itemPriceRank"] for row in group["offers"])))
 
 
 def attach_competitor_analysis(report):
