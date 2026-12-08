@@ -127,7 +127,7 @@ def bind_delivery(records, direction):
         total = value + amount
         offered = {**freight, "value": cash(currency, total), "amount": str(total), "status": "calculated",
                    "unit": currency + " per delivered order", "route": direction, "conditional": True,
-                   **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity") if price.get(key)},
+                   **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity", "condition", "orderCostId") if price.get(key)},
                    "formula": f"{cash(currency, value)} goods + {cash(currency, amount)} delivery = {cash(currency, total)}"}
         identity_label = "SKU" if identity_key=="sku" else "seller variant"
         coverage = import_coverage(shipping,price,as_of) if locality else None

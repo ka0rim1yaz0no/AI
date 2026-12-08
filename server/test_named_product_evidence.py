@@ -78,6 +78,7 @@ class NamedEvidence(unittest.TestCase):
         stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
         with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch("evidence_prices.fixed_record",side_effect=read) as probe, \
              patch("evidence_prices.discover",return_value=[]),patch("ebay_auto.configured",return_value=False), \
+             patch("auction_sale_sources.discover",return_value=[]), \
              patch("ebay_listings.open_html") as ebay_html:
             dossier=ep.product_evidence({},MODEL,"CN_US",as_of=stamp,marketplace="eBay")
             repeat=ep.product_evidence({"productEvidence":dossier},MODEL,"CN_US",as_of=stamp,marketplace="eBay",refresh=True)
@@ -88,7 +89,8 @@ class NamedEvidence(unittest.TestCase):
         self.assertIn("Product Research",dossier["nextStep"])
         self.assertEqual({a["sourceName"]:a["status"] for a in dossier["attempts"]},
                          {"Huawei China purchase guide":"confirmed","XTECHZ+ Singapore":"confirmed","Giztop":"unavailable",
-                          "Public product-page discovery":"opened-no-match"})
+                          "Public product-page discovery":"opened-no-match","U.S. completed auction archive":"opened-no-match",
+                          "UX Search (uxsearch.app)":"unavailable"})
         self.assertTrue(all(r["recordUrl"] and r["recordLocator"] and r["checkedAt"] and not r["useForCost"] for r in dossier["facts"]+dossier["observations"]))
 
     def test_ebay_manual_references_keep_exact_listing_and_private_text_local(self):

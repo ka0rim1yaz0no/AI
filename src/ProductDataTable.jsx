@@ -6,12 +6,15 @@ import './productDataTable.css'
 const metricLabels = {
   origin: 'Manufacturing origin', chinaPrice: 'Mainland China sellers', usPrice: 'US retail offers', price: 'Price',
   orderMinimum: 'Seller’s order minimum', alternateSellers: 'Other international sellers',
-  sales: 'Sold count', delivery: 'Buyer shipping', freight: 'Import freight',
-  tax: 'Import duty and tax', landed: 'Landed cost', profit: 'Projected profit',
+  completed: 'Completed sale price', sales: 'Sold count', wholesaleDeliveries: 'Wholesale deliveries',
+  delivery: 'Buyer shipping', freight: 'Import freight',
+  tax: 'Import duty and tax', landed: 'Landed cost', sellingFees: 'Selling fees', profit: 'Projected profit',
 }
 
 const priceRoles = new Map([
-  ['merchant-retail-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'], ['municipal-completed-sale', 'price'],
+  ['merchant-retail-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'],
+  ['iowa-wholesale-bottle-price', 'price'], ['iowa-wholesale-delivered-bottles', 'wholesaleDeliveries'],
+  ['municipal-completed-sale', 'completed'], ['marketplace-completed-sale', 'completed'], ['auction-archive-hammer', 'completed'],
   ['merchant-declared-origin', 'origin'],
   ['merchant-order-minimum', 'orderMinimum'],
   ['alternate-seller-availability', 'alternateSellers'], ['alternate-listing-gross-weight', 'alternateSellers'],
@@ -20,13 +23,16 @@ const priceRoles = new Map([
   ['china-seller-ask', 'chinaPrice'], ['china-price-reference', 'chinaPrice'],
   ['us-source-retail-ask', 'usPrice'],
   ['china-domestic-shipping', 'delivery'], ['china-goods-scenario', 'landed'],
-  ['open-prices-receipt', 'price'], ['open-prices-shelf-tag', 'price'], ['captured-ebay-ask', 'price'],
+  ['open-prices-receipt', 'completed'], ['open-prices-shelf-tag', 'price'], ['captured-ebay-ask', 'price'],
   ['historical-manufacturer-rrp', 'price'], ['previous-merchant-observation', 'price'],
   ['merchant-reported-sold-units', 'sales'], ['county-reported-sold-units', 'sales'], ['municipal-sold-lots', 'sales'],
   ['captured-ebay-listed-sold', 'sales'], ['merchant-buyer-shipping', 'delivery'], ['captured-ebay-buyer-shipping', 'delivery'],
   ['published-cost-subtotal', 'landed'], ['published-cost-resale-floor', 'profit'], ['us-distilled-spirits-excise', 'tax'],
   ['exact-international-freight', 'freight'], ['seller-prepaid-import-charges', 'tax'],
   ['merchant-delivered-landed-cost', 'landed'], ['merchant-delivered-gross-spread', 'profit'],
+  ['completed-resale-item-spread', 'profit'], ['completed-resale-projected-net', 'profit'],
+  ['marketplace-fee-schedule', 'sellingFees'], ['marketplace-withdrawal-fee-reference', 'sellingFees'],
+  ['marketplace-completed-sale-fee', 'sellingFees'],
   ['merchant-price-and-international-delivery', 'landed'],
   ['published-freight-shortfall', 'profit'],
   ['china-us-origin-surcharge-reference', 'tax'], ['china-us-origin-surcharge-scenario', 'tax'],
@@ -62,12 +68,14 @@ const missingFigures = {
   chinaPrice: ['No mainland China offer verified', 'The search could not confirm a listing for the same brand and variant in mainland China.'],
   usPrice: ['No US retail offer verified', 'The public records checked did not establish an active US offer for this exact item.'],
   price: ['No current price verified', 'The available records do not establish a current price for the exact product.'],
+  completed: ['No completed sale verified', 'The sources checked did not show a dated transaction for this product.'],
   sales: ['No dated sales count verified', 'This report has no dated count for the exact product.'],
   delivery: ['No buyer shipping rate found', 'This report has no listing rate for the buyer’s destination.'],
   freight: ['Shipment-specific freight unavailable', 'The total depends on the packed parcel, service and destination.'],
   tax: ['Shipment charges unavailable', 'The available records do not establish total duty, tax and entry fees for this shipment.'],
   landed: ['Full landed cost unavailable', 'The full total depends on supplier cost, freight and entry charges.'],
-  profit: ['Profit not calculated', 'Profit depends on landed cost, resale price and selling fees.'],
+  sellingFees: ['Actual fees unavailable', 'The fee depends on the selling venue, seller plan and transaction.'],
+  profit: ['Profit not calculated', 'Net profit needs a matched resale, landed cost, selling fees and fulfillment charges.'],
 }
 
 const evidenceStates = {
@@ -98,6 +106,7 @@ function stateFor(row) {
   if (row.status === 'user-provided') return 'User-provided'
   if (row.status === 'calculated') return row.conditional || conditionalFigures.has(row.label) ||
     ['china-goods-scenario', 'us-distilled-spirits-excise'].includes(row.priceRole) ? 'Conditional calculation' : 'Calculated'
+  if (['marketplace-fee-schedule', 'marketplace-withdrawal-fee-reference'].includes(row.priceRole)) return 'Published schedule'
   if (row.label === 'USPS published small-parcel postage benchmark' || row.shippingRole === 'carrier-shipping-benchmark') return 'Published benchmark'
   if (['china-us-origin-surcharge-reference', 'us-base-duty-reference', 'us-section-301-product-exclusion'].includes(row.priceRole)) return 'Official reference'
   if (row.status === 'estimated' || /estimated sold|预估销量/i.test(row.label)) return 'Estimated'
@@ -129,6 +138,7 @@ function scopeFor(row) {
   const effective = dateLabel(row.effectiveDate || quality?.effectiveDate)
   const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
   const scope = [when]
+  if (metricFor(row) === 'completed') scope.push(row.market || row.country, row.condition)
   if (row.priceRole === 'merchant-comparable-ask' || row.comparableExample) scope.unshift(row.variant)
   if (['china-seller-ask', 'china-price-reference', 'us-source-retail-ask'].includes(row.priceRole)) scope.unshift(row.variant)
   if (['exact-international-freight', 'seller-prepaid-import-charges', 'merchant-delivered-landed-cost'].includes(row.priceRole)) {
@@ -185,7 +195,8 @@ function productFigures(report, inputs, result) {
   for (const row of rows) {
     if (scenarioMetrics.has(row.label)) continue;
     if (Number(inputs.quantity) !== 1 && ['exact-international-freight', 'seller-prepaid-import-charges',
-      'merchant-delivered-landed-cost', 'merchant-price-and-international-delivery', 'merchant-delivered-gross-spread'].includes(row.priceRole)) continue;
+      'merchant-delivered-landed-cost', 'merchant-price-and-international-delivery', 'merchant-delivered-gross-spread',
+      'completed-resale-item-spread', 'completed-resale-projected-net'].includes(row.priceRole)) continue;
     const metric = metricFor(row)
     const profitFigureBlocked = row.label === 'Break-even ceiling at the observed price' ? ceilingBlocked : profitBlocked
     if (!metric || row.value == null || row.value === '' || (landedBlocked && metric === 'landed') ||
@@ -218,7 +229,8 @@ function completeFigure(metric, figure) {
   if (metric === 'freight') return figure.row.label === 'International freight per order' || figure.row.priceRole === 'exact-international-freight'
   if (metric === 'tax') return figure.row.label === 'Combined entry charges for this order quantity' || figure.row.priceRole === 'seller-prepaid-import-charges'
   if (metric === 'landed') return figure.row.label === 'Projected landed cash cost' || figure.row.priceRole === 'merchant-delivered-landed-cost'
-  if (metric === 'profit') return figure.row.label === 'Projected order contribution'
+  if (metric === 'sellingFees') return figure.row.priceRole === 'marketplace-completed-sale-fee'
+  if (metric === 'profit') return figure.row.label === 'Projected order contribution' || figure.row.priceRole === 'completed-resale-projected-net'
   return true
 }
 
@@ -278,7 +290,7 @@ export default function ProductDataTable({report}) {
       </tr>}
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
-        if (['origin', 'orderMinimum', 'alternateSellers'].includes(metric) && !items.length) return null
+        if (['origin', 'orderMinimum', 'alternateSellers', 'wholesaleDeliveries'].includes(metric) && !items.length) return null
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)

@@ -59,7 +59,7 @@ class AnalystKnowledgeTests(unittest.TestCase):
 
     def test_known_seller_catalog_names_go_directly_to_product_research(self):
         for product in ("MoveArtly Wavecrest wooden whale automaton", "eMoMo RemoP40LA",
-                        "OSH Park ColecoVision Composite Video Board v1.3"):
+                        "OSH Park ColecoVision Composite Video Board v1.3", "Creality Ender-3 V2"):
             self.assertTrue(conversation.standalone_product_name(product), product)
 
 

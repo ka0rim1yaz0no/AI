@@ -8,22 +8,22 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from html import unescape
 from urllib.parse import urlsplit
 
 from reference_checks import federal_exchange, reference_plan, vat_provision
 from site_products import amount_key, boundary
-from sources import SourceError, exact_tariff_line, now, read_public
+from sources import SourceError, exact_tariff_line, now
+from marketplace_fee_sources import EBAY_STANDARD, MERCARI_FEES, observations as fee_observations
 import cn_commercial
 import oxo_us_tariff
 import us_excise
 
 
-SELLER_FEES = "https://www.ebay.com/sellercenter/selling/start-selling-on-ebay/seller-fees"
+SELLER_FEES = EBAY_STANDARD
 H10 = "https://www.federalreserve.gov/releases/h10/current/"
 HTS = "https://hts.usitc.gov/"
 HTS_NUMBER = re.compile(r"\b(?:HTS(?:US)?|HS)(?:\s+(?:code|line|heading))?\s*[:#]?\s*(\d{4}(?:\.\d{2}){2,3}|\d{8}|\d{10})(?!\d|\.\d)",re.I)
-_locks = {key: threading.Lock() for key in ("fx", "ebay")}
+_locks = {"fx": threading.Lock()}
 _records = {}
 
 MARKETS = {"USA": ("USD", {"US", "USA", "UNITED STATES"}),
@@ -231,55 +231,6 @@ def add_china_goods_scenario(report, exchange):
         return
 
 
-def plain(fragment):
-    return " ".join(unescape(re.sub(r"<[^>]*>", " ", fragment)).split())
-
-
-def fee_schedule():
-    def official(target):
-        if urlsplit(target).scheme != "https" or urlsplit(target).hostname != "www.ebay.com":
-            raise SourceError("The fee record redirected outside eBay US.")
-
-    final, html = read_public(SELLER_FEES, guard=official, limit=850_000, until=time.monotonic()+5)
-    if urlsplit(final).path.rstrip("/") != urlsplit(SELLER_FEES).path:
-        raise SourceError("The requested eBay fee schedule did not open.")
-    html = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", html, flags=re.S|re.I)
-    text = plain(html)
-    money = r"\$(\d+(?:,\d{3})*(?:\.\d{1,2})?)"
-    order = re.search(r"For orders "+money+r" or less the per order fee is "+money+r",? for orders over "+money+r" the per order fee is "+money, text, re.I)
-    if not order or order[1] != order[3]:
-        raise SourceError("eBay did not expose both per-order tiers and their threshold.")
-    stamp = now()
-    base = {"recordUrl":final, "source":final, "sourceName":"eBay Seller Center", "checkedAt":stamp,
-            "observationDate":stamp[:10], "country":"United States", "currency":"USD", "status":"sourced",
-            "displayOnly":True, "channel":"eBay.com", "useForCost":False}
-    rows = [{**base, "label":"eBay fixed charge per order", "unit":"USD per order", "quantity":"One order",
-             "value":f"${order[2]} for orders up to ${order[1]}; ${order[4].rstrip('.')} above ${order[3]}",
-             "recordLocator":"Fees 101 > Final value fees > per-order thresholds",
-             "conditions":"Standard US schedule. Category exceptions apply. One order can contain multiple items."}]
-    heading = ""
-    for node in re.finditer(r"<(h2|table)\b[^>]*>(.*?)</\1>", html, re.S|re.I):
-        if node[1].lower() == "h2":
-            heading = plain(node[2])
-            continue
-        if heading not in ("Final value fees by product category", "Save on final value fees"):
-            continue
-        store = heading == "Save on final value fees"
-        for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", node[2], re.S|re.I):
-            cells = [plain(cell) for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", tr, re.S|re.I)]
-            if len(cells)!=2 or ("Most categories" not in cells[0] and "Cell Phones" not in cells[0]):
-                continue
-            terms = re.fullmatch(r"([\d.]+)% on total amount of the sale up to \$([\d,]+) calculated per item ([\d.]+)% on the portion of the sale over \$([\d,]+)", cells[1], re.I)
-            if not terms or terms[2]!=terms[4]:
-                continue
-            rows.append({**base, "label":("Eligible Store" if store else "Standard")+" · "+cells[0],
-                         "value":f"{terms[1]}% up to ${terms[2]} per item, {terms[3]}% on the excess",
-                         "quantity":"Scheduled tier per item", "unit":"Percent of total sale amount",
-                         "storePhoneRow":"Cell Phones" in cells[0], "recordLocator":heading+" > "+cells[0],
-                         "conditions":"Confirm the seller's plan and exact listing category. Total sale amount can include shipping and sales tax. International, promotion and optional charges require separate terms."})
-    return rows
-
-
 def fx_record():
     rate = federal_exchange()
     match = re.search(r"1 USD = ([\d.]+) CNY",rate["text"])
@@ -300,7 +251,7 @@ def lookup(key, refresh):
         if previous and not refresh and time.monotonic() < previous[0]:
             return previous[1]
         try:
-            rows = fee_schedule() if key=="ebay" else fx_record()
+            rows = fx_record()
             result = (rows, None)
         except (SourceError, OSError, ValueError, LookupError, http.client.HTTPException, InvalidOperation) as exc:
             result = ([], str(exc)[:240])
@@ -375,12 +326,18 @@ def oxo_us_tariff_record(report):
 def add_cost_checks(report, payload):
     if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","true","yes"):
         return report
+    from county_sales import eligible as county_alcohol
+    from iowa_sales import eligible as iowa_alcohol
+
     state = report["investmentContext"]
     fields = state.get("fields",{})
-    wants_fees = state.get("channel")=="eBay" and state.get("destination")=="USA" and state.get("goal")=="profit"
+    name = report["description"]
+    channel = state.get("channel")
+    wants_fees = (channel in (None, "eBay", "Mercari") and state.get("destination") == "USA"
+                  and state.get("goal") == "profit" and not (county_alcohol(name) or iowa_alcohol(name)))
+    fee_market = "mercari-us" if channel == "Mercari" else "ebay-us"
+    fee_link, fee_title = (MERCARI_FEES, "Mercari US selling fees") if channel == "Mercari" else (SELLER_FEES, "eBay US selling fees")
     checks = ["fx"]
-    if wants_fees:
-        checks.append("ebay")
     query=payload.get("question") or payload.get("query","")
     codes={re.sub(r"[^\d]","",match[1]) for match in HTS_NUMBER.finditer(query)}
     customs_label="U.S. International Trade Commission"
@@ -410,22 +367,31 @@ def add_cost_checks(report, payload):
         if check_oxo_tariff:
             jobs["oxo_us_tariff"]=pool.submit(oxo_us_tariff_record,report)
         results = {k:job.result() for k,job in jobs.items()}
+    if wants_fees:
+        reviewed = fee_observations(report.get("checkedAt") or now(), marketplace=fee_market)
+        completed = [row for section in report.get("sections", []) for row in section["items"]
+                     if row.get("priceRole") == "marketplace-completed-sale" and row.get("marketplace") == fee_market
+                     and row.get("status") == "sourced" and row.get("sellerPlan")]
+        exact = [(row.get("categoryId"), row["sellerPlan"]) for row in completed]
+        selected = reviewed if fee_market == "mercari-us" else [row for row in reviewed
+                    if row.get("categoryId") and (row["categoryId"], row["plan"]) in exact]
+        selected = selected or [row for row in reviewed if row.get("generalReference")]
+        results["selling_fees"] = (selected, None if selected else "The last reviewed fee schedule is outside its review window.")
     rows = []
     attempts = []
-    name = report["description"]
     for key,(records,error) in results.items():
         url,title = ((customs_url,customs_label) if key=="customs" else (us_excise.RATES,us_excise.TTB) if key=="excise" else
                      (cn_commercial.POLICY_INDEX,cn_commercial.PUBLISHER) if key=="cn_surcharge" else
                      (oxo_us_tariff.CHAPTER_99,oxo_us_tariff.PUBLISHER) if key=="oxo_us_tariff" else
-                     (SELLER_FEES,"eBay US selling fees") if key=="ebay" else (H10,"Federal Reserve H.10"))
+                     (fee_link,fee_title) if key=="selling_fees" else (H10,"Federal Reserve H.10"))
+        reason = ("Shows a dated publisher fee reference with its seller-plan and category conditions." if key == "selling_fees"
+                  else "Opened the publisher's table and matched the named row.")
         attempts.append({"sourceName":title,"url":records[0]["recordUrl"] if records else url,
                          "status":"unavailable" if error else "confirmed",
                          "checkedAt":records[0]["checkedAt"] if records else now(),
-                         "reason":error or "Opened the publisher's table and matched the named row."})
+                         "reason":error or reason})
         for row in records:
-            if row.get("storePhoneRow") and not re.search(r"\b(phone|iphone|smartphone|huawei mate|galaxy s\d+)\b",name,re.I):
-                continue
-            rows.append(row if key in ("excise","cn_surcharge","oxo_us_tariff") else {**row, "variant":name})
+            rows.append(row if key in ("excise","cn_surcharge","oxo_us_tariff","selling_fees") else {**row, "variant":name})
     report["costSourceChecks"]=attempts
     if not rows:
         return report

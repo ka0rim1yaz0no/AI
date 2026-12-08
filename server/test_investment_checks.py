@@ -3,7 +3,6 @@ import unittest
 from unittest.mock import patch
 
 import investment_checks as checks
-from sources import SourceError
 
 
 class CostChecks(unittest.TestCase):
@@ -121,15 +120,16 @@ class CostChecks(unittest.TestCase):
         checks.add_china_goods_scenario(without_market,fx)
         self.assertNotIn("sections",without_market)
 
-    def test_order_charge_is_parsed_from_the_visible_record(self):
-        text = "For orders $10.00 or less the per order fee is $0.30, for orders over $10.00 the per order fee is $0.40."
-        with patch.object(checks,"read_public",return_value=(checks.SELLER_FEES,"<p>"+text+"</p>")):
-            row, = checks.fee_schedule()
-        self.assertEqual(row["value"],"$0.30 for orders up to $10.00; $0.40 above $10.00")
-        self.assertFalse(row["useForCost"])
-        for target,body in [(checks.SELLER_FEES,"<script>"+text+"</script>"),("https://www.ebay.com/",text)]:
-            with patch.object(checks,"read_public",return_value=(target,body)),self.assertRaises(SourceError):
-                checks.fee_schedule()
+    def test_name_only_report_gets_fee_references_without_assuming_applicability(self):
+        report = self.market_report()
+        report["checkedAt"] = "2026-12-08T15:00:00Z"
+        with patch.dict(os.environ, {"AISSISTLY_OFFLINE":"0"}), patch.object(checks, "lookup", return_value=([], "No FX")) as lookup:
+            checks.add_cost_checks(report, {})
+        lookup.assert_called_once_with("fx", False)
+        rows = report["sections"][-1]["items"]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["generalReference"] and not row["useForCost"] for row in rows))
+        self.assertEqual(report["economicInputs"], {"quantity": 1})
 
     def test_reference_conversion_leaves_transaction_inputs_intact(self):
         state={"goal":"landed-cost","destination":"USA","fields":{"unitPrice":{"amount":"35","currency":"CNY","text":"CNY 35 per piece"},

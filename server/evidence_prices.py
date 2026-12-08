@@ -742,12 +742,14 @@ def checked(publisher,url,status,reason):
 
 def specialist_sources():
     import county_sales
+    import iowa_sales
     import municipal_sales
     import open_prices
     import pololu_shipping
 
     return (
         (county_sales.PUBLISHER,county_sales.SALES,county_sales.eligible,county_sales.observations),
+        (iowa_sales.SOURCE,iowa_sales.CATALOG,iowa_sales.eligible,iowa_sales.observations),
         (municipal_sales.SOURCE,municipal_sales.CATALOG,municipal_sales.eligible,municipal_sales.observations),
         ("Open Food Facts Open Prices",open_prices.API+"/prices",open_prices.eligible,open_prices.observations),
         ("Pololu",pololu_shipping.ORDERING,pololu_shipping.eligible,pololu_shipping.observations),
@@ -781,6 +783,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
 
     from checkout_merchants import eligible as checkout_eligible, lookup_public_merchant_offer, publisher_host
     from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
+    from auction_sale_sources import METHODOLOGY, discover_auction_sales, eligible_auction_subject, lookup_auction_sales
 
     def checkout_records(candidate, *, discovered=False):
         offer = lookup_public_merchant_offer(candidate, direction, as_of=stamp, order_text=order_text) or {}
@@ -810,6 +813,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if oshpark_eligible(name, direction):
         tasks.insert(0, ("OSH Park fabrication and shipping", OSHPARK_PROJECT, "merchant",
                          lambda: oshpark_observations(name, direction, as_of=stamp)))
+    term = sales_search_identity(subject)
+    direct_auction = eligible_auction_subject(name, direction)
+    if direct_auction or (direction == "CN_US" and term and not comparable_terms(name)):
+        def archive_sales():
+            reader = lookup_auction_sales if direct_auction else discover_auction_sales
+            outcome = reader(name, direction, as_of=stamp) or {}
+            return outcome.get("rows", []), outcome.get("attempts", [])
+
+        tasks.insert(0, ("U.S. completed auction archive", METHODOLOGY, "facts", archive_sales))
     checkout_subject = next((candidate for candidate in original_product_urls(previous, name)
                              if checkout_eligible(candidate, direction)), name)
     checkout_host = publisher_host(checkout_subject, direction)
@@ -831,7 +843,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
-    if term:=sales_search_identity(subject):
+    if term:
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
         if checkout_host:
             primary_hosts=(*primary_hosts, checkout_host)
@@ -1010,6 +1022,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} lists {row['variant']} at {row['value']} in the US retail market. This is a sourcing reference for the USA → China route.")
     for row in [r for r in dossier["facts"] if r["priceRole"] in (DELIVERED, BEFORE_DUTIES)][:2]:
         dossier["summary"].append(f"{row['label']} is {row['value']} for one {row['variant']}. {row['conditions']}")
+    for row in [r for r in dossier["facts"] if r["priceRole"] == "auction-archive-hammer"][:2]:
+        dossier["summary"].append(f"UX Search records a {row['value']} hammer price for {row['variant']} on {row['observationDate']}. {row['conditions']}")
     grocery=[row for row in dossier["facts"] if row["priceRole"] in ("open-prices-receipt","open-prices-shelf-tag")]
     for row in grocery[:2]:
         kind="receipt" if row["priceRole"]=="open-prices-receipt" else "shelf tag"
@@ -1041,6 +1055,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["summary"].append(f"Montgomery County published a retail price of {row['value']} for {row['variant']} ({row['packSize']}) as of {row['observationDate']}.")
     for row in (row for row in dossier["facts"] if row["priceRole"]=="county-catalog-price" and row["status"]=="sourced"):
         dossier["summary"].append(f"The county catalog listed {row['variant']} at {row['value']} on {row['observationDate']}. Current stock is unconfirmed.")
+    for row in (row for row in dossier["facts"] if row["priceRole"]=="iowa-wholesale-delivered-bottles" and row["status"]=="sourced"):
+        dossier["summary"].append(f"Iowa's published wholesale register recorded {row['value']} ({row['variant']}). See the price and delivery scope in the evidence.")
     browse=[row for row in dossier["facts"] if row["priceRole"]=="ebay-browse-observation" and row["status"]=="sourced"]
     for offer in (row for row in browse if row["label"]=="Asking price"):
         related=[row for row in browse if row["recordUrl"]==offer["recordUrl"]]

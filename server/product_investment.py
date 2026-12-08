@@ -13,8 +13,8 @@ COST_QUESTION=re.compile(r"\b(?:cost(?:s)?(?: me| us)? (?:to|of|for) (?:import(?
 INVEST_VERB=re.compile(r"\b(?:invest(?:ing)?(?:\s+(?:in|into|on|to))?|import(?:ing)?|resell(?:ing)?|selling|bring(?:ing)?\s+in)\s+|(?:投资|进口|倒卖)\s*",re.I)
 SELECTION_VERB=re.compile(r"\b(?:choose|pick|select|go with|buy|purchase)\s+|(?:选择|选中|选用)\s*",re.I)
 COST_INTENT=re.compile(r"\b(?:profit(?:able|ability|s)?|invest(?:ment|ing)?|make money|margin|earn(?:ings)?)\b|投资|利润",re.I)
-CHANNELS={"ebay":"eBay","amazon":"Amazon","etsy":"Etsy","walmart":"Walmart","shopify":"Shopify","京东":"JD","淘宝":"Taobao","天猫":"Tmall"}
-CHANNEL=re.compile(r"\b(?:on|via|through|using)\s+(?:the\s+)?(eBay|Amazon|Etsy|Walmart|Shopify)\b|(?:通过|在)(京东|淘宝|天猫)(?:上)?",re.I)
+CHANNELS={"ebay":"eBay","mercari":"Mercari","amazon":"Amazon","etsy":"Etsy","walmart":"Walmart","shopify":"Shopify","京东":"JD","淘宝":"Taobao","天猫":"Tmall"}
+CHANNEL=re.compile(r"\b(?:on|via|through|using)\s+(?:the\s+)?(eBay|Mercari|Amazon|Etsy|Walmart|Shopify)\b|(?:通过|在)(京东|淘宝|天猫)(?:上)?",re.I)
 TRAILING_SCOPE=re.compile(r"\s+(?:(?:from|to|into|in|for)\s+(?:(?:the|mainland)\s+)?(?:China|Chinese market|U\.?S(?:\.?A)?\.?|United States|America)\b|(?:on|via|through|using|based on)\s+(?:eBay|Amazon|Etsy|Walmart|Shopify)\b|(?:for |and |to )?(?:re)?sell\b|(?:with|at)\s+(?:a budget|a price|USD|CNY|\$)|(?:what|how much|would it|does it|is the|will it|if (?:I|we))\b)|(?:到|至|从)(?:美国|中国)|[?？!！,，;；\n]",re.I)
 INDEX=r"\d{1,3}|first|second|third|fourth|fifth|一|二|三|四|五"
 SHORT=re.compile(rf"^(?:use |choose |pick |select |go with |the |option |number |item |product |model |#\s*|第\s*)*({INDEX})(?:st|nd|rd|th| one| item| model| product|个|款|项)?[.!?。！ ]*$",re.I)
@@ -1100,9 +1100,12 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
             report.setdefault("costSourceChecks",[]).extend(attempts)
     from automatic_economics import add_published_costs, add_freight_screen
     from delivered_offers import add_delivered_spread
+    from resale_economics import COMPLETED_SPREAD, add_completed_resale
 
     report=add_published_costs(report)
-    report=add_delivered_spread(report)
+    report=add_completed_resale(report)
+    if not any(row.get("priceRole") == COMPLETED_SPREAD for section in report["sections"] for row in section["items"]):
+        report=add_delivered_spread(report)
     if not cost_only:
         report=add_market_break_even(report)
         report=add_freight_screen(report)

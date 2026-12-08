@@ -6,16 +6,18 @@ const site = process.env.AISSISTLY_CHECK_SITE || 'https://aissistly.srv1624366.h
 const localChrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const executablePath = process.env.AISSISTLY_CHROME || (existsSync(localChrome) ? localChrome : undefined)
 const browser = await chromium.launch({ executablePath, headless: true })
-const scope = /(?:delivery|import|tax|freight|landed|resale|published product price)/i
+const scope = /(?:delivery|import|tax|freight|landed|resale|published product price|auction hammer|selling fee|eBay US|Iowa)/i
 const cases = [
-  { name: 'MoveArtly Wavecrest wooden whale automaton', direction: 'CN_US', seller: '9spaceX' },
+  { name: 'MoveArtly Wavecrest wooden whale automaton', direction: 'CN_US', seller: '9spaceX', feeReference: true },
   { name: 'OSH Park ColecoVision Composite Video Board v1.3', direction: 'US_CN', seller: 'OSH Park' },
-  { name: 'eMoMo RemoP40LA', direction: 'CN_US', seller: 'Life Easy Supply' },
+  { name: 'Creality Ender-3 V2', direction: 'CN_US', auction: true, feeReference: true },
+  { name: 'eMoMo RemoP40LA', direction: 'CN_US', seller: 'Life Easy Supply', feeReference: true },
+  { name: "Tito's Handmade Vodka 750 mL", direction: 'CN_US', wholesale: true },
   { name: 'Pololu 2510', direction: 'US_CN' },
   { name: 'Breville Bambino Plus', direction: 'US_CN' },
 ]
 
-async function check({ name, direction, seller }) {
+async function check({ name, direction, seller, auction, feeReference, wholesale }) {
   const context = await browser.newContext({ reducedMotion: 'reduce' })
   let chatId
   try {
@@ -45,6 +47,29 @@ async function check({ name, direction, seller }) {
     assert.equal(result.direction, direction)
     assert.equal(result.marketplaceResearch.product.toLowerCase(), name.toLowerCase())
     const rows = result.sections.flatMap(section => section.items)
+    if (auction) {
+      const record = rows.find(row => row.priceRole === 'auction-archive-hammer')
+      assert.match(record?.recordUrl || '', /^https:\/\/uxsearch\.app\/sold\//)
+      assert.ok(record.listingUrl && record.observationDate && record.useForCost === false)
+      const completedSales = table.getByRole('row', { name: /^Completed sale price/ })
+      await expect(completedSales).toContainText(record.value)
+      await completedSales.getByText('View evidence', { exact: true }).first().click()
+      await expect(completedSales.getByRole('link', { name: 'Open listing' })).toBeVisible()
+      assert.ok(!rows.some(row => row.priceRole === 'completed-resale-projected-net'))
+    }
+    if (feeReference) {
+      const record = rows.find(row => row.generalReference && row.priceRole === 'marketplace-fee-schedule')
+      assert.ok(record?.useForCost === false && record.observationDate)
+      await expect(table.getByRole('row', { name: /^Selling fees/ })).toContainText('Published schedule')
+      await expect(table.getByRole('row', { name: /^Selling fees/ })).toContainText('Actual fees unavailable')
+      assert.ok(!rows.some(row => row.priceRole === 'completed-resale-projected-net'))
+    }
+    if (wholesale) {
+      const record = rows.find(row => row.priceRole === 'iowa-wholesale-delivered-bottles')
+      assert.match(record?.recordUrl || '', /^https:\/\/admin\.iowaabd\.com\/snapshot\/inventory/)
+      await expect(table.getByRole('row', { name: /^Wholesale deliveries/ })).toContainText(record.value)
+      assert.ok(!rows.some(row => row.priceRole === 'marketplace-fee-schedule'))
+    }
     const costs = rows.filter(row => ['merchant-delivered-landed-cost', 'merchant-price-and-international-delivery'].includes(row.priceRole))
     for (const cost of costs) {
       const [product, ...shippingAndCharges] = cost.calculationInputs

@@ -364,11 +364,13 @@ def bare_name(q):
 
 
 def known_product_name(name):
+    from auction_sale_sources import eligible_auction_subject
     from checkout_merchants import eligible as checkout_product
     from evidence_prices import CATALOG_BRAND, catalog_phrase, merchant_search_identity, specialist_sources
     from oshpark_shipping import eligible as oshpark_product
 
-    if (checkout_product(name, "CN_US") or oshpark_product(name, "US_CN") or merchant_search_identity(name)
+    if (checkout_product(name, "CN_US") or oshpark_product(name, "US_CN") or eligible_auction_subject(name, "CN_US")
+            or merchant_search_identity(name)
             or any(eligible(name) for _,_,eligible,_ in specialist_sources())):
         return True
     # A brand plus a taxonomy noun is a product search even when its line has no model number.
