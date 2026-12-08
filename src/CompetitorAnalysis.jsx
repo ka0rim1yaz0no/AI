@@ -35,6 +35,7 @@ function OrderFigure({item, empty, rank}) {
   return <>
     <strong className="competitor-amount">{item.value}</strong>
     {rank === 1 && <span className="competitor-rank">Lowest delivered price</span>}
+    {item.salesTax && <small>Sales tax {item.salesTax}</small>}
     <small>{item.marketBasis || item.label}</small>
   </>
 }
@@ -64,6 +65,7 @@ function OfferRows({offer}) {
         <strong className="competitor-amount">{offer.price}</strong>
         {offer.itemPriceRank === 1 && <span className="competitor-rank">Lowest item price</span>}
         <small>{offer.packQuantity ? `${offer.packQuantity} ${offer.packQuantity === 1 ? 'unit' : 'units'} per offer` : 'Pack size unpublished'}</small>
+        {offer.couponConditions && <small>{offer.couponConditions}</small>}
       </td>
       <td role="cell">
         <span className="competitor-mobile-label" aria-hidden="true">Shipping</span>

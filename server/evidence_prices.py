@@ -131,6 +131,132 @@ def merchant_host(url):
     return re.sub(r"^(?:(?:www\d*|m|mobile|shop|store|en|cn|us)\.)+(?=[^.]+\.)","",host)
 
 
+def verified_catalog_identity(rows, checked):
+    """Use only an exact, currently opened offer with a same-page catalog identifier."""
+    from delivered_offers import current_offer
+    from open_prices import GTIN, sku_key
+
+    candidates = []
+    for row in rows:
+        url = row.get("recordUrl")
+        if (row.get("priceRole") != "merchant-retail-ask" or row.get("status") != "sourced" or not url
+                or not row.get("recordLocator") or not current_offer(row, checked)):
+            continue
+        fields = [entry for entry in row.get("catalogIdentityEvidence", []) if product_url(entry.get("recordUrl")) == product_url(url)
+                  and entry.get("recordLocator") and (stamp := boundary(entry.get("checkedAt")))
+                  and -300 <= (checked - stamp).total_seconds() <= 86400]
+        gtin = sku_key(row.get("gtin"))
+        observed_gtins = {sku_key(entry.get("value")) for entry in fields if entry.get("field", "").startswith("gtin")}
+        if gtin and observed_gtins == {gtin}:
+            raw = next(GTIN.fullmatch(str(entry["value"]).strip())[1] for entry in fields if sku_key(entry.get("value")) == gtin)
+            candidates.append(("gtin", gtin, raw, row))
+            continue
+        brand, code = str(row.get("brand") or "").strip(), str(row.get("mpn") or "").strip()
+        if (re.fullmatch(r"[\w -]{2,40}", brand) and re.fullmatch(r"[\w.+/-]{2,32}", code) and re.search(r"\d", code)
+                and {identity(r["value"]) for r in fields if r.get("field") == "brand"} == {identity(brand)}
+                and {identity(r["value"]) for r in fields if r.get("field") in {"model", "mpn"}} == {identity(code)}):
+            candidates.append(("model", identity(brand + " " + code), f'"{brand}" "{code}"', row))
+    identities = {(kind, value) for kind, value, _, _ in candidates}
+    variants = {(identity(row.get("variant")), row.get("packQuantity"), identity(row.get("condition")), row.get("bundleKey"))
+                for _, _, _, row in candidates}
+    return candidates[0] if len(identities) == len(variants) == 1 else None
+
+
+def catalog_variant_traits(value):
+    from product_grounding import capacities
+
+    name = identity(value)
+    return (frozenset(re.findall(r"\b(?:black|white|red|orange|yellow|green|blue|cyan|pink|purple|silver|gold)\b", name)),
+            capacities(name), frozenset(PACK_COUNT.findall(name)),
+            frozenset(re.findall(r"\b(?:with|without)\s+(?:the\s+)?(?:\d+\s+)?(?:charger|adapter|case|tips?|stand|batter(?:y|ies))\b", name)))
+
+
+def same_catalog_offer(candidate, anchor, kind, value):
+    from competitor_analysis import VARIANT_FIELDS, variant_key
+    from open_prices import sku_key
+
+    if (candidate.get("priceRole") != "merchant-retail-ask" or candidate.get("status") != "sourced"
+            or not candidate.get("catalogIdentityEvidence") or candidate.get("bundleKey") != anchor.get("bundleKey")
+            or candidate.get("packQuantity") != anchor.get("packQuantity")
+            or identity(candidate.get("condition")) != identity(anchor.get("condition"))
+            or any(identity(candidate.get(field)) != identity(anchor.get(field)) for field in VARIANT_FIELDS)):
+        return False
+    if kind == "gtin":
+        return (sku_key(candidate.get("gtin")) == value and catalog_variant_traits(candidate.get("variant")) == catalog_variant_traits(anchor.get("variant"))
+                and all(not candidate.get(field) or not anchor.get(field) or
+                identity(candidate.get(field)) == identity(anchor.get(field)) for field in ("brand", "mpn")))
+    return (identity(f"{candidate.get('brand', '')} {candidate.get('mpn', '')}") == value
+            and variant_key(candidate) == variant_key(anchor)
+            and not (candidate.get("gtin") and anchor.get("gtin") and candidate["gtin"] != anchor["gtin"]))
+
+
+def catalog_followup(offers, attempts, name, direction, checked_at, deadline):
+    """Reopen at most two additional publishers under the remaining lookup deadline."""
+    obtained = {merchant_host(row["recordUrl"]) for row in offers if row.get("recordUrl") and row.get("status") == "sourced"
+                and row.get("priceRole") == "merchant-retail-ask"}
+    if len(obtained) >= 2 or time.monotonic() + 1 >= deadline:
+        return [], []
+    anchor = verified_catalog_identity(offers, checked_at)
+    if not anchor:
+        return [], []
+    kind, value, token, known_offer = anchor
+    refused = {merchant_host(a["url"]) for a in attempts if a.get("url") and (a.get("status") in {"blocked", "link-only"}
+               or re.search(r"\bHTTP (?:401|403|429|451)\b|robots|crawl policy|challenge", a.get("reason", ""), re.I))}
+    excluded = obtained | refused | {"ebay.com", "amazon.com"}
+    exclusions = " ".join(f"-site:{host}" for host in sorted(excluded))
+    language = "zh-CN" if direction == "US_CN" else "en-US"
+    market_terms = "中国 零售 价格" if direction == "US_CN" else "US retailer in stock"
+    search_term = token if kind == "model" else f'"{token}"'
+    query = f"{search_term} {market_terms} {exclusions}"
+    pool = ThreadPoolExecutor(max_workers=2)
+    checks, results = [], []
+    try:
+        lookup = pool.submit(discover, query, language, limit=8)
+        if not wait([lookup], timeout=max(0, min(2.5, deadline - time.monotonic() - 0.75)))[0]:
+            return [], [checked("Exact catalog-ID search", None, "unavailable", "The public search exceeded the remaining lookup time.")]
+        try:
+            urls = lookup.result()
+        except WEB_ERRORS as exc:
+            return [], [checked("Exact catalog-ID search", None, "unavailable", exc)]
+        checks.append(checked("Exact catalog-ID search", None, "discovery-only", "Searched independently for the verified publisher catalog identity."))
+        publishers = {}
+        for candidate in urls:
+            if (url := merchant_url(candidate, product_name=known_offer["variant"])) and merchant_host(url) not in excluded:
+                publishers.setdefault(merchant_host(url), url)
+        pending = {}
+        for host, url in list(publishers.items())[:2]:
+            remaining = deadline - time.monotonic()
+            if remaining < 0.5:
+                break
+            options = ({"catalog_name": f"{known_offer['brand']} {known_offer['mpn']}"} if kind == "model" else {"catalog_gtin": token})
+            pending[pool.submit(merchant_record, url, name, direction, max_seconds=min(3, remaining), **options)] = (host, url)
+        done, _ = wait(pending, timeout=max(0, deadline - time.monotonic()))
+        for job, (host, url) in pending.items():
+            try:
+                if job not in done:
+                    raise SourceError("The exact product record exceeded the remaining lookup time.")
+                records = destination_observations(job.result(), direction)
+                exact_offers = [r for r in records if same_catalog_offer(r, known_offer, kind, value)]
+                results.extend(exact_offers)
+                for row in records:
+                    if row.get("priceRole") not in {"merchant-buyer-shipping", "merchant-reported-sold-units", "exact-international-freight",
+                            "seller-prepaid-import-charges", "merchant-delivered-landed-cost", "merchant-price-and-international-delivery"}:
+                        continue
+                    if any((row.get("offerRecordUrl") or row.get("recordUrl")) == offer["recordUrl"]
+                           and row.get("variant") == offer.get("variant") and row.get("sku") == offer.get("sku") for offer in exact_offers):
+                        results.append(row)
+                checks.append(checked(host, url, "confirmed" if exact_offers else "opened-no-match",
+                                      "Reopened the independent listing and matched the catalog identity." if exact_offers else
+                                      "The listing did not establish the same catalog variant."))
+            except WEB_ERRORS as exc:
+                status = exc.status if isinstance(exc, SourceHTTPError) else None
+                checks.append({**checked(host, url, "blocked" if status == 403 else "unavailable", exc),
+                               **({"httpStatus": status} if status else {})})
+        return results, checks
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,china_sellers=False,us_sellers=False,plain_fallback=False,
                    catalog_id=None,competitor=False,on_failure=None):
     """Discover candidates from a short catalog identity. Each result still requires an opened offer."""
@@ -572,7 +698,7 @@ def comparable_terms(name):
     return ()
 
 
-def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False,catalog_name=""):
+def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False,catalog_name="",catalog_gtin="",max_seconds=5):
     from delivered_offers import bind_delivery
     from site_analysis import assemble
     from site_crawl import scan_site
@@ -583,7 +709,7 @@ def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False,ca
     if collection:
         batch=scan_site(url,query=name,max_pages=4,max_seconds=8,max_bytes=3_000_000)
     else:
-        batch=scan_site(url,max_pages=1,max_seconds=5,max_bytes=1_700_000)
+        batch=scan_site(url,max_pages=1,max_seconds=max_seconds,max_bytes=1_700_000)
     report=assemble({"query":url,"direction":direction},batch)
     pages=report["websiteScan"]
     if not pages["pages"]:
@@ -592,7 +718,7 @@ def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False,ca
         raise SourceError(next((x["reason"] for x in pages.get("skipped",[]) if x.get("reason")), "The retailer did not expose the product page."))
     clock = boundary(report["checkedAt"])
     rows=merchant_report_rows(report,name,clock,collection=collection,china_sellers=china_sellers,us_sellers=us_sellers,
-                              catalog_name=catalog_name)
+                              catalog_name=catalog_name,catalog_gtin=catalog_gtin)
     markets={page["url"]:page["storefrontMarket"] for page in batch["pages"] if page.get("storefrontMarket")}
     for row in rows:
         if row["priceRole"]=="merchant-retail-ask" and row["recordUrl"] in markets:
@@ -620,7 +746,7 @@ def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False,ca
     return [*rows,*delivery]
 
 
-def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=False,us_sellers=False,catalog_name=""):
+def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=False,us_sellers=False,catalog_name="",catalog_gtin=""):
     pages=report["websiteScan"]
     sections={section["productId"]:section["items"] for section in report["sections"] if section.get("productId")}
     records={page["url"] for page in pages["pages"] if merchant_url(page["url"],china_sellers=china_sellers,us_sellers=us_sellers,product_name=name) and (stamp:=boundary(page.get("checkedAt")))
@@ -632,7 +758,7 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
         fields=[row for row in sections.get(item["id"],[]) if row.get("recordUrl") in records and row.get("recordLocator")]
         identifiers=[row["value"] for row in fields if row.get("field") in ("brand","sku","model","mpn","gtin","gtin8","gtin12","gtin13","gtin14")]
         from open_prices import sku_key
-        wanted_gtin = sku_key(name)
+        wanted_gtin = sku_key(catalog_gtin or name)
         gtins = {sku_key(r["value"]) for r in fields if r.get("field") in ("gtin","gtin8","gtin12","gtin13","gtin14")}
         if wanted_gtin and gtins != {wanted_gtin}:
             continue
@@ -668,11 +794,19 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
                                     for row in site_observations(report,item.get("sku") or title,clock))
             continue
         catalog={}
-        if len(gtins)==1 and None not in gtins:
-            catalog["gtin"]=next(iter(gtins))
-        if len(brands)==1 and len(codes)==1:
-            catalog.update(brand=next(iter(brands)),mpn=next(iter(codes)))
         offer_page=product_url(item.get("productUrl"))
+        linked_identifiers = [r for r in fields if r.get("status") == "sourced" and product_url(r["recordUrl"]) == offer_page
+                              and r.get("field") in {"brand", "mpn", "model", "gtin", "gtin8", "gtin12", "gtin13", "gtin14"}]
+        local_gtins = {sku_key(r["value"]) for r in linked_identifiers if r["field"].startswith("gtin")}
+        local_brands = {r["value"] for r in linked_identifiers if r["field"] == "brand"}
+        local_codes = {r["value"] for r in linked_identifiers if r["field"] in {"mpn", "model"}}
+        if len(local_gtins) == 1 and "" not in local_gtins:
+            catalog["gtin"] = next(iter(local_gtins))
+        if len(local_brands) == len(local_codes) == 1:
+            catalog.update(brand=next(iter(local_brands)), mpn=next(iter(local_codes)))
+        if catalog:
+            catalog["catalogIdentityEvidence"] = [{k:r[k] for k in ("field", "value", "recordUrl", "recordLocator", "checkedAt") if k in r}
+                                                   for r in linked_identifiers]
         packaged = [{**row, "variant": item["name"], "sourceName": merchant_host(row["recordUrl"]),
                      "priceRole": "merchant-packaged-weight", "displayOnly": True, "useForCost": False}
                     for row in fields if (row.get("field") == "packagedWeight" and row.get("status") == "sourced"
@@ -1113,7 +1247,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         return observations,attempts
 
     def search_merchants(market,task,coverage,*,excluded=(),min_seller_hosts=0,
-                         seller_roles=("merchant-retail-ask",),prior_rows=(),**options):
+                         seller_roles=("merchant-retail-ask",),prior_rows=(),enrich_identity=False,**options):
         # A qualified search can miss a named product entirely. Widen the candidate pool
         # with its catalog identity alone, retaining all first-round failures for the report.
         seen={merchant_host("https://"+host) for host in excluded}
@@ -1122,6 +1256,14 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         for plain in (False,True):
             if time.monotonic() >= deadline:
                 break
+            if plain and enrich_identity:
+                exact_rows, exact_attempts = catalog_followup([*prior_rows, *observations], attempts, name, market, clock, deadline)
+                observations.extend(exact_rows)
+                attempts.extend(exact_attempts)
+                seen.update(merchant_host(row["recordUrl"]) for row in exact_rows if row.get("recordUrl") and row.get("priceRole") in seller_roles)
+                seen.update(merchant_host(item["url"]) for item in exact_attempts if item.get("url") and refused_access(item))
+                if coverage_found([*prior_rows,*observations], coverage, min_seller_hosts, seller_roles):
+                    break
             label="Product-name search" if plain else "Marketplace product search"
             def record_failure(exc):
                 attempts.append(checked(label,None,"unavailable",exc))
@@ -1146,7 +1288,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     def public_merchants(primary_hosts):
         coverage = ({"merchant-retail-ask"}, {"merchant-buyer-shipping"}, {"merchant-reported-sold-units"})
         options = {"competitor":True} if competitor else {}
-        return search_merchants(direction, merchant_task, coverage, excluded=primary_hosts, min_seller_hosts=2, **options)
+        return search_merchants(direction, merchant_task, coverage, excluded=primary_hosts, min_seller_hosts=2, enrich_identity=True, **options)
 
     def us_merchants():
         import pololu_shipping
@@ -1210,11 +1352,12 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                                 min_seller_hosts=2,seller_roles=("china-seller-ask","merchant-retail-ask",DELIVERED))
 
     deadline=time.monotonic()+9
+    request_deadline=deadline+6
     if tasks:
         pool = ThreadPoolExecutor(max_workers=4)
         try:
             jobs = [pool.submit(probe, task) for task in tasks]
-            done, _ = wait(jobs, timeout=15)
+            done, _ = wait(jobs, timeout=max(0,request_deadline-time.monotonic()))
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
         for task, job in zip(tasks, jobs):
@@ -1228,6 +1371,11 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                     dossier["observations" if row["priceRole"]=="merchant-retail-ask" else "facts"].append(row)
             else:dossier[key].extend(rows)
             dossier["attempts"].extend(attempts)
+    if term and not photo and not any(a.get("sourceName") == "Exact catalog-ID search" for a in dossier["attempts"]):
+        exact_rows, exact_attempts = catalog_followup(dossier["observations"], dossier["attempts"], name, direction, clock, request_deadline)
+        for row in exact_rows:
+            dossier["observations" if row["priceRole"] == "merchant-retail-ask" else "facts"].append(row)
+        dossier["attempts"].extend(exact_attempts)
     dossier["facts"] = distinct_auction_facts(dossier["facts"])
     historic=[r for r in dossier["facts"] if r["priceRole"]=="historical-manufacturer-rrp"]
     if historic:

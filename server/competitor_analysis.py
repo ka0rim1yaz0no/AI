@@ -6,6 +6,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from delivered_offers import cash, current_offer
+from domestic_checkout_records import CHECKOUT_DELIVERED
 from open_prices import sku_key
 from resale_economics import BENCHMARK_NET, PRICE_PARITY_NET, PROJECTED_NET, available_delivered_orders
 from site_products import amount_key, boundary
@@ -168,6 +169,7 @@ def normalized_offer(row, checked):
             "shippingRecordUrl":None, "shippingRecordLocator":None, "taxTreatment":row.get("taxTreatment"),
             "couponConditions":row.get("couponConditions"), "sku":row.get("sku"), "variantId":row.get("variantId"),
             "alternativeBundle":alternate, "shippingTerms":row.get("shippingTerms"),
+            "evidenceMode":row.get("evidenceMode"),
             "variantQualifiers":{field:key(str(row[field])) for field in VARIANT_FIELDS if row.get(field) is not None},
             "orderQuantity":pack_of(row["quantity"]) if row.get("quantity") is not None else 1,
             "itemPriceRank":None, "deliveredPriceRank":None}
@@ -252,6 +254,23 @@ def sales_scope(offers, disputed):
 def listing_scope(offer):
     return (offer["recordUrl"], offer["recordLocator"], key(offer["seller"]), offer["country"], offer["currency"],
             key(offer["variantId"]) or variant_key(offer), key(offer["bundleKey"]), key(offer["condition"]), offer["packQuantity"])
+
+
+def checkout_listing_key(offer):
+    url = urlsplit(offer["recordUrl"])
+    return (url.hostname.removeprefix("www."), url.path.rstrip("/"), offer["country"], offer["currency"],
+            amount_key(offer["amount"]))
+
+
+def unique_checkout_offers(offers):
+    checkout = defaultdict(list)
+    for offer in offers:
+        if offer["evidenceMode"] == "reviewed-us-retail-quote":
+            checkout[checkout_listing_key(offer)].append(offer)
+    return [offer for offer in offers if offer["evidenceMode"] == "reviewed-us-retail-quote" or not any(
+        other["condition"] == offer["condition"] and offer["packQuantity"] in {None, other["packQuantity"]}
+        and shared_identity([offer, other]) for other in checkout.get(checkout_listing_key(offer), [])
+    )]
 
 
 def shared_identity(offers):
@@ -355,7 +374,8 @@ def comparison_groups(offers):
                           "Comparable published item prices. Some sellers did not publish availability.")
         else:
             comparison = "A seller ranking needs two independently priced offers for the same verified variant, market, condition and pack."
-        listed = sorted(members, key=lambda row: (row["itemPriceRank"] is None, row["itemPriceRank"] or 0,
+        listed = sorted(members, key=lambda row: (row["deliveredPriceRank"] is None, row["deliveredPriceRank"] or 0,
+                                                  row["itemPriceRank"] is None, row["itemPriceRank"] or 0,
                                                   amount_key(row["amount"]), key(row["seller"]))) if ranked_count >= 2 else members
         shipping_scopes = {key(row["shippingDestination"]) for row in listed}
         common_destination = first["shippingDestination"] if len(shipping_scopes) == 1 else None
@@ -384,13 +404,13 @@ def attach_competitor_analysis(report):
                 slot[amount] = offer
     disputed = [{"seller":next(iter(versions.values()))["seller"], "recordUrl":scope[0], "recordLocator":scope[1],
                  "amounts":[row["price"] for row in versions.values()]} for scope, versions in by_listing.items() if len(versions) > 1]
-    offers = [next(iter(versions.values())) for versions in by_listing.values() if len(versions) == 1]
+    offers = unique_checkout_offers([next(iter(versions.values())) for versions in by_listing.values() if len(versions) == 1])
     if not offers and not disputed and not report.get("competitorRequested"):
         return report
     shipping = [row for row in rows if row.get("priceRole") in SHIPPING_ROLES]
     route = report.get("direction")
     costs = available_delivered_orders(rows, route, checked) if route in {"CN_US", "US_CN"} else []
-    costs.extend(row for row in rows if row.get("priceRole") == "alternate-domestic-delivered-price" and
+    costs.extend(row for row in rows if row.get("priceRole") in {"alternate-domestic-delivered-price", CHECKOUT_DELIVERED} and
                  row.get("status") == "calculated" and row.get("calculationInputs") and current_offer(row, checked))
     profits = [row for row in rows if row.get("priceRole") in {PROJECTED_NET, BENCHMARK_NET, PRICE_PARITY_NET}]
     for row in offers:
@@ -399,13 +419,26 @@ def attach_competitor_analysis(report):
             bind_order_economics(row, costs, profits, checked)
     groups = comparison_groups(offers)
     benchmarks = [group for group in groups if group["bestOffer"]]
-    delivered_benchmarks = [group for group in groups if group["bestDeliveredOffer"]]
+    delivered_benchmarks = [group for group in groups if group["deliveredSellerCount"] >= 2]
     summary = sales_scope(offers, disputed)
     if len(delivered_benchmarks) == 1:
         group = delivered_benchmarks[0]
         best = group["bestDeliveredOffer"]
-        summary = (f"{best['seller']} has the lowest verified delivered price among {group['deliveredSellerCount']} comparable "
-                   f"sellers at {best['landedRecord']['value']} to {group['shippingDestination']}.")
+        destination = group["shippingDestination"]
+        if best:
+            summary = (f"{best['seller']} has the lowest verified delivered price among {group['deliveredSellerCount']} comparable "
+                       f"sellers at {best['landedRecord']['value']} to ZIP {destination}.")
+            promotions = [offer for offer in offers if offer.get("couponConditions") and offer.get("landedRecord")
+                          and offer.get("shippingDestination") == destination and offer["currency"] == best["currency"]
+                          and variant_key(offer) == variant_key(best) and shared_identity([offer, best])
+                          and amount_key(offer["landedRecord"]["amount"]) < amount_key(best["landedRecord"]["amount"])]
+            if len(promotions) == 1:
+                promo = promotions[0]
+                summary += f" {promo['seller']} quoted {promo['landedRecord']['value']} with its separate promotion."
+        else:
+            tied = [offer for offer in group["offers"] if offer["deliveredPriceRank"] == 1]
+            names = ", ".join(offer["seller"] for offer in tied)
+            summary = f"{names} tie for the lowest verified delivered price at {tied[0]['landedRecord']['value']} to ZIP {destination}."
     elif len(benchmarks) == 1:
         best = benchmarks[0]["bestOffer"]
         summary = (f"{best['seller']} has the lowest verified item price for {best['variant']} in the comparable "

@@ -368,6 +368,7 @@ def known_product_name(name):
     from beelle_offers import eligible_beelle_subject
     from checkout_merchants import eligible as checkout_product
     from completed_sale_records import known_reviewed_product
+    from domestic_checkout_records import checkout_product as domestic_checkout_product
     from duty_paid_merchants import eligible as china_direct_product
     from evidence_prices import CATALOG_BRAND, catalog_phrase, merchant_search_identity, specialist_sources
     from oshpark_shipping import eligible as oshpark_product
@@ -376,7 +377,7 @@ def known_product_name(name):
 
     if (checkout_product(name, "CN_US") or eligible_beelle_subject(name, "CN_US")
             or oshpark_product(name, "US_CN") or eligible_auction_subject(name, "CN_US")
-            or known_reviewed_product(name) or known_reviewed_import_product(name) or china_direct_product(name, "CN_US")
+            or known_reviewed_product(name) or known_reviewed_import_product(name) or domestic_checkout_product(name) or china_direct_product(name, "CN_US")
             or mana_pool_product(name, "CN_US")
             or merchant_search_identity(name)
             or any(eligible(name) for _,_,eligible,_ in specialist_sources())):

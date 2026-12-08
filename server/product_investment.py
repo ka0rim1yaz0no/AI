@@ -1231,6 +1231,12 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
             options["competitor"] = True
         dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
                                  order_text=query,**options)
+        from domestic_checkout_records import checkout_evidence
+
+        verified_checkout = checkout_evidence(product, route, as_of=stamp, quantity=q, order_text=query)
+        for field in ("observations", "facts", "attempts"):
+            if verified_checkout[field]:
+                dossier.setdefault(field, []).extend(verified_checkout[field])
         dossier["scope"]=scope
     state["dossier"]=dossier
     price_rows=dossier.get("observations",[])

@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import unittest
 from datetime import datetime, timezone
 from threading import Event
@@ -56,6 +57,68 @@ class NamedEvidence(unittest.TestCase):
 
         self.assertEqual(urls,[manufacturer,retailer,alias])
         self.assertEqual(failures,[interruption])
+
+    def test_name_search_pivots_to_a_verified_gtin_and_reopens_a_new_seller(self):
+        from test_site_crawl import Publisher, html
+
+        name = "Example Tools Cedar Wrench"
+        official = "https://first.example/products/cedar-wrench"
+        independent = "https://second.example/products/cedar-wrench-442"
+        wrong_pack = "https://third.example/products/cedar-wrench-pack"
+        gtin = "012345678905"
+
+        def fixture(url, title, barcode, amount):
+            product = {"@type":"Product", "name":title, "gtin12":barcode, "sku":"WT15", "url":url,
+                       "offers":{"@type":"Offer", "price":amount, "priceCurrency":"USD",
+                                 "itemCondition":"https://schema.org/NewCondition", "availability":"https://schema.org/InStock"}}
+            return html(title, '<script>Shopify.shop = "test.myshopify.com"; Shopify.country = "US";</script>'
+                        '<script type="application/ld+json">'+json.dumps(product)+'</script>')
+
+        pages = {"https://" + host + "/robots.txt":"User-agent: *\nAllow: /" for host in ("first.example", "second.example", "third.example")}
+        pages.update({official:fixture(official,name,gtin,"20.50"),
+                      independent:fixture(independent,"Cedar model WT15",gtin,"17.50"),
+                      wrong_pack:fixture(wrong_pack,"Cedar model WT15 six-pack","012345678912","12.00")})
+
+        def search(query, language, **options):
+            if "made-in-china" in query:
+                return []
+            if gtin in query:
+                self.assertIn("-site:first.example",query)
+                return [official, independent, wrong_pack]
+            return [official]
+
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}), patch("ebay_auto.configured",return_value=False), \
+             patch("evidence_prices.discover",side_effect=search), patch("site_crawl.pace"), \
+             patch("site_crawl.read_public",side_effect=Publisher(pages)):
+            result = ep.product_evidence({}, {"name":name,"kind":"user-named"}, "CN_US", competitor=True)
+        offers = [r for r in result["observations"] if r["priceRole"] == "merchant-retail-ask"]
+        self.assertEqual([(r["recordUrl"],r["amount"]) for r in offers],[(official,"20.50"),(independent,"17.50")],result["attempts"])
+        self.assertTrue(all(r["catalogIdentityEvidence"][0]["recordUrl"] == r["recordUrl"] for r in offers))
+        self.assertTrue(any(a["sourceName"] == "Exact catalog-ID search" for a in result["attempts"]))
+        self.assertFalse(any(r.get("priceRole") == "merchant-buyer-shipping" for r in result["facts"]))
+
+    def test_pivot_requires_current_same_page_ids_and_an_exact_model_package(self):
+        stamp = ep.now()
+        url = "https://seller.example/products/wrench"
+        seed = {"priceRole":"merchant-retail-ask", "status":"sourced", "recordUrl":url, "recordLocator":"offers.price",
+                "checkedAt":stamp, "variant":"Example Cedar WT15 with Case", "brand":"Example", "mpn":"WT15", "packQuantity":1}
+        proof = [{"field":field,"value":value,"recordUrl":url,"recordLocator":"Product."+field,"checkedAt":stamp}
+                 for field,value in (("brand","Example"),("mpn","WT15"))]
+        row = {**seed,"catalogIdentityEvidence":proof}
+        clock = ep.boundary(stamp)
+        self.assertIsNone(ep.verified_catalog_identity([seed],clock))
+        self.assertIsNone(ep.verified_catalog_identity([{**row,"recordUrl":"https://other.example/products/wrench"}],clock))
+        with patch("evidence_prices.discover") as search:
+            self.assertEqual(ep.catalog_followup([row],[],"Example Cedar WT15","CN_US",clock,time.monotonic()),([],[]))
+            search.assert_not_called()
+        kind,value,_,_ = ep.verified_catalog_identity([row],clock)
+        self.assertTrue(ep.same_catalog_offer({**row,"variant":"WT15 Example Cedar with Case"},row,kind,value))
+        self.assertFalse(ep.same_catalog_offer({**row,"variant":"Example Cedar WT15 without Case"},row,kind,value))
+        self.assertFalse(ep.same_catalog_offer({**row,"packQuantity":2},row,kind,value))
+        barcode = "012345678905"
+        same_barcode = {**row,"gtin":barcode,"variant":"Example Cedar WT15 black with Case"}
+        self.assertFalse(ep.same_catalog_offer({**same_barcode,"variant":"Example Cedar WT15 red with Case"},
+                                               same_barcode,"gtin","00"+barcode))
 
     def test_same_auction_keeps_verified_original_and_separate_amounts(self):
         from ux_auction_export import EXPORT, HAMMER, REFERENCE
