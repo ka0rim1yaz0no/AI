@@ -14,6 +14,7 @@ BENCHMARK_POSTAGE = "benchmark-domestic-fulfillment"
 BENCHMARK_CEILING = "benchmark-landed-cost-ceiling"
 BENCHMARK_NET = "benchmark-one-unit-net"
 BENCHMARK_RESALE_FLOOR = "benchmark-resale-floor-after-fees"
+PRICE_PARITY_NET = "benchmark-price-parity-net"
 ALTERNATE_PROCEEDS = "alternate-marketplace-net-proceeds"
 AUCTION_PRICE_BASIS = "government auction hammer price"
 SALE_WINDOW_DAYS = 90
@@ -336,6 +337,18 @@ def delivered_resale_floor(report, rows, as_of, schedule, target):
                             "conditions":parcel_scope, "calculationInputs":weight_proof})
         proof = [*offer["calculationInputs"], *components(schedule), *tax_record,
                  *(components(rate) if rate else []), *(weight_proof if rate else [])]
+        if zone == 1:
+            parity_fee = scheduled_fee(scoped, sale_basis=acquisition, order_total=acquisition)
+            if parity_fee is not None:
+                price_at_parity = cash("USD", acquisition)
+                net = -parity_fee - postage
+                figures.append({**offer, "label":f"Modeled net at a {price_at_parity} resale price",
+                                "priceRole":PRICE_PARITY_NET, "amount":str(net), "value":cash("USD", net),
+                                "marketBasis":"Resale at landed-cost parity · illustrative",
+                                "acquisitionRecordUrl":offer["recordUrl"], "acquisitionRecordLocator":offer["recordLocator"],
+                                "formula":f"{price_at_parity} resale − {price_at_parity} landed − {cash('USD', parity_fee)} eBay fee − {cash('USD', postage)} US postage = {cash('USD', net)}",
+                                "conditions":f"The resale price is set equal to this offer’s landed cost for illustration. A completed sale at that price is unconfirmed. {tax_scope} {parcel_scope}",
+                                "calculationInputs":proof[:]})
         if target:
             proof.append({"label":"Your target margin", "value":f"{target:f}%", "unit":"% of item revenue",
                           "status":"user-provided", "recordLocator":"Scenario input · target margin"})

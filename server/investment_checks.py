@@ -38,7 +38,7 @@ UPFRONT_FIELDS = {"quantity", "unitPrice", "fx", "freight", "insurance", "entryC
 
 def market_offer(row, records, currency, markets, as_of, *, allow_unscoped_usd=False):
     """Verify the dated offer basis for an illustrative resale scenario."""
-    if row.get("crossBorderOffer"):
+    if row.get("crossBorderOffer") or row.get("alternativeBundle"):
         return None
     role = row.get("priceRole")
     catalog = role == "county-catalog-price"

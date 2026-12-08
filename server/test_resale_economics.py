@@ -4,7 +4,7 @@ from unittest.mock import patch
 from marketplace_fee_sources import observations
 from resale_economics import (
     ALTERNATE_PROCEEDS, BENCHMARK_CEILING, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE, BENCHMARK_RESALE_FLOOR,
-    COMPLETED_SPREAD, PROJECTED_NET,
+    COMPLETED_SPREAD, PRICE_PARITY_NET, PROJECTED_NET,
     TRANSACTION_FEE, add_completed_resale, add_public_resale_scenario,
 )
 
@@ -133,6 +133,10 @@ class ResaleEconomics(unittest.TestCase):
         self.assertIn("USD 11.14 eBay fee", floors[1]["formula"])
         self.assertIn("comparabl", floors[8]["conditions"])
         self.assertEqual(len([row for row in rows if row["priceRole"] == BENCHMARK_POSTAGE]), 2)
+        parity = next(row for row in rows if row["priceRole"] == PRICE_PARITY_NET)
+        self.assertEqual(parity["value"], "USD -18.31")
+        self.assertIn("USD 8.26 eBay fee", parity["formula"])
+        self.assertNotIn("65.00", parity["formula"])
         self.assertFalse(any(row["priceRole"] == BENCHMARK_NET for row in rows))
         self.assertNotIn(BENCHMARK_NET, self.benchmark(landed, {**other, "priceRole":"marketplace-completed-sale"}))
 

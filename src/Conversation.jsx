@@ -404,7 +404,8 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
           {!focused && <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>}
           {!focused && turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis} expanded/>}
           <ProductDataTable report={turn.result}/>
-          {!focused && !turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis}/>}
+          {!focused && !turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis}
+            expanded={turn.result.competitorAnalysis?.sellerCount > 1}/>}
           {!focused && <details className="product-data-details"><summary>Analysis details and source checks</summary>
             <SavedAnswer report={turn.result}/>
             <InvestmentEvidence report={turn.result}/>

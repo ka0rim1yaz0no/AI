@@ -108,7 +108,8 @@ def openelab_standard_kit():
              "calculationInputs": components(goods, freight, clearance, tax),
              "postageScenarioWeightLb":"1", "postageScenarioEvidence":comparable_packages}
     return {**common, "_aliases": ("FNIRSI HS-02A", "FNIRSI HS02A", "FNIRSI HS-02A soldering iron", "FNIRSI HS-02A soldering iron kit",
-                                    "FNIRSI HS02A soldering pen", "FNIRSI HS-02A 100W USB-C Soldering Iron with C2C Cable & Storage Bag"),
+                                    "FNIRSI HS-02A kit", "FNIRSI HS02A kit", "FNIRSI HS02A soldering pen",
+                                    "FNIRSI HS-02A 100W USB-C Soldering Iron with C2C Cable & Storage Bag"),
             "rows": (goods, freight, clearance, total)}
 
 

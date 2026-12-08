@@ -5,6 +5,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from delivered_offers import cash, current_offer
+from resale_economics import BENCHMARK_NET, PRICE_PARITY_NET, PROJECTED_NET, available_delivered_orders
 from site_products import amount_key, boundary
 
 
@@ -28,7 +29,7 @@ MARKETS = {"US":("United States", "us", "usa", "united states", "美国"),
            "DE":("Germany", "de", "germany"), "FR":("France", "fr", "france"),
            "EU":("European Union", "eu", "european union"), "TW":("Taiwan", "tw", "taiwan")}
 ASK_ROLES = {"merchant-retail-ask", "china-seller-ask", "us-source-retail-ask", "county-retail-ask"}
-SHIPPING_ROLES = {"merchant-buyer-shipping", "exact-international-freight", "china-domestic-shipping"}
+SHIPPING_ROLES = {"merchant-buyer-shipping", "exact-international-freight", "china-domestic-shipping", "alternate-seller-shipping-rate"}
 UNVERIFIED = {"unverified", "conflicting", "disputed", "expired", "future", "stale", "historical", "outdated"}
 MARKETPLACE_HOST = re.compile(r"(?:^|\.)(?:ebay|amazon|aliexpress|mercari|etsy|walmart|taobao|tmall|jd|made-in-china)\.", re.I)
 CONDITION_NAMES = {"newcondition":"New", "new":"New", "brand new":"New", "usedcondition":"Used", "used":"Used",
@@ -105,7 +106,9 @@ def seller_of(row, host):
 
 def normalized_offer(row, checked):
     role = row.get("priceRole")
-    if role not in ASK_ROLES and (role != "ebay-browse-observation" or row.get("label") != "Asking price"):
+    alternate = role == "merchant-comparable-ask" and row.get("alternativeBundle") is True
+    if (role not in ASK_ROLES and not alternate and
+            (role != "ebay-browse-observation" or row.get("label") != "Asking price")):
         return None
     if (row.get("status") != "sourced" or (row.get("quality") or {}).get("status") in UNVERIFIED
             or row.get("disputed") or not current_offer(row, checked) or not text(row.get("recordLocator"))):
@@ -129,7 +132,8 @@ def normalized_offer(row, checked):
             "shippingOrigin":row.get("shippingOrigin"), "shipsFromCountry":row.get("shipsFromCountry"),
             "brand":row.get("brand"), "mpn":row.get("mpn"), "gtin":row.get("gtin"), "bundleKey":row.get("bundleKey"),
             "shippingRecordUrl":None, "shippingRecordLocator":None, "taxTreatment":row.get("taxTreatment"),
-            "couponConditions":row.get("couponConditions"), "sku":row.get("sku"), "variantId":row.get("variantId")}
+            "couponConditions":row.get("couponConditions"), "sku":row.get("sku"), "variantId":row.get("variantId"),
+            "alternativeBundle":alternate, "shippingTerms":row.get("shippingTerms")}
 
 
 def bind_shipping(offer, candidates, checked):
@@ -160,12 +164,40 @@ def bind_shipping(offer, candidates, checked):
                 offer[field] = row[field]
 
 
+def bind_order_economics(offer, costs, profits, checked):
+    from import_decision import exact_amount
+
+    if offer["packQuantity"] != 1 or not offer["country"]:
+        return
+    candidates = [cost for cost in costs if cost.get("currency") == offer["currency"] and cost.get("country") == offer["country"]
+                  and (cost.get("priceRole") == "alternate-domestic-delivered-price") == offer["alternativeBundle"]
+                  and key(cost.get("bundleKey")) == key(offer["bundleKey"])
+                  and key(cost.get("variant")) == key(offer["variant"])
+                  and any((source.get("recordUrl"), source.get("recordLocator"), source.get("value")) ==
+                          (offer["recordUrl"], offer["recordLocator"], offer["price"])
+                          for source in cost["calculationInputs"])]
+    if len(candidates) != 1:
+        return
+    cost = candidates[0]
+    scoped = [(role, row) for role in (PROJECTED_NET, BENCHMARK_NET, PRICE_PARITY_NET) for row in profits
+              if row.get("priceRole") == role and row.get("currency") == offer["currency"]
+              and row.get("status") == "calculated" and row.get("calculationInputs")
+              and exact_amount(row, checked)
+              and (row.get("acquisitionRecordUrl"), row.get("acquisitionRecordLocator")) ==
+              (cost["recordUrl"], cost["recordLocator"])]
+    offer["landedRecord"] = cost
+    if scoped and not offer["alternativeBundle"]:
+        role, best = scoped[0]
+        if len({row.get("amount") for kind, row in scoped if kind == role}) == 1:
+            offer["netRecord"] = best
+
+
 def comparison_key(row):
     variant, condition, quantity = key(row["variant"]), key(row["condition"]), row["packQuantity"]
     if not row["country"] or not condition or quantity is None:
         return None
     return (row["currency"], row["country"], variant, condition, quantity, key(row.get("bundleKey")),
-            key(row.get("taxTreatment")), key(row.get("couponConditions")))
+            key(row.get("taxTreatment")), key(row.get("couponConditions")), row["alternativeBundle"])
 
 
 def sales_scope(offers, disputed):
@@ -234,8 +266,15 @@ def attach_competitor_analysis(report):
     if not offers and not disputed and not report.get("competitorRequested"):
         return report
     shipping = [row for row in rows if row.get("priceRole") in SHIPPING_ROLES]
+    route = report.get("direction")
+    costs = available_delivered_orders(rows, route, checked) if route in {"CN_US", "US_CN"} else []
+    costs.extend(row for row in rows if row.get("priceRole") == "alternate-domestic-delivered-price" and
+                 row.get("status") == "calculated" and row.get("calculationInputs") and current_offer(row, checked))
+    profits = [row for row in rows if row.get("priceRole") in {PROJECTED_NET, BENCHMARK_NET, PRICE_PARITY_NET}]
     for row in offers:
         bind_shipping(row, shipping, checked)
+        if report.get("economicInputs", {}).get("quantity") == 1:
+            bind_order_economics(row, costs, profits, checked)
     groups = comparison_groups(offers)
     benchmarks = [group for group in groups if group["bestOffer"]]
     summary = sales_scope(offers, disputed)
@@ -244,5 +283,6 @@ def attach_competitor_analysis(report):
         summary = (f"{best['seller']} has the lowest verified item price for {best['variant']} in the comparable "
                    f"{best['market']} offers at {best['price']}. Confirm shipping to your destination before comparing delivered prices.")
     report["competitorAnalysis"] = {"subject":report.get("description") or report.get("title"), "asOf":report["checkedAt"],
+                                    "sellerCount":len({key(offer["seller"]) for offer in offers}),
                                     "summary":summary, "currencyGroups":groups, "conflicts":disputed}
     return report

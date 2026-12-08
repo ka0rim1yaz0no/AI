@@ -64,6 +64,25 @@ class CompetitorAnalysisTests(unittest.TestCase):
         self.assertEqual(row["shippingDestination"], "97201")
         self.assertEqual(row["shippingRecordUrl"], "https://openelab.com/pages/shipping-order")
 
+    def test_binds_delivered_and_modeled_net_only_to_the_same_listing(self):
+        from reviewed_offer_records import openelab_standard_kit
+        from resale_economics import PRICE_PARITY_NET
+
+        goods, freight, duties, delivered = openelab_standard_kit()["rows"]
+        alternative = {**goods, "priceRole":"merchant-comparable-ask", "alternativeBundle":True,
+                       "bundleKey":"different-bundle", "seller":"Alternate", "recordUrl":"https://alternate.example/product/iron"}
+        modeled = {**delivered, "priceRole":PRICE_PARITY_NET, "amount":"-18.31", "value":"USD -18.31",
+                   "acquisitionRecordUrl":delivered["recordUrl"], "acquisitionRecordLocator":delivered["recordLocator"]}
+        result = {"title":"FNIRSI HS-02A kit", "direction":"CN_US", "checkedAt":STAMP,
+                  "economicInputs":{"quantity":1}, "sections":[{"items":[goods, freight, duties, delivered, alternative, modeled]}]}
+        analysis = attach_competitor_analysis(result)["competitorAnalysis"]
+        self.assertEqual(analysis["sellerCount"], 2)
+        primary, other = (group["offers"][0] for group in analysis["currencyGroups"])
+        self.assertEqual(primary["landedRecord"]["value"], "USD 57.79")
+        self.assertEqual(primary["netRecord"]["value"], "USD -18.31")
+        self.assertNotIn("landedRecord", other)
+        self.assertNotIn("netRecord", other)
+
     def test_incomplete_other_market_currency_condition_or_pack_cannot_rank(self):
         first = offer()
         others = [offer("Unpublished", "58", "b", country=None, market="Unknown"), offer("China Seller", "432", "c", country="CN", currency="CNY"),

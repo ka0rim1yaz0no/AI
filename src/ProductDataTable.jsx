@@ -42,6 +42,7 @@ const priceRoles = new Map([
   ['marketplace-completed-sale-fee', 'sellingFees'], ['benchmark-marketplace-fee', 'sellingFees'],
   ['benchmark-domestic-fulfillment', 'outbound'], ['benchmark-landed-cost-ceiling', 'landed'],
   ['benchmark-one-unit-net', 'profit'], ['benchmark-resale-floor-after-fees', 'profit'],
+  ['benchmark-price-parity-net', 'profit'],
   ['alternate-marketplace-net-proceeds', 'profit'],
   ['merchant-price-and-international-delivery', 'landed'],
   ['published-freight-shortfall', 'profit'],

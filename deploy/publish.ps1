@@ -26,6 +26,7 @@ try {
         'server/automatic_economics.py', 'server/import_decision.py', 'server/delivered_offers.py', 'server/resale_economics.py', 'server/marketplace_fee_sources.py', 'server/auction_sale_sources.py',
         'server/completed_sale_records.py', 'server/duty_paid_merchants.py', 'server/reviewed_offer_records.py', 'server/mana_pool_sales.py', 'server/pango_sales.py',
         'server/ux_auction_export.py', 'server/tool_resale_records.py', 'server/cameraworth_sales.py', 'server/competitor_analysis.py',
+        'server/equipment_seller_catalog.py',
         'server/checkout_merchants.py', 'server/beelle_offers.py', 'server/oshpark_shipping.py', 'server/postal_rates.py', 'server/sf_rates.py', 'server/dhl_rates.py',
         'server/us_excise.py', 'server/cn_commercial.py', 'server/oxo_us_tariff.py', 'server/hardware_supply.py',
         'server/alternate_sellers.py', 'server/record_math.py',
