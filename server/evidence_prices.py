@@ -754,7 +754,7 @@ def specialist_sources():
     )
 
 
-def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False):
+def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False,*,order_text=""):
     """Check current records and preserve each claim's role and exact opened source."""
     previous=previous or {}
     name=subject_name(subject).strip()
@@ -782,9 +782,24 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     def merchant_task(url):
         return urlsplit(url).hostname,url,"merchant",lambda:(destination_observations(merchant_record(url,name,direction),direction),[])
 
+    from checkout_merchants import eligible as checkout_eligible, lookup_public_merchant_offer
+    from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
+
+    def checkout_records():
+        offer = lookup_public_merchant_offer(checkout_subject, direction, as_of=stamp, order_text=order_text) or {}
+        records = offer.get("rows", [])
+        delivery = bind_delivery(records, direction)
+        prices = [{**row, "crossBorderOffer": True, "displayOnly": True, "useForCost": False}
+                  for row in records if row.get("priceRole") == "merchant-retail-ask"]
+        return [*prices, *delivery], offer.get("attempts", [])
+
     deadline=time.monotonic()+9
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
+    checkout_subject = next((candidate for candidate in original_product_urls(previous, name)
+                             if checkout_eligible(candidate, direction)), name)
+    if checkout_eligible(checkout_subject, direction):
+        tasks.insert(0, ("Published seller delivery", None, "merchant", checkout_records))
     import hardware_supply
     hardware=hardware_supply.eligible(name)
     if hardware:
@@ -975,6 +990,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             dossier["summary"].append(f"At {prior_offer['checkedAt']}, XTECHZ+ displayed {prior_offer['value']} for {prior_offer['variant']}. The latest check could not reconfirm that offer or stock.")
     for row in [r for r in dossier["facts"] if r["priceRole"]=="us-source-retail-ask"][:2]:
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} lists {row['variant']} at {row['value']} in the US retail market. This is a sourcing reference for the USA → China route.")
+    for row in [r for r in dossier["facts"] if r["priceRole"] in (DELIVERED, BEFORE_DUTIES)][:2]:
+        dossier["summary"].append(f"{row['label']} is {row['value']} for one {row['variant']}. {row['conditions']}")
     grocery=[row for row in dossier["facts"] if row["priceRole"] in ("open-prices-receipt","open-prices-shelf-tag")]
     for row in grocery[:2]:
         kind="receipt" if row["priceRole"]=="open-prices-receipt" else "shelf tag"
@@ -1017,7 +1034,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["summary"].append("A merchant published conflicting figures for the same scope. The report shows both records for review.")
     if dossier["attempts"]:
         gaps=[]
-        if not delivery and not any(row["label"].startswith("Buyer shipping") for row in browse):gaps.append("buyer shipping")
+        if not delivery and not any(row["label"].startswith("Buyer shipping") for row in browse):gaps.append("resale buyer shipping")
         if not sold and not county_sales and not fleet_count:gaps.append("dated product-level sold count")
         if gaps:dossier["summary"].append("The sources checked did not establish "+" or ".join(gaps)+".")
     return dossier

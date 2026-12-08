@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from delivered_offers import DELIVERED, FREIGHT, PREPAID, SPREAD, add_delivered_spread
+from delivered_offers import BEFORE_DUTIES, DELIVERED, FREIGHT, PREPAID, SPREAD, add_delivered_spread, bind_delivery
 from evidence_prices import merchant_record
 from sources import now
 from test_site_crawl import Publisher, SHOP, html
@@ -12,9 +12,26 @@ from test_site_crawl import Publisher, SHOP, html
 URL = SHOP + "/products/larch-travel-mug"
 NAME = "Larch Travel Mug"
 TERMS = "All import duties, taxes, and customs clearance fees are included."
+POLICY = SHOP + "/pages/shipping-policy"
+PAYMENT_TERMS = SHOP + "/policies/terms-of-service"
+US_PREPAID = "Duties: to US addresses, import duties and customs fees are prepaid (DDP), so nothing is charged at your door."
 
 
 class PublishedDeliveredOffers(unittest.TestCase):
+    def split_offer(self):
+        stamp = now()
+        known = {"seller":"Larch Supply", "sourceName":"Larch Supply", "status":"sourced", "checkedAt":stamp,
+                 "variantId":"50419237847397", "variant":NAME, "currency":"USD"}
+        price = {**known, "priceRole":"merchant-retail-ask", "availabilityStatus":"reported-available", "recordUrl":URL,
+                 "recordLocator":"Product.offers.price", "value":"USD 140.80", "amount":"140.80"}
+        shipping = {**known, "priceRole":"merchant-buyer-shipping", "offerAvailability":"reported-available", "recordUrl":POLICY,
+                    "recordLocator":"US Shipping table > standard rate", "shippingOption":"US Standard DDP",
+                    "amount":"7.95", "value":"USD 7.95", "offerRecordLocator":"Product.offers", "offerRecordUrl":URL,
+                    "quantity":1, "shipsFromCountry":"CN", "country":"US", "destinationRegion":"Contiguous United States",
+                    "shippingTerms":"DDP", "importCoverage":{"recordUrl":POLICY, "recordLocator":"US prepaid duties sentence",
+                                                                "conditions":US_PREPAID, "checkedAt":stamp}}
+        return price,shipping
+
     def fetch(self, direction="US_CN", **updates):
         origin, target = ("US", "CN") if direction == "US_CN" else ("CN", "US")
         currency = "CNY" if target == "CN" else "USD"
@@ -69,3 +86,37 @@ class PublishedDeliveredOffers(unittest.TestCase):
                         {"validForMemberTier":{"@type":"MemberProgramTier","name":"Gold"}}):
             with self.subTest(changes=changes):
                 self.assertFalse(any(r["priceRole"]==DELIVERED for r in self.fetch(**changes)))
+
+    def test_split_seller_policy_and_public_variant_id_show_delivered_price(self):
+        price,shipping = self.split_offer()
+        freight, taxes, total = bind_delivery([price,shipping],"CN_US")
+        self.assertEqual((freight["priceRole"],taxes["priceRole"],total["priceRole"]),(FREIGHT,PREPAID,DELIVERED))
+        self.assertEqual((freight["recordUrl"],taxes["recordUrl"],total["value"]),(POLICY,POLICY,"USD 148.75"))
+        self.assertEqual(taxes["recordLocator"],"US prepaid duties sentence")
+        self.assertIsNone(taxes["amount"])
+        self.assertIn("before any local sales tax",total["conditions"])
+        self.assertEqual([term["recordUrl"] for term in total["calculationInputs"]],[URL,POLICY,POLICY])
+
+    def test_conflicting_seller_terms_remain_visible_and_block_certified_total(self):
+        price,shipping = self.split_offer()
+        shipping["importConflict"] = {"recordUrl":PAYMENT_TERMS, "recordLocator":"§4 Pricing and Payment",
+                                     "conditions":"The buyer must pay applicable import duties and taxes.", "checkedAt":now()}
+        freight, subtotal = bind_delivery([price,shipping],"CN_US")
+        self.assertEqual((freight["priceRole"],subtotal["priceRole"]),(FREIGHT,BEFORE_DUTIES))
+        self.assertIn("disagree",subtotal["conditions"])
+        self.assertEqual(subtotal["calculationInputs"][-1]["recordUrl"],PAYMENT_TERMS)
+
+    def test_split_policy_with_same_seller_needs_exact_fresh_variant_and_region(self):
+        price,shipping = self.split_offer()
+        for changed in ({"offerRecordUrl":"https://other.example/products/example"}, {"seller":"Other Store"},
+                        {"variantId":"999"}, {"quantity":True}, {"quantity":2}, {"checkedAt":"2020-01-01"},
+                        {"expiresAt":"2020-01-01"}, {"currency":"CNY"}, {"recordLocator":""}):
+            with self.subTest(changed=changed):
+                self.assertEqual(bind_delivery([price,{**shipping,**changed}],"CN_US"),[])
+        for changed in ({"destinationRegion":""}, {"shippingTerms":"DDU"}, {"deliveryDescription":"Import taxes not included."},
+                        {"importCoverage":{**shipping["importCoverage"],"recordUrl":"https://other.example/policy"}},
+                        {"importCoverage":{**shipping["importCoverage"],"checkedAt":"2020-01-01"}},
+                        {"importCoverage":{**shipping["importCoverage"],"conditions":"DDP delivery - no additional tariffs"}}):
+            with self.subTest(changed=changed):
+                rows = bind_delivery([price,{**shipping,**changed}],"CN_US")
+                self.assertEqual([row["priceRole"] for row in rows],[FREIGHT,BEFORE_DUTIES])

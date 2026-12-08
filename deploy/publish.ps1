@@ -23,7 +23,7 @@ try {
         'server/app.py', 'server/chat_history.py', 'server/conversation.py', 'server/directory.py',
         'server/evidence.py', 'server/source_quality.py', 'server/reference_checks.py', 'server/research.py',
         'server/product_grounding.py', 'server/product_investment.py', 'server/evidence_prices.py', 'server/investment_checks.py',
-        'server/automatic_economics.py', 'server/delivered_offers.py', 'server/postal_rates.py', 'server/sf_rates.py', 'server/dhl_rates.py',
+        'server/automatic_economics.py', 'server/delivered_offers.py', 'server/checkout_merchants.py', 'server/postal_rates.py', 'server/sf_rates.py', 'server/dhl_rates.py',
         'server/us_excise.py', 'server/cn_commercial.py', 'server/oxo_us_tariff.py', 'server/hardware_supply.py',
         'server/alternate_sellers.py', 'server/record_math.py',
         'server/marketplace.py', 'server/ebay_listings.py', 'server/ebay_bestsellers.py', 'server/ebay_auto.py', 'server/manufacturer_releases.py',

@@ -1025,7 +1025,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         context={**(previous or {}),"direction":route,"productCandidates":[product]}
         if context.get("websiteScan") and not any(identity(r.get("name"))==identity(name) for r in context["websiteScan"].get("products",[])):
             context.pop("websiteScan")
-        dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh)
+        dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
+                                 order_text=payload.get("query", ""))
     state["dossier"]=dossier
     price_rows=dossier.get("observations",[])
     if dossier.get("facts"):sections.append({"title":"Product and market evidence","items":dossier["facts"]})

@@ -8,6 +8,7 @@ from site_products import amount_key, boundary
 
 PARTIAL = "Published-cost subtotal"
 MINIMUM = "Resale needed to cover these costs"
+DELIVERED_MINIMUM = "Resale needed to recover the delivered purchase"
 POSTAGE = "USPS published small-parcel postage benchmark"
 EXCISE = "us-distilled-spirits-excise"
 FREIGHT_SHORTFALL = "Published freight alone exceeds the resale price"
@@ -44,10 +45,23 @@ def add_published_costs(report):
         return report
     sections = report["sections"]
     rows = [row for section in sections for row in section["items"]]
-    if quantity == 1 and any(row.get("priceRole") in {"merchant-delivered-landed-cost", "merchant-price-and-international-delivery"}
-           and row.get("route") == report["direction"]
-           and row.get("status") == "calculated" and recent(row, checked) for row in rows):
-        return report
+    if quantity == 1:
+        delivered_offers = [row for row in rows if row.get("priceRole") in {
+            "merchant-delivered-landed-cost", "merchant-price-and-international-delivery"}
+            and row.get("route") == report["direction"] and row.get("status") == "calculated" and recent(row, checked)]
+        if delivered_offers:
+            if state.get("goal") != "landed-cost":
+                thresholds = []
+                for row in delivered_offers:
+                    if row["priceRole"] != "merchant-delivered-landed-cost":
+                        continue
+                    thresholds.append({**row, "label": DELIVERED_MINIMUM, "priceRole": "published-cost-resale-floor",
+                                       "unit": row["currency"] + " per unit sold", "displayOnly": True, "useForCost": False,
+                                       "formula": f"{row['value']} delivered purchase ÷ 1 unit sold = {row['value']} per unit",
+                                       "conditions": row["conditions"] + " This is the minimum resale before selling fees, outbound fulfillment and any local sales tax."})
+                if thresholds:
+                    sections.append({"title": "Delivered purchase and resale threshold", "items": thresholds})
+            return report
     parts = []
     included = []
 

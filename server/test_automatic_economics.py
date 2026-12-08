@@ -1,6 +1,6 @@
 import unittest
 
-from automatic_economics import add_freight_screen, add_published_costs, EXCISE, FREIGHT_SHORTFALL, MINIMUM, PARTIAL, POSTAGE
+from automatic_economics import add_freight_screen, add_published_costs, DELIVERED_MINIMUM, EXCISE, FREIGHT_SHORTFALL, MINIMUM, PARTIAL, POSTAGE
 
 
 CHECKED = "2026-12-08T08:00:00+00:00"
@@ -20,6 +20,21 @@ def report(direction, *rows, quantity=1, **fields):
 
 
 class AutomaticEconomicsTests(unittest.TestCase):
+    def test_delivered_purchase_adds_a_resale_threshold_without_filling_profit(self):
+        goods = record("Retail offer", "140.80")
+        delivery = record("Delivery", "7.95")
+        cost = record("Seller delivered price", "148.75", "calculated", priceRole="merchant-delivered-landed-cost",
+                      route="CN_US", conditions="Import charges included.", calculationInputs=[goods, delivery])
+        case = add_published_costs(report("CN_US", cost))
+        threshold, = case["sections"][-1]["items"]
+        self.assertEqual((threshold["label"], threshold["value"]), (DELIVERED_MINIMUM, "USD 148.75"))
+        self.assertEqual(threshold["calculationInputs"], [goods, delivery])
+        self.assertIn("before selling fees", threshold["conditions"])
+        self.assertEqual(case["economicInputs"], {"quantity": 1})
+        before_import = {**cost, "priceRole": "merchant-price-and-international-delivery"}
+        for other in (report("CN_US", before_import), report("US_CN", cost), report("CN_US", cost, quantity=2)):
+            self.assertEqual(len(add_published_costs(other)["sections"]), 1)
+
     def test_published_parcel_is_conditional_and_keeps_both_exact_sources(self):
         price = record("US retail asking price", "15.95", priceRole="us-source-retail-ask", country="US")
         freight = record(POSTAGE, "22.40", quantity="1 parcel")

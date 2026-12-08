@@ -1,8 +1,10 @@
 """Bind public international delivery charges to the exact priced offer."""
 from decimal import Decimal
 import re
+from urllib.parse import urlsplit
 
 from site_products import amount_key, boundary
+from sources import now
 
 
 FREIGHT = "exact-international-freight"
@@ -12,13 +14,14 @@ BEFORE_DUTIES = "merchant-price-and-international-delivery"
 SPREAD = "merchant-delivered-gross-spread"
 ROUTES = {"CN_US": ("CN", "US"), "US_CN": ("US", "CN")}
 DDP = re.compile(r"\b(?:DDP|Delivered Duty Paid)\b", re.I)
-BUYER_EXCEPTION = re.compile(r"\b(?:excluded|unpaid|may apply|may be charged|additional fees apply|"
-                             r"personal use|customs deposit|no resale|excludes|except|unless|pay on delivery|D[AU]P|"
+BUYER_EXCEPTION = re.compile(r"\b(?:excluded|unpaid|not (?:covered|included|prepaid)|may apply|may be charged|additional fees apply|"
+                             r"personal use|customs deposit|no resale|excludes|except|unless|pay on delivery|DAP|DDU|DPU|"
                              r"buyer (?:pays|is responsible|must pay)|[A-Z]{3} at checkout)\b", re.I)
 SELLER_PAID = re.compile(r"(?:all import duties,? (?:and )?(?:applicable )?taxes,? and (?:customs )?"
                          r"(?:clearance|brokerage) (?:fees|charges) (?:are )?(?:included|paid by the seller)|"
                          r"no (?:additional )?(?:import )?duties,? (?:and )?taxes,? (?:or|and) (?:customs )?"
                          r"(?:clearance|brokerage) (?:fees|charges) (?:are )?(?:due|payable) on delivery)", re.I)
+PREPAID_AT_DOOR = re.compile(r"\bto US addresses, import duties and customs fees are prepaid \(DDP\), so nothing is charged at your door\b", re.I)
 FIELDS = ("label", "value", "sourceName", "status", "recordUrl", "recordLocator", "checkedAt", "effectiveDate",
           "observationDate", "currency", "unit", "country", "variant", "quantity", "conditions")
 
@@ -36,30 +39,75 @@ def fresh(row, as_of):
     observed = boundary(row.get("checkedAt"))
     if not observed or not -300 <= (as_of - observed).total_seconds() <= 86400:
         return False
-    for key in ("effectiveDate", "expiresAt"):
+    for key in ("effectiveDate", "expiresAt", "priceValidUntil", "validUntil"):
         if value := row.get(key):
-            date = boundary(value, end=key == "expiresAt")
-            if not date or (date < as_of if key == "expiresAt" else date > as_of):
+            expires = key != "effectiveDate"
+            date = boundary(value, end=expires)
+            if not date or (date < as_of if expires else date > as_of):
                 return False
     return True
 
 
+def same_publisher(left, right):
+    try:
+        first, second = urlsplit(left or ""), urlsplit(right or "")
+        return (first.scheme == second.scheme == "https" and first.hostname and second.hostname
+                and first.hostname.removeprefix("www.") == second.hostname.removeprefix("www."))
+    except (TypeError, ValueError):
+        return False
+
+
+def import_coverage(shipping, price, as_of):
+    """Only accept a distinct policy when the exact service cites that seller's scope."""
+    coverage = shipping.get("importCoverage") or {}
+    if not isinstance(coverage, dict):
+        return None
+    description = shipping.get("deliveryDescription") or ""
+    documented = coverage.get("conditions") or ""
+    terms = shipping.get("shippingTerms") or ""
+    if (shipping.get("importConflict") or not DDP.search(terms) or BUYER_EXCEPTION.search(terms+" "+description+" "+documented)
+            or not (SELLER_PAID.search(description+" "+documented)
+                    or coverage and shipping.get("country")=="US" and PREPAID_AT_DOOR.search(documented))):
+        return None
+    if coverage and (not coverage.get("recordLocator") or not fresh(coverage,as_of)
+                     or not same_publisher(coverage.get("recordUrl"), price.get("recordUrl"))
+                     or not documented):
+        return None
+    if coverage:
+        return {key:coverage[key] for key in ("recordUrl", "recordLocator", "checkedAt", "conditions")}
+    if shipping["recordUrl"] == price["recordUrl"]:
+        return {"recordUrl":shipping["recordUrl"], "recordLocator":shipping["shippingOption"]+".description and shipping label",
+                "checkedAt":shipping["checkedAt"], "conditions":description}
+    return None
+
+
 def bind_delivery(records, direction):
     origin, target = ROUTES[direction]
+    as_of = boundary(now())
     result = []
     for shipping in records:
+        identity_key = "sku" if shipping.get("sku") else "variantId"
+        identity = shipping.get(identity_key)
         if (shipping.get("priceRole") != "merchant-buyer-shipping" or shipping.get("status") != "sourced"
-                or shipping.get("offerAvailability") != "reported-available" or not shipping.get("shippingOption")
+                or shipping.get("offerAvailability") != "reported-available" or not shipping.get("shippingOption") or not shipping.get("recordLocator")
                 or shipping.get("shipsFromCountry") != origin or shipping.get("country") != target
-                or shipping.get("quantity") != 1 or not shipping.get("sku")):
+                or type(shipping.get("quantity")) is not int or shipping["quantity"] != 1 or not identity
+                or not shipping.get("currency") or not fresh(shipping,as_of)):
             continue
         offer = shipping.get("offerRecordLocator")
+        record_url = shipping.get("offerRecordUrl") or shipping.get("recordUrl")
+        split = record_url != shipping.get("recordUrl")
+        if not same_publisher(record_url,shipping.get("recordUrl")) or split and not shipping.get("seller"):
+            continue
         matching = [price for price in records
                     if price.get("priceRole") == "merchant-retail-ask" and price.get("status") == "sourced"
                     and price.get("availabilityStatus") == "reported-available" and offer
                     and price.get("recordLocator") in (offer, offer + ".price")
-                    and all(price.get(k) == shipping.get(k) for k in ("recordUrl", "sku", "currency"))
-                    and shipping.get("variant") in (price.get("sku"), price.get("variant"))]
+                    and price.get("recordUrl") == record_url
+                    and all(price.get(k) == shipping.get(k) for k in (identity_key, "currency"))
+                    and (not split or price.get("seller") == shipping["seller"])
+                    and shipping.get("variant") and shipping["variant"] in (identity, price.get("variant"))
+                    and fresh(price,as_of)]
         amount = amount_key(shipping.get("amount"))
         if len(matching) != 1 or amount is None:
             continue
@@ -68,36 +116,46 @@ def bind_delivery(records, direction):
         if value is None or value <= 0:
             continue
         description = shipping.get("deliveryDescription") or ""
-        terms = shipping.get("shippingTerms") or ""
+        locality = shipping.get("postalCode") or shipping.get("destinationRegion") or shipping.get("destinationPostalScope")
+        if amount > 0 and re.search(r"\b(?:free shipping|shipping included)\b", description, re.I):
+            continue
         freight = {**shipping, "priceRole": FREIGHT, "label": "Published international delivery for one unit",
                        "variant": price["variant"], "unit": shipping["currency"] + " per one-unit order",
                        "observationDate": shipping["checkedAt"][:10]}
         result.append(freight)
-        locality = shipping.get("postalCode") or shipping.get("destinationRegion") or shipping.get("destinationPostalScope")
-        if amount > 0 and re.search(r"\b(?:free shipping|shipping included)\b", description, re.I):
-            continue
         currency = shipping["currency"]
         total = value + amount
         offered = {**freight, "value": cash(currency, total), "amount": str(total), "status": "calculated",
                    "unit": currency + " per delivered order", "route": direction, "conditional": True,
                    **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity") if price.get(key)},
                    "formula": f"{cash(currency, value)} goods + {cash(currency, amount)} delivery = {cash(currency, total)}"}
-        if (not locality or not DDP.search(terms) or not SELLER_PAID.search(description)
-                or BUYER_EXCEPTION.search(terms + " " + description)):
+        identity_label = "SKU" if identity_key=="sku" else "seller variant"
+        coverage = import_coverage(shipping,price,as_of) if locality else None
+        if not coverage:
+            terms = []
+            for key,label in (("importCoverage","Seller’s delivery terms"),("importConflict","Seller’s conflicting payment terms")):
+                evidence = shipping.get(key) or {}
+                if (isinstance(evidence,dict) and evidence.get("recordLocator") and evidence.get("conditions")
+                        and same_publisher(evidence.get("recordUrl"),record_url) and fresh(evidence,as_of)):
+                    terms.append({**evidence,"label":label,"sourceName":shipping.get("sourceName"),"status":"sourced"})
+            reason = ("The seller’s delivery and payment terms disagree about who pays import charges."
+                      if len(terms)==2 else "Final import duty, tax and clearance treatment needs confirmation for this option.")
             result.append({**offered, "label": "Goods and published international delivery", "priceRole": BEFORE_DUTIES,
-                           "conditions": (f"One unit of SKU {price['sku']} to {locality or target}. "
-                                          "Import duties, taxes and clearance are outside this subtotal."),
-                           "calculationInputs": components(price, freight)})
+                           "conditions": f"One unit of {identity_label} {identity} to {locality or target}. {reason}",
+                           "calculationInputs": components(price, freight, *terms)})
             continue
-        clearance = {**freight, "priceRole": PREPAID, "label": "Seller-paid import duties, taxes and clearance",
+        clearance = {**freight, **coverage, "source":coverage["recordUrl"], "priceRole": PREPAID,
+                     "label": "Seller-paid import duties, taxes and clearance",
                      "value": "Included by seller", "unit": "one delivered offer",
-                     "recordLocator": shipping["shippingOption"] + ".description and shipping label",
-                     "amount": None, "conditions": description, "taxTreatment": "Seller-paid under the published terms"}
+                     "observationDate": coverage["checkedAt"][:10], "amount": None,
+                     "taxTreatment": "Seller-paid under the published DDP terms"}
         result.extend([clearance, {**offered, "priceRole": DELIVERED, "label": "Landed cost at the published delivered price",
+                      "taxTreatment": clearance["taxTreatment"],
                       "calculationInputs": components(price, freight, clearance),
-                      "conditions": (f"One unit of SKU {price['sku']} delivered to {locality}, {target}. "
-                                     "Seller covers import duties, taxes and clearance under the quoted delivery option. "
-                                     "Any local sales tax or selling costs are separate.")}])
+                      "conditions": (f"One unit of {identity_label} {identity} delivered to {locality}, {target}. "
+                                     "The seller lists this delivery option as duty paid. Import charges are bundled. "
+                                     "Use the published total before any local sales tax or selling costs. "
+                                     "Final checkout can depend on the address and order terms.")}])
     return result
 
 

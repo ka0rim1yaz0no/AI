@@ -25,8 +25,9 @@ class SourceError(Exception):
 
 
 class SourceHTTPError(SourceError):
-    def __init__(self,status):
+    def __init__(self,status,retry_after=None):
         self.status=status
+        self.retry_after=retry_after
         super().__init__(f"The site returned HTTP {status}.")
 
 
@@ -109,7 +110,8 @@ def clipped(text, length):
 
 
 def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_000, until=None,
-                on_bytes=None, on_headers=None, socket_timeout=5, csv_data=False, pdf_data=False):
+                on_bytes=None, on_headers=None, socket_timeout=5, csv_data=False, pdf_data=False,
+                user_agent="AISSISTLY/1.0 (local product research)"):
     """Resolve each hop once and connect to the validated address; preserve TLS SNI."""
     for _ in range(redirects + 1):
         if guard:
@@ -145,7 +147,7 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
             path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
             query = quote(parsed.query, safe="=&%+/?@:$,;!()*'-._~")
             conn.request("GET", urlunsplit(("", "", path, query, "")), headers={
-                "User-Agent": "AISSISTLY/1.0 (local product research)",
+                "User-Agent": user_agent,
                 "Accept": "application/pdf" if pdf_data else "text/csv" if csv_data else "application/json" if json_data else "text/html, application/xml, application/xhtml+xml, text/plain",
                 "Accept-Encoding": "identity",
             })
@@ -154,7 +156,7 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
                 url = urljoin(url, res.getheader("Location"))
                 continue
             if res.status != 200:
-                raise SourceHTTPError(res.status)
+                raise SourceHTTPError(res.status,res.getheader("Retry-After"))
             if on_headers:
                 on_headers(url,res.headers)
             mime = res.headers.get_content_type()
