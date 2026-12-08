@@ -14,13 +14,13 @@ from urllib.parse import urlsplit
 from reference_checks import federal_exchange, reference_plan, vat_provision
 from site_products import amount_key, boundary
 from sources import SourceError, exact_tariff_line, now, read_public
+import us_excise
 
 
 SELLER_FEES = "https://www.ebay.com/sellercenter/selling/start-selling-on-ebay/seller-fees"
 H10 = "https://www.federalreserve.gov/releases/h10/current/"
 HTS = "https://hts.usitc.gov/"
 HTS_NUMBER = re.compile(r"\b(?:HTS(?:US)?|HS)(?:\s+(?:code|line|heading))?\s*[:#]?\s*(\d{4}(?:\.\d{2}){2,3}|\d{8}|\d{10})(?!\d|\.\d)",re.I)
-IMPORT_TAX = re.compile(r"\b(?:import tax(?:es)?|tax(?:es)?|customs (?:charges|duty)|dut(?:y|ies)|VAT|tariffs?)\b|关税|增值税|进口税",re.I)
 _locks = {key: threading.Lock() for key in ("fx", "ebay")}
 _records = {}
 
@@ -164,21 +164,31 @@ def add_market_break_even(report):
     figures = [scenario]
     allowance_note = ""
     upfront = usable_upfront_subtotal(report, as_of) if not example and currency == "USD" else None
-    china_goods = next((row for section in report.get("sections", []) for row in section.get("items", [])
-                        if row.get("priceRole") == "china-goods-scenario"), None) if not example and currency == "USD" and not upfront else None
-    if upfront or china_goods:
+    published = None
+    if not example and currency == "USD" and not upfront and report.get("direction") == "CN_US":
+        local = {row["priceRole"]:row for section in report.get("sections", []) for row in section.get("items", [])
+                 if row.get("priceRole") in ("published-cost-subtotal", "china-goods-scenario") and row.get("status")=="calculated"
+                 and row.get("currency")=="USD" and amount_key(row.get("quantity"))==quantity
+                 and (checked:=boundary(row.get("checkedAt"))) and -300<=(as_of-checked).total_seconds()<=86400
+                 and amount_key(row.get("amount")) is not None}
+        published = local.get("published-cost-subtotal") or local.get("china-goods-scenario")
+    if upfront or published:
         if upfront:
             subtotal, row = upfront
         else:
-            subtotal, row = Decimal(china_goods["amount"]), china_goods
+            subtotal, row = Decimal(published["amount"]), published
         allowance = total-subtotal
-        cost_basis = "at the mainland-listed goods price" if china_goods else "in stated upfront costs"
-        remaining = "freight, import charges, selling fees and other charges" if china_goods else "selling fees and other charges outside that subtotal"
+        cost_basis = ("in listed goods and the standard federal excise scenario" if published and published["priceRole"]=="published-cost-subtotal"
+                      else "at the mainland-listed goods price" if published else "in stated upfront costs")
+        remaining = "freight, remaining import charges and selling fees" if published else "selling fees and other charges outside that subtotal"
         allowance_note = (f"After {money(subtotal)} {cost_basis}, {money(allowance)} remains for {remaining}." if allowance >= 0 else
                           f"The subtotal exceeds that ceiling by {money(-allowance)} before {remaining}.")
-        figures.append({**scenario, "label": REMAINING_ALLOWANCE, "value": money(allowance), "amount": str(allowance),
-                        "unit": "remaining allowance per order", "formula": f"{money(total)} − {money(subtotal)} = {money(allowance)}",
-                        "conditions": f"{terms} {allowance_note} {row['label']}: {row['formula']}."})
+        remaining_row={**scenario, "label": REMAINING_ALLOWANCE, "value": money(allowance), "amount": str(allowance),
+                       "unit": "remaining allowance per order", "formula": f"{money(total)} − {money(subtotal)} = {money(allowance)}",
+                       "conditions": f"{terms} {allowance_note} {row['label']}: {row['formula']}."}
+        if published and published.get("calculationInputs"):
+            remaining_row["calculationInputs"]=published["calculationInputs"]
+        figures.append(remaining_row)
     report.setdefault("sections", []).append({"title": "Automatic break-even scenario", "items": figures})
     report["answer"] = "\n\n".join(filter(None, (report.get("answer"), terms, allowance_note)))
     return report
@@ -297,7 +307,7 @@ def lookup(key, refresh):
 def customs_record(code, url):
     try:
         if not code:
-            record=vat_provision(url)
+            record=vat_provision(url,include_rates=True)
             return [{**row,"sourceName":"PRC VAT Law","recordUrl":record["url"],
                      "displayOnly":True,"useForCost":False} for row in record["items"]],None
         classification=exact_tariff_line(code)
@@ -337,6 +347,13 @@ def general_duty_example(row, customs_value):
             "conditions":"Uses the supplied customs value and cited General column. Other applicable duties, taxes and entry fees remain separate."}
 
 
+def excise_record(report):
+    try:
+        return [us_excise.amount(report)], None
+    except (SourceError, OSError, ValueError, LookupError, http.client.HTTPException, InvalidOperation) as exc:
+        return [], str(exc)[:240]
+
+
 def add_cost_checks(report, payload):
     if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","true","yes"):
         return report
@@ -358,19 +375,22 @@ def add_cost_checks(report, payload):
             if len(digits)==10:
                 code+="."+digits[8:]
             customs_url=HTS
-    elif state.get("destination")=="China" and IMPORT_TAX.search(query):
+    elif state.get("destination")=="China":
         customs_label="PRC VAT Law"
         customs_url=next((ref["url"] for ref in reference_plan("US_CN",["cn-duty"],query) if ref["id"]=="cn_vat"),None)
-    with ThreadPoolExecutor(max_workers=len(checks)+bool(customs_url)) as pool:
+    check_excise=us_excise.eligible(report)
+    with ThreadPoolExecutor(max_workers=len(checks)+bool(customs_url)+check_excise) as pool:
         jobs = {k:pool.submit(lookup,k,bool(payload.get("_freshSources"))) for k in checks}
         if customs_url:
             jobs["customs"]=pool.submit(customs_record,code,customs_url)
+        if check_excise:
+            jobs["excise"]=pool.submit(excise_record,report)
         results = {k:job.result() for k,job in jobs.items()}
     rows = []
     attempts = []
     name = report["description"]
     for key,(records,error) in results.items():
-        url,title = ((customs_url,customs_label) if key=="customs" else
+        url,title = ((customs_url,customs_label) if key=="customs" else (us_excise.RATES,us_excise.TTB) if key=="excise" else
                      (SELLER_FEES,"eBay US selling fees") if key=="ebay" else (H10,"Federal Reserve H.10"))
         attempts.append({"sourceName":title,"url":records[0]["recordUrl"] if records else url,
                          "status":"unavailable" if error else "confirmed",
@@ -379,18 +399,18 @@ def add_cost_checks(report, payload):
         for row in records:
             if row.get("storePhoneRow") and not re.search(r"\b(phone|iphone|smartphone|huawei mate|galaxy s\d+)\b",name,re.I):
                 continue
-            rows.append({**row, "variant":name})
+            rows.append(row if key=="excise" else {**row, "variant":name})
     report["costSourceChecks"]=attempts
     if not rows:
         return report
     sections = report.setdefault("sections",[])
-    customs_rows=results.get("customs",([],None))[0]
+    customs_rows=[*results.get("customs",([],None))[0],*results.get("excise",([],None))[0]]
     reference_rows=[row for row in rows if not any(row["recordUrl"]==r["recordUrl"] and row["recordLocator"]==r["recordLocator"] for r in customs_rows)]
     if reference_rows:
         sections.append({"title":"Exchange rate and selling-cost references" if wants_fees else "Exchange rate reference","items":reference_rows})
     if customs_rows:
         sections.append({"title":"Official tax and tariff references","items":customs_rows})
-        if code:
+        if code and results.get("customs",([],None))[0]:
             row=customs_rows[0]
             scope=(f"the supplied HTS line {code}" if row["tariffLine"]==code else
                    f"HTS subheading {row['tariffLine']}, the parent of the supplied statistical line {code}")
@@ -398,13 +418,17 @@ def add_cost_checks(report, payload):
             if scenario:=general_duty_example(row,fields.get("customs",{})):
                 sections[-1]["items"].append(scenario)
                 report["answer"]+="\n\nThe General-column scenario is "+scenario["formula"]+". Other applicable duties, taxes and entry fees are separate."
-        else:
+        elif state.get("destination")=="China":
             report["answer"]+="\n\n"+customs_rows[0]["value"]+" The exact product VAT rate and any consumption tax still need the Chinese tariff line and entry date."
+        if excise:=results.get("excise",([],None))[0]:
+            report["answer"]+=f"\n\nThe standard federal excise scenario is {excise[0]['value']} for {excise[0]['quantity']} × {excise[0]['variant']}, before credits or refunds. See the source and formula in the tax row."
     sources = report.setdefault("sources",[])
     for row in rows:
         if not any(s.get("url")==row["recordUrl"] and s.get("recordLocator")==row["recordLocator"] for s in sources):
             sources.append({"title":row["sourceName"],"url":row["recordUrl"],"evidenceRole":"record",
                             "checkedAt":row["checkedAt"],"recordLocator":row["recordLocator"]})
+        sources.extend({"title":item["label"],"url":item["recordUrl"],"evidenceRole":"record",
+                        "checkedAt":item["checkedAt"],"recordLocator":item["recordLocator"]} for item in row.get("calculationInputs",[]))
     quote = fields.get("unitPrice",{})
     exchange = next((r for r in rows if r.get("rawRate")),None)
     add_china_goods_scenario(report, exchange)

@@ -352,7 +352,7 @@ def attach_user_reference(report, fields):
 def article_text(html):
     return clipped(unescape(re.sub(r"<[^>]*>"," ",html)),1500)
 
-def vat_provision(url):
+def vat_provision(url, include_rates=False):
     final,html=public(url)
     plain=re.sub(r"\s+","",unescape(re.sub(r"<[^>]*>"," ",html)))
     article=re.search("第十四条(.{1,1200}?)第十五条",plain)
@@ -366,7 +366,13 @@ def vat_provision(url):
     row={"label":"Import VAT valuation provision","value":fact,"source":final,"status":"sourced","checkedAt":now(),
          "effectiveDate":day,"country":"China","recordLocator":"PRC VAT Law, Article 14 import paragraph and Article 38 commencement",
          "conditions":"The valuation provision establishes no product-specific VAT rate, consumption tax, exemption or customs duty."}
-    return {"title":"PRC VAT Law · Article 14","url":final,"checkedAt":row["checkedAt"],"text":fact,"items":[row],
+    items=[row]
+    rate_article=re.search("第十条增值税税率[：:]?(.{1,1400}?)第十一条",plain) if include_rates else None
+    if rate_article and re.search(r"（一）[^。]+进口货物，除本条第二项、第四项、第五项规定外，税率为百分之十三。",rate_article[1]):
+        items.append({**row,"label":"China standard goods VAT rate","value":"13%",
+                      "recordLocator":"PRC VAT Law, Article 10(1) · standard rate and exceptions",
+                      "conditions":"Statutory standard rate for imported goods outside the exceptions in Article 10. This reference does not establish the product’s tax rate or the amount payable."})
+    return {"title":"PRC VAT Law · Article 14","url":final,"checkedAt":row["checkedAt"],"text":fact,"items":items,
             "scope":"The law's effective date is "+day+". The applicable product line and tax rates still require an entry-date check."}
 
 

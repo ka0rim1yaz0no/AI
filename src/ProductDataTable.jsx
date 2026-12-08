@@ -18,21 +18,24 @@ const priceRoles = new Map([
   ['historical-manufacturer-rrp', 'price'], ['previous-merchant-observation', 'price'],
   ['merchant-reported-sold-units', 'sales'], ['county-reported-sold-units', 'sales'], ['municipal-sold-lots', 'sales'],
   ['captured-ebay-listed-sold', 'sales'], ['merchant-buyer-shipping', 'delivery'], ['captured-ebay-buyer-shipping', 'delivery'],
+  ['published-cost-subtotal', 'landed'], ['published-cost-resale-floor', 'profit'], ['us-distilled-spirits-excise', 'tax'],
 ])
 
 const figureLabels = new Map([
   ['Supplier cost per purchased unit', 'price'], ['Expected US-dollar selling price per sale', 'price'],
   ['International freight per order', 'freight'], ['USPS published base postage', 'freight'],
+  ['USPS published small-parcel postage benchmark', 'freight'],
   ['Base duty per order', 'tax'], ['Additional tariffs per order', 'tax'], ['Import tax per order', 'tax'],
   ['Combined duties, taxes and entry fees per order', 'tax'], ['Combined entry charges for this order quantity', 'tax'],
   ['Order cash for base duty', 'tax'], ['Order cash for additional tariffs', 'tax'], ['Order cash for import tax', 'tax'],
   ['USITC published General column', 'tax'], ['General-column duty scenario', 'tax'], ['Import VAT valuation provision', 'tax'],
+  ['China standard goods VAT rate', 'tax'],
   ['Projected landed cash cost', 'landed'], ['Known upfront subtotal', 'landed'], ['Goods plus published USPS base postage', 'landed'],
   ['Projected order contribution', 'profit'], ['Room for remaining costs before break-even', 'profit'],
   ['Break-even ceiling at the observed price', 'profit'], ['Remaining cost allowance at the observed price', 'profit'],
 ])
 
-const referenceTax = new Set(['USITC published General column', 'General-column duty scenario', 'Import VAT valuation provision'])
+const referenceTax = new Set(['USITC published General column', 'General-column duty scenario', 'Import VAT valuation provision', 'China standard goods VAT rate'])
 const conditionalFigures = new Set(['Break-even ceiling at the observed price', 'Remaining cost allowance at the observed price'])
 const scenarioFields = new Map([
   ['Supplier cost per purchased unit', 'unitPrice'], ['Expected US-dollar selling price per sale', 'sellingPrice'],
@@ -49,7 +52,7 @@ const missingFigures = {
   price: ['No current price verified', 'The available records do not establish a current price for the exact product.'],
   sales: ['No dated sales count verified', 'This report has no dated count for the exact product.'],
   delivery: ['No buyer shipping rate found', 'This report has no listing rate for the buyer’s destination.'],
-  freight: ['Full freight cost unavailable', 'Published base postage covers only the stated service and parcel.'],
+  freight: ['Shipment-specific freight unavailable', 'The total depends on the packed parcel, service and destination.'],
   tax: ['Shipment charges unavailable', 'The available records do not establish total duty, tax and entry fees for this shipment.'],
   landed: ['Full landed cost unavailable', 'The full total depends on supplier cost, freight and entry charges.'],
   profit: ['Profit not calculated', 'Profit depends on landed cost, resale price and selling fees.'],
@@ -80,7 +83,9 @@ function stateFor(row) {
   if (row.salesEvidenceMode === 'saved-publisher-record') return 'Saved publisher record'
   if (evidenceStates[quality?.status]) return evidenceStates[quality.status]
   if (row.status === 'user-provided') return 'User-provided'
-  if (row.status === 'calculated') return conditionalFigures.has(row.label) || row.priceRole === 'china-goods-scenario' ? 'Conditional calculation' : 'Calculated'
+  if (row.status === 'calculated') return row.conditional || conditionalFigures.has(row.label) ||
+    ['china-goods-scenario', 'us-distilled-spirits-excise'].includes(row.priceRole) ? 'Conditional calculation' : 'Calculated'
+  if (row.label === 'USPS published small-parcel postage benchmark') return 'Published benchmark'
   if (row.status === 'estimated' || /estimated sold|预估销量/i.test(row.label)) return 'Estimated'
   if (referenceTax.has(row.label)) return 'Official reference'
   const evidence = row.evidence || {}
@@ -256,7 +261,6 @@ export default function ProductDataTable({report}) {
         const items = figures.get(metric) || []
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
-        if (metric === 'freight' && !items.length) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)
         return <tr key={metric}><th scope="row">{label}</th><td>
           {items.map(figure=><Figure key={figure.key} figure={figure} report={report}/>)}

@@ -83,6 +83,24 @@ class CostChecks(unittest.TestCase):
         self.assertNotIn("sellingPrice",report["economicInputs"])
         self.assertEqual(len(estimate("2026-12-07")["sections"][-1]["items"]),1)
 
+    def test_break_even_prefers_published_goods_and_excise_over_goods_alone(self):
+        current={"priceRole":"county-catalog-price","status":"sourced","checkedAt":"2026-12-08T10:00:00Z",
+                 "observationDate":"2026-12-08","country":"US","currency":"USD","value":"USD 18.50",
+                 "variant":"Example spirits","unit":"listed bottle","recordUrl":"https://store.example/products/spirits",
+                 "recordLocator":"Product.Offer.price"}
+        report=self.market_report(current)
+        report["direction"]="CN_US"
+        goods={"label":"Mainland acquisition","priceRole":"china-goods-scenario","status":"calculated","amount":"15.00",
+               "quantity":1,"currency":"USD","checkedAt":report["checkedAt"],"formula":"USD 15.00 acquisition"}
+        subtotal={**goods,"label":"Published-cost subtotal","priceRole":"published-cost-subtotal","amount":"17.14",
+                  "formula":"USD 15.00 + USD 2.14 = USD 17.14","calculationInputs":[{"label":"Standard excise"}]}
+        report["sections"]=[{"items":[goods,subtotal]}]
+        checks.add_market_break_even(report)
+        _, allowance = report["sections"][-1]["items"]
+        self.assertEqual(allowance["value"],"USD 1.36")
+        self.assertIn("the standard federal excise scenario",allowance["conditions"])
+        self.assertEqual(allowance["calculationInputs"],subtotal["calculationInputs"])
+
     def test_mainland_retail_purchase_scenario_converts_without_setting_quote_or_profit_inputs(self):
         offer={"priceRole":"china-seller-ask","status":"sourced","checkedAt":"2026-12-08T10:00:00Z",
                "observationDate":"2026-12-08","currency":"CNY","country":"CN","value":"CNY 56.00",
@@ -193,3 +211,39 @@ class CostChecks(unittest.TestCase):
         self.assertEqual(report["sources"][0]["url"],url)
         self.assertIn("Under Article 14 of the PRC VAT Law",report["answer"])
         self.assertEqual(report["economicInputs"],{})
+
+    def test_product_name_alone_checks_the_prc_standard_vat_rate(self):
+        url="https://shanghai.chinatax.gov.cn/zcfw/zcfgk/zzs/202412/t474694.html"
+        html=("<p>第十条 增值税税率：</p><p>（一）纳税人销售货物，进口货物，除本条第二项、第四项、第五项规定外，税率为百分之十三。"
+              "</p><p>第十一条</p><p>第十四条 进口货物的组成计税价格为关税计税价格加上关税和消费税。"
+              "国务院另有规定的，从其规定。</p><p>第十五条</p><p>自2026年1月1日起施行。</p>")
+        report={"description":"Ceramic mug","economicInputs":{"quantity":1},
+                "investmentContext":{"goal":"profit","destination":"China"},"answer":"Existing order."}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch.object(checks,"lookup",return_value=([],None)), \
+             patch("reference_checks.public",return_value=(url,html)):
+            checks.add_cost_checks(report,{"query":"Ceramic mug"})
+        rate=next(row for section in report["sections"] for row in section["items"] if row["label"]=="China standard goods VAT rate")
+        self.assertEqual((rate["value"],rate["effectiveDate"],rate["recordUrl"]),("13%","2026-01-01",url))
+        self.assertFalse(rate["useForCost"])
+        self.assertEqual(report["economicInputs"],{"quantity":1})
+
+    def test_selected_bottle_uses_the_live_full_excise_formula_but_keeps_other_costs_separate(self):
+        rate="DISTILLED SPIRITS – General Tax Rate on Domestic Removals or Imports All Proof Gallons (Rate per Proof Gallon) $13.50"
+        conversion="Distilled spirits conversion factor: 1 proof liter = 0.264172 proof gallon"
+        brand="SMIRNOFF No. 21 Vodka. Distilled From Grain. 40% Alc/Vol. 750ML"
+        report={"description":"Smirnoff Vodka 750 mL","economicInputs":{"quantity":3},
+                "investmentContext":{"goal":"profit","destination":"USA"},"answer":"Existing order."}
+        def publisher(*urls):
+            return [brand] if urls==(checks.us_excise.SMIRNOFF,) else [rate,conversion]
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}),patch.object(checks,"lookup",return_value=([],None)), \
+             patch.object(checks.us_excise,"official_text",side_effect=publisher):
+            checks.add_cost_checks(report,{"query":"Smirnoff Vodka 750 mL"})
+        row=report["sections"][0]["items"][0]
+        self.assertEqual((row["priceRole"],row["value"]),("us-distilled-spirits-excise","USD 6.42"))
+        self.assertEqual(row["recordUrl"],checks.us_excise.RATES)
+        self.assertEqual(len(row["calculationInputs"]),2)
+        self.assertIn("Customs duty",row["conditions"])
+        self.assertFalse(row["useForCost"])
+        self.assertEqual(report["economicInputs"],{"quantity":3})
+        for name in ("Smirnoff Vodka 1.75 L", "Smirnoff Spicy Tamarind 750 mL", "Smirnoff No. 57 Vodka 750 mL"):
+            self.assertFalse(checks.us_excise.eligible({**report,"description":name}))

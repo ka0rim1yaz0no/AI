@@ -37,6 +37,8 @@ DESTINATION_EXCEPTIONS = re.compile(
     r"China to (?:the )?U\.?S\.?)\b|香港|澳门|澳門|台湾|臺灣", re.I,
 )
 UNSUPPORTED = re.compile(r"\b(?:commercial (?:base|plus|rate)|DDP|roll(?:ed)? (?:tube|package)|(?:tube|cylinder) packaging)\b", re.I)
+OTHER_SHIPPING_SERVICE = re.compile(r"\b(?:pallets?|FCL|LCL|container load|ocean freight|sea freight|air freight|air cargo|"
+                                   r"DHL|FedEx|UPS|Maersk|SF Express)\b|海运|空运|整柜|拼箱|托盘|顺丰", re.I)
 ALTERNATIVE = re.compile(rf"\s*(?:[-–—±/]|\b(?:to|or|and)\b)\s*(?:\$|USD\s*)?{NUMBER}", re.I)
 
 
@@ -178,6 +180,67 @@ def fetch_record(url, deadline):
         raise SourceError("The USPS publisher record could not be opened.") from exc
 
 
+def publisher_records(result, endpoints):
+    if os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
+        raise SourceError("Live USPS rate lookup is disabled.")
+    deadline = time.monotonic() + 6
+    checked = now()
+    bodies = {}
+    for url, html, error in in_parallel([(url, fetch_record, (url, deadline)) for url in endpoints], workers=len(endpoints)):
+        result["attempts"].append({"sourceName": "USPS Postal Explorer", "url": url, "checkedAt": checked,
+                                   "status": "unavailable" if error else "opened",
+                                   "reason": clipped(error, 200) if error else "Opened the official USPS record."})
+        if not error:
+            bodies[url] = html
+    if len(bodies) != len(endpoints):
+        raise SourceError("A required USPS tariff or mailing-standards record could not be verified.")
+    return checked, bodies
+
+
+def price_group_row(group, checked, variant):
+    return {"label": "USPS China retail service price group", "value": group, "quantity": "1 parcel",
+            "unit": "USPS price group", "country": "China", "sourceName": "USPS China Country Listing",
+            "source": COUNTRY, "recordUrl": COUNTRY, "status": "sourced", "checkedAt": checked, "variant": variant,
+            "recordLocator": f"China > {SERVICE} (250) > Price Group {group}",
+            "conditions": "Mainland China country service record. Check its contents restrictions and customs instructions."}
+
+
+def lookup_usps_benchmark(direction, variant=None, query=""):
+    """Return the first official small-parcel band as a display-only comparison."""
+    if (direction != "US_CN" or any(pattern.search(query) for pattern in
+            (DESTINATION_EXCEPTIONS, UNSUPPORTED, OTHER_SHIPPING_SERVICE, SERVICE_NAME, WEIGHT, DIMENSIONS, VALUE))):
+        return None
+    if any(int(hit[1]) != 1 for hit in PACKAGES.finditer(query) if hit[1].isdigit()):
+        return None
+    result = {"rows": [], "attempts": [], "reason": "", "benchmark": True}
+    try:
+        checked, bodies = publisher_records(result, (COUNTRY, NOTICE))
+        group, maximum = country_group(bodies[COUNTRY])
+        day, band, amount, record = rate(bodies[NOTICE], group, Decimal(1), datetime.fromisoformat(checked))
+        if Decimal(band.partition("–")[2]) > maximum:
+            raise SourceError("The lowest published tariff band exceeds the service's country weight limit.")
+        parcel = f"One eligible rectangular small parcel in the {band} oz tariff band"
+        result["rows"] = [
+            {"label": "USPS published small-parcel postage benchmark", "value": f"USD {amount:,.2f}", "amount": str(amount),
+             "currency": "USD", "unit": "USD per parcel", "quantity": "1 parcel", "country": "China",
+             "sourceName": "USPS Notice 123", "source": record, "recordUrl": record, "status": "sourced",
+             "checkedAt": checked, "observationDate": checked[:10], "effectiveDate": day, "variant": parcel,
+             "shippingTerms": "United States → mainland China, USPS retail base postage",
+             "recordLocator": f"Notice 123 > International > {SERVICE} > Retail Packages > Price Group {group} > {band} oz",
+             "conditions": (f"Applies to {parcel.lower()}. Packed weight, size, value and contents eligibility still need confirmation"
+                            + (f" for {clipped(variant,100)}" if variant else "")
+                            + ". Duties, taxes and extra services are separate."),
+             "displayOnly": True, "useForCost": False},
+            price_group_row(group, checked, parcel),
+        ]
+        result["reason"] = (f"USPS publishes USD {amount:,.2f} in base postage for one eligible {band} oz parcel from the U.S. "
+                            f"to mainland China under Notice 123 effective {day}. Use the packed weight, size, declared value and contents "
+                            "to confirm which service and rate apply to the product.")
+    except (SourceError, ValueError) as exc:
+        result["reason"] = f"USPS postage benchmark is pending verification. {clipped(exc, 220)}"
+    return result
+
+
 def carry_postage(previous, query, direction, variant, quantity, freight, as_of):
     """Keep the dated rate when the same order explicitly uses it as scenario freight."""
     if (not previous or direction != "US_CN" or previous.get("direction") != direction or not quantity or
@@ -207,20 +270,7 @@ def lookup_usps(query, direction, variant=None):
         if UNSUPPORTED.search(query) or not SERVICE_NAME.search(query):
             raise SourceError("Specify USPS First-Class Package International Service retail postage for one rectangular parcel.")
         weight, size, declared = shipment(query)
-        if os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
-            raise SourceError("Live USPS rate lookup is disabled.")
-        deadline = time.monotonic() + 6
-        endpoints = (COUNTRY, NOTICE, PHYSICAL, ELIGIBILITY)
-        checked = now()
-        bodies = {}
-        for url, html, error in in_parallel([(url, fetch_record, (url, deadline)) for url in endpoints], workers=4):
-            result["attempts"].append({"sourceName": "USPS Postal Explorer", "url": url, "checkedAt": checked,
-                                       "status": "unavailable" if error else "opened",
-                                       "reason": clipped(error, 200) if error else "Opened the official USPS record."})
-            if not error:
-                bodies[url] = html
-        if len(bodies) != len(endpoints):
-            raise SourceError("A required USPS tariff or mailing-standards record could not be verified.")
+        checked, bodies = publisher_records(result, (COUNTRY, NOTICE, PHYSICAL, ELIGIBILITY))
         group, maximum = country_group(bodies[COUNTRY])
         min_length, min_height, max_length, max_combined = physical_limits(bodies[PHYSICAL])
         if weight > maximum or not min_length <= size[0] <= max_length or size[1] < min_height or sum(size) > max_combined:
@@ -240,11 +290,7 @@ def lookup_usps(query, direction, variant=None):
                             f"{' × '.join(format(n, '.3f') for n in size)} in and USD {declared:,.2f} declared value. "
                             "Base postage only. Confirm contents, customs eligibility, taxes and extra services separately."),
              "displayOnly": True, "useForCost": False},
-            {"label": "USPS China retail service price group", "value": group, "quantity": "1 parcel",
-             "unit": "USPS price group", "country": "China", "sourceName": "USPS China Country Listing",
-             "source": COUNTRY, "recordUrl": COUNTRY, "status": "sourced", "checkedAt": checked, "variant": variant,
-             "recordLocator": f"China > {SERVICE} (250) > Price Group {group}",
-             "conditions": "Mainland China country service record. Check its contents restrictions and customs instructions."},
+            price_group_row(group, checked, variant),
         ]
         result["reason"] = (f"USPS lists USD {amount:,.2f} in retail base postage for this one parcel to mainland China "
                             f"under Notice 123 effective {day}. Import charges and contents acceptance remain separate.")

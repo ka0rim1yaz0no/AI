@@ -111,6 +111,39 @@ class USPSRates(unittest.TestCase):
             self.assertEqual(self.lookup()["rows"], [])
             read.assert_not_called()
 
+    def test_name_only_product_gets_the_published_lowest_band_as_reference(self):
+        result = postal_rates.lookup_usps_benchmark("US_CN", "Ceramic cup", "Import a ceramic cup into China")
+        benchmark, service = result["rows"]
+        self.assertTrue(result["benchmark"])
+        self.assertEqual(benchmark["label"], "USPS published small-parcel postage benchmark")
+        self.assertEqual(benchmark["amount"], "21.20")
+        self.assertEqual(benchmark["effectiveDate"], "2026-11-08")
+        self.assertIn("Price Group 17 > 1–8 oz", benchmark["recordLocator"])
+        self.assertIn("ceramic cup", benchmark["conditions"].lower())
+        self.assertNotEqual(benchmark["variant"], "Ceramic cup")
+        self.assertTrue(benchmark["displayOnly"])
+        self.assertFalse(benchmark["useForCost"])
+        self.assertEqual(service["value"], "17")
+        self.assertEqual({row["url"] for row in result["attempts"]}, {postal_rates.COUNTRY, postal_rates.NOTICE})
+
+    def test_benchmark_uses_no_web_calls_for_another_service_or_destination(self):
+        with patch.object(postal_rates, "fetch_record") as read:
+            for query, direction in (("Steel bottle", "CN_US"), ("Deliver to Hong Kong", "US_CN"),
+                                     ("Get an ocean freight quote", "US_CN"), ("Check FedEx", "US_CN"),
+                                     ("Ship 2 parcels", "US_CN"), (REQUEST, "US_CN")):
+                with self.subTest(query=query, direction=direction):
+                    self.assertIsNone(postal_rates.lookup_usps_benchmark(direction, "Steel bottle", query))
+            read.assert_not_called()
+
+    def test_benchmark_withholds_an_unverified_or_offline_tariff(self):
+        self.docs[postal_rates.NOTICE] = notice(day="December 20, 2026")
+        self.assertFalse(postal_rates.lookup_usps_benchmark("US_CN")["rows"])
+        with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "1"}), patch.object(postal_rates, "fetch_record") as read:
+            result = postal_rates.lookup_usps_benchmark("US_CN")
+            self.assertEqual(result["rows"], [])
+            self.assertIn("pending verification", result["reason"])
+            read.assert_not_called()
+
     def test_profit_followup_keeps_original_postage_evidence_for_same_order(self):
         import conversation
         from evidence import annotate_report

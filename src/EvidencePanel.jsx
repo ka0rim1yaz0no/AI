@@ -46,6 +46,12 @@ export function EvidenceRecord({item={},context={}}) {
     {Object.entries({...evidenceDimensions,publicationDate:'Publication date',observationDate:'Observation date',packSize:'Pack size',condition:'Product condition',shippingTerms:'Shipping terms',taxTreatment:'Tax treatment'}).map(([key,label])=><React.Fragment key={key}><dt>{label}</dt><dd>{String(dimensionValues[key]??'').trim() || 'Not specified'}</dd></React.Fragment>)}</dl>
     {(evidence.excerpt||evidence.text||evidence.finding) && <blockquote>{evidence.excerpt || evidence.text || evidence.finding}</blockquote>}
     {evidence.formula && <p>{String(evidence.formula)}</p>}
+    {Array.isArray(item.calculationInputs) && item.calculationInputs.length > 0 && <ul>
+      {item.calculationInputs.map((input,index)=><li key={index}><details>
+        <summary>{input.label} · {input.value}</summary>
+        <EvidenceRecord item={input}/>
+      </details></li>)}
+    </ul>}
     {item.conversion && <p>Documented conversion · {item.conversion.formula}. {item.conversion.reason} · {item.conversion.source} · {item.conversion.date}</p>}
   </div>;
 }
