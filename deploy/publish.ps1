@@ -27,7 +27,7 @@ try {
         'server/completed_sale_records.py', 'server/duty_paid_merchants.py', 'server/reviewed_offer_records.py', 'server/mana_pool_sales.py', 'server/pango_sales.py',
         'server/ux_auction_export.py', 'server/tool_resale_records.py', 'server/cameraworth_sales.py', 'server/competitor_analysis.py',
         'server/equipment_seller_catalog.py',
-        'server/domestic_checkout_records.py', 'server/domestic_ucp.py',
+        'server/domestic_checkout_records.py', 'server/domestic_ucp.py', 'server/delivery_scope.py',
         'server/domestic_delivery_lookup.py', 'server/shop_catalog.py',
         'server/checkout_merchants.py', 'server/beelle_offers.py', 'server/oshpark_shipping.py', 'server/postal_rates.py', 'server/sf_rates.py', 'server/dhl_rates.py',
         'server/us_excise.py', 'server/cn_commercial.py', 'server/oxo_us_tariff.py', 'server/hardware_supply.py',

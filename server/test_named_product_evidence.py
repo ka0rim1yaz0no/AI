@@ -2,7 +2,7 @@ import json
 import os
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Event
 from unittest.mock import patch
 
@@ -424,6 +424,46 @@ class NamedEvidence(unittest.TestCase):
         self.assertIn("asking price was verified separately",attempts[0]["reason"])
         self.assertEqual(dossier["facts"],[price,saved])
         self.assertEqual(sum(original in summary for summary in dossier["summary"]),1)
+
+    def test_auction_summary_names_the_underlying_publisher(self):
+        name = "Example Cedar Precision Wrench"
+        record = {"priceRole":"auction-archive-hammer", "status":"sourced", "sourceName":"GovDeals",
+                  "recordUrl":"https://www.govdeals.com/en/asset/736/6259", "value":"USD 140.00",
+                  "variant":name, "observationDate":"2026-12-04", "conditions":"One used unit. Pickup only."}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}), patch("ebay_auto.configured",return_value=False), \
+             patch("evidence_prices.discover",return_value=[]), \
+             patch("auction_sale_sources.discover_auction_sales",return_value={"rows":[],"attempts":[]}), \
+             patch("tool_resale_records.reviewed_tool_records",return_value={"rows":[record],"attempts":[]}):
+            dossier = ep.product_evidence({},name,"CN_US",as_of=ep.now())
+        self.assertTrue(any(line.startswith("GovDeals records a USD 140.00 hammer price") for line in dossier["summary"]))
+        self.assertFalse(any("UX Search" in line for line in dossier["summary"]))
+
+    def test_combined_landed_cost_and_completed_sale_window_filters_the_dossier(self):
+        from product_query_scope import market_day
+
+        name = "Example Cedar Precision Wrench"
+        stamp = ep.now()
+        today, _ = market_day("US", "eBay", ep.boundary(stamp))
+        base = {"priceRole":"marketplace-completed-sale", "status":"sourced", "sourceName":"eBay",
+                "marketplace":"ebay-us", "variant":name, "recordLocator":"Completed transaction"}
+        old = {**base,"recordUrl":"https://www.ebay.com/itm/123456789012", "transactionId":"old",
+               "observationDate":(today - timedelta(days=30)).isoformat(), "value":"USD 30.00"}
+        current = {**base,"recordUrl":"https://www.ebay.com/itm/123456789013", "transactionId":"new",
+                   "observationDate":(today - timedelta(days=29)).isoformat(), "value":"USD 29.00"}
+        attempt = {"sourceName":"eBay", "status":"opened"}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}), patch("ebay_auto.configured",return_value=False), \
+             patch("evidence_prices.discover",return_value=[]), \
+             patch("auction_sale_sources.discover_auction_sales",return_value={"rows":[],"attempts":[]}), \
+             patch("completed_sale_records.reviewed_completed_sales",return_value={"rows":[old,current],"attempts":[attempt]}):
+            query = f"{name}: completed sales in the past 30 days and landed cost"
+            dossier = ep.product_evidence({},name,"CN_US",as_of=stamp,marketplace="eBay",order_text=query)
+            unrestricted = ep.product_evidence({},name,"CN_US",as_of=stamp,marketplace="eBay",order_text=f"{name}: completed sales and landed cost today")
+        self.assertNotIn(old,dossier["facts"])
+        self.assertIn(current,dossier["facts"])
+        self.assertIn(attempt,dossier["attempts"])
+        self.assertFalse(any(old["value"] in line for line in dossier["summary"]))
+        self.assertTrue(any(current["value"] in line for line in dossier["summary"]))
+        self.assertIn(old,unrestricted["facts"])
 
     def test_failed_refresh_preserves_only_a_dated_previous_public_observation(self):
         rows=ep.xtechz_offers(MODEL,shop([offer()]),STAMP)

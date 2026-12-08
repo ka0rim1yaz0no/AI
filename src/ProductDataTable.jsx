@@ -372,20 +372,20 @@ export default function ProductDataTable({report}) {
 
 function FocusedProductData({scope}) {
   const price = scope.metric === 'price'
-  const title = price ? 'Current asking prices' : 'Sold count'
+  const title = price ? 'Current asking prices' : scope.metric === 'completed' ? 'Completed sale prices' : 'Sold count'
   const records = (scope.items || []).filter(row => row.status === 'sourced' &&
     !['Future-dated', 'Expired', 'Unconfirmed record', 'Conflicting reports', 'Research reference'].includes(stateFor(row)) &&
     (!price || !uncertainStates.has(stateFor(row))))
   return <section className="product-query-scope" aria-label={title}>
     <h3>{title}</h3>
     <p>{scope.scope} · {scope.window} ({scope.timeZone})</p>
-    <p>{records.length ? scope.summary : scope.empty}</p>
-    {records.length > 0 && <table className="product-data" aria-label={title}>
+    {records.length > 0 && <p>{scope.summary}</p>}
+    <table className="product-data" aria-label={title}>
       <thead><tr><th scope="col">Publisher record</th><th scope="col">Result and evidence</th></tr></thead>
-      <tbody>{records.map((row,index)=><tr key={`${row.recordLocator}-${index}`}>
+      <tbody>{records.length ? records.map((row,index)=><tr key={`${row.recordLocator}-${index}`}>
         <th scope="row">{row.label}</th>
         <td><Figure figure={{row,value:row.value,status:stateFor(row)}}/></td>
-      </tr>)}</tbody>
-    </table>}
+      </tr>) : <tr><th scope="row">{title}</th><td>{scope.empty}</td></tr>}</tbody>
+    </table>
   </section>
 }

@@ -9,7 +9,8 @@ import unicodedata
 from urllib.parse import urlsplit, urlunsplit
 
 from checkout_merchants import fetch_record
-from domestic_checkout_records import oregon_tax_rule, PORTLAND_ZIP, verified_quote_rows
+from delivery_scope import allows_portland
+from domestic_checkout_records import oregon_tax_rule, verified_quote_rows
 from domestic_ucp import quote_discovered_variant
 from open_prices import sku_key
 from shop_catalog import GUIDE, PRODUCT_PATH, discover_sellers
@@ -24,7 +25,6 @@ EXTRA_CONDITION = re.compile(r"\b(?:secondhand|refurbished|reconditioned|open[ -
 ALTERNATE_EDITION = re.compile(r"\b(?:rope|shorty|limited edition)\b", re.I)
 SIZE = re.compile(r"\b(?:xxs|xs|small|medium|large|xl|xxl|2xl|3xl|extra large)\b")
 COLOR = re.compile(r"\b(?:black|white|blue|red|pink|green|purple|yellow|orange|charcoal|grey|gray|brown|silver|gold|cream|navy|clear)\b")
-POSTAL = re.compile(r"\b(?:zip(?:\s*code)?|postal code|(?:ship(?:ping)?|deliver(?:y|ed)?)\s+to)\s*[:#]?\s*(\d{5})\b", re.I)
 MAX_PUBLISHERS = 12
 MAX_QUOTES = 8
 
@@ -66,7 +66,7 @@ def supported_name(subject, direction, quantity, order_text):
 
     name = subject_name(subject).strip()
     if (direction != "CN_US" or quantity != 1 or checkout_product(subject) or
-            set(POSTAL.findall(order_text or "")) - {PORTLAND_ZIP} or
+            not allows_portland(order_text) or
             isinstance(subject, dict) and subject.get("kind") in {"photo category", "user-supplied listing link"}):
         return ""
     if sku_key(name) or (catalog_phrase(name, max_chars=125, max_words=16) and len(name_words(name)) >= 2):

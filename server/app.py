@@ -192,7 +192,8 @@ def submit(owner, data):
         def capacity():
             if sum(j["owner"] == owner for j in busy) >= 3:
                 raise Problem(429, "Three requests are already active in this workspace. A slot opens when one finishes.", retry_after=3)
-            if len(busy) >= WAITING_LIMIT + WORKER_COUNT or PENDING.qsize() >= WAITING_LIMIT:
+            # A queued job may already fit in a free worker slot, even before the thread picks it up.
+            if len(busy) >= WAITING_LIMIT + WORKER_COUNT:
                 raise Problem(429, "The research queue is busy. Your message can be retried as soon as a slot opens.", retry_after=3)
             if PUBLIC and DB.stat().st_size >= 1024**3:
                 raise Problem(507, "The hosted storage limit has been reached.")
@@ -261,15 +262,21 @@ def finish_job(job, result=None, error=None):
 def worker():
     while True:
         key, payload = PENDING.get()
+        job = None
         try:
             with GUARD:
-                job = JOBS[key]
+                job = JOBS.get(key)
+                if job is None or job["status"] != "queued":
+                    continue
                 job.update(status="running", phase="research", startedAt=chat_history.stamp())
             previous = None
             if "chatId" in job:
                 with closing(connect()) as db, db:
                     started = chat_history.start(db, job["owner"], key)
                 if started is None:
+                    # SQLite has no queued turn for this dispatch. Its existing durable state is authoritative.
+                    with GUARD:
+                        JOBS.pop(key, None)
                     continue
                 payload, previous = started
             with model_progress(lambda phase: update_phase(job, phase)),openai_provider.request_scope(payload) as external:
@@ -295,10 +302,11 @@ def worker():
             finish_job(job, result)
         except Exception:
             logging.exception("Research worker interrupted")
-            try:
-                finish_job(job, error="This request could not finish. Retry this message or submit it again.")
-            except sqlite3.Error:
-                logging.exception("Unable to persist research failure")
+            if job is not None:
+                try:
+                    finish_job(job, error="This request could not finish. Retry this message or submit it again.")
+                except sqlite3.Error:
+                    logging.exception("Unable to persist research failure")
         finally:
             PENDING.task_done()
 

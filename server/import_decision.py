@@ -83,6 +83,14 @@ def current_delivery(rows, role, route, product, checked):
                   and row.get("calculationInputs"))
 
 
+def bound_acquisition(rows, figure, route, product, checked):
+    key = figure.get("acquisitionRecordUrl"), figure.get("acquisitionRecordLocator")
+    if not all(key):
+        return None
+    return current_delivery((row for row in rows if (row.get("recordUrl"), row.get("recordLocator")) == key
+                             and row.get("currency") == figure.get("currency")), DELIVERED, route, product, checked)
+
+
 def resale_records(rows, market, channel, product, checked):
     """Keep scoped completed transactions distinct from current asking prices."""
     requested = (channel or "").casefold()
@@ -205,25 +213,22 @@ def build_import_decision(report):
                                    and scope_matches(row, product)) if route == "CN_US" else None)
     benchmark = next((row for row in rows if row.get("priceRole") == BENCHMARK_CEILING and row.get("conditional")
                       and row.get("calculationInputs") and exact_amount(row, checked)), None)
-    scenario_net = next((row for row in rows if row.get("priceRole") == BENCHMARK_NET and row.get("conditional")
-                         and row.get("calculationInputs") and exact_amount(row, checked)), None)
     resale_floor = next((row for row in rows if row.get("priceRole") == BENCHMARK_RESALE_FLOOR
                          and row.get("calculationInputs") and exact_amount(row, checked) and scope_matches(row, product)), None)
-    if scenario_net:
-        related = [row for row in rows if (row.get("recordUrl"), row.get("recordLocator")) ==
-                   (scenario_net.get("acquisitionRecordUrl"), scenario_net.get("acquisitionRecordLocator"))]
-        if bound := current_delivery(related, DELIVERED, route, product, checked):
-            landed = bound
     sale = None
     if goal != "landed-cost" and not set(fields) - TRADE_FIELDS:
         net, spread, sale = resale_records(rows, market, state.get("channel"), product, checked)
-        if net and landed:
+        if net and bound_acquisition(rows, net, route, product, checked):
             status = outcome(calculated_amount(net))
             return decision(status, "One-unit outcome modeled from a matching completed sale.",
                             "Check that the purchase terms and selling costs still apply to your order.",
                             (checkpoint("resale", "Completed sale", "The comparison uses the matched condition, pack, and payment records."),),
                             [net])
-        if scenario_net and landed:
+        scenario_net, scenario_landed = next(((row, acquisition) for row in rows
+            if row.get("priceRole") == BENCHMARK_NET and row.get("conditional") and row.get("calculationInputs")
+            and exact_amount(row, checked) and (acquisition := bound_acquisition(rows, row, route, product, checked))),
+            (None, None))
+        if scenario_net:
             asking = scenario_net.get("marketBasis") == "matching U.S. asking price"
             auction = scenario_net.get("marketBasis") == AUCTION_PRICE_BASIS
             channel_name = scenario_net.get("marketplaceName")
@@ -237,8 +242,8 @@ def build_import_decision(report):
             return decision(outcome(calculated_amount(scenario_net)), headline,
                             "Check the packed weight, listing plan and delivery address for your order.",
                             (checkpoint("scope", "Modeled sale", scope),),
-                            [landed, scenario_net])
-        if spread and landed:
+                            [scenario_landed, scenario_net])
+        if spread and bound_acquisition(rows, spread, route, product, checked):
             return decision("pending", "A comparable sale establishes the item-price spread.",
                             "Verify the seller fee, local purchase tax, buyer shipping charge, and outbound fulfillment for the matched sale.",
                             (checkpoint("resale", "Completed sale", "The spread compares item price with delivered acquisition."),),

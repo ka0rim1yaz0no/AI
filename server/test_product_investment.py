@@ -204,7 +204,11 @@ class ProductInvestment(unittest.TestCase):
             photo=ask("",image="fixture")
             self.assertEqual(photo["title"],"Black flat-brim baseball cap")
             self.assertIn("Possible matches",photo["answer"])
-            self.assertNotIn("economicInputs",photo)
+            self.assertEqual(photo["productCandidates"][0]["kind"],"photo category")
+            self.assertEqual(photo["productEvidence"]["subject"],observation["name"])
+            self.assertEqual(photo["economicInputs"]["quantity"],1)
+            self.assertNotIn("unitPrice",photo["economicInputs"])
+            self.assertNotIn("sellingPrice",photo["economicInputs"])
             followup=ask("is this product is best to invest and profitable?",photo)
             vision.assert_called_once_with("fixture")
         item=followup["productCandidates"][0]
@@ -220,10 +224,42 @@ class ProductInvestment(unittest.TestCase):
                 report=ask(query,followup)
                 self.assertEqual(report["productCandidates"][0]["name"],observation["name"])
                 self.assertIn("photoIdentification",report["investmentContext"])
-        selected=ask("1",followup)
+        with patch("research.inspect_product_image",side_effect=AssertionError("The saved photo choices should be reused")):
+            selected=ask("choose possible match 1",followup)
         self.assertEqual(selected["productCandidates"][0]["kind"],"user-confirmed photo candidate")
         self.assertEqual(selected["productEvidence"]["subject"],"Tribal T-Star snapback")
         self.assertNotIn("photoIdentification",selected["investmentContext"])
+
+    def test_explicit_product_photo_research_attaches_only_comparable_evidence(self):
+        observation={"name":"Ceramic coffee dripper","candidates":[],"question":"Look for a model label."}
+        reference={"priceRole":"merchant-comparable-ask","label":"Comparable listing price","value":"USD 25.00",
+                   "status":"sourced","variant":"White ceramic coffee dripper","sourceName":"Example merchant",
+                   "recordUrl":"https://merchant.example/products/white-ceramic-dripper","recordLocator":"Offer.price",
+                   "displayOnly":True,"useForCost":False}
+        dossier={"subject":observation["name"],"facts":[reference],"observations":[],"attempts":[],"summary":[]}
+        for query in ("Can you check prices for the product in this photo?", "How much is this?"):
+            with self.subTest(query=query), patch("research.inspect_product_image",return_value=observation) as vision, \
+                 patch("evidence_prices.product_evidence",return_value=dossier) as lookup:
+                report=ask(query,image="fixture")
+                vision.assert_called_once_with("fixture")
+                self.assertEqual(lookup.call_args.args[1]["kind"],"photo category")
+                self.assertEqual(report["productEvidence"]["facts"],[reference])
+                self.assertNotIn("unitPrice",report["economicInputs"])
+                self.assertNotIn("sellingPrice",report["economicInputs"])
+
+    def test_model_only_photo_cannot_bind_exact_checkout(self):
+        from domestic_checkout_records import checkout_product
+
+        name="AeroPress Original Coffee Maker"
+        observation={"name":name,"candidates":[name],"question":"Check the model label."}
+        self.assertIsNotNone(checkout_product({"name":name,"kind":"user-named"}))
+        self.assertIsNone(checkout_product({"name":name,"kind":"photo category"}))
+        with patch("research.inspect_product_image",return_value=observation), \
+             patch("evidence_prices.product_evidence",side_effect=AssertionError("Model hypothesis entered exact lookup without confirmation")):
+            report=ask("Analyze this product photo",image="fixture")
+        self.assertIn("Possible matches",report["answer"])
+        self.assertTrue(report["investmentContext"]["awaitingProduct"])
+        self.assertNotIn("economicInputs",report)
 
     def test_commercial_qualifiers_do_not_become_product_names(self):
         from product_investment import requested_names

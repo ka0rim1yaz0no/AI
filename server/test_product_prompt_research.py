@@ -1,4 +1,5 @@
 import os
+import json
 import unittest
 from unittest.mock import patch
 
@@ -34,6 +35,40 @@ class ProductPromptResearch(unittest.TestCase):
                 self.assertEqual(r["investmentContext"]["selected"],0)
                 self.assertNotIn("sellingPrice",r["economicInputs"])
 
+    def test_free_form_commercial_requests_find_the_named_product_on_the_first_turn(self):
+        for prompt, product, quantity in (
+            ("Adidas Samba: how much would I pay to get it to Portland and what could I make reselling on eBay?", "Adidas Samba", 1),
+            ("Can I make money flipping Hario V60 02 White on eBay?", "Hario V60 02 White", 1),
+            ("Nalgene Sustain 32 oz bottle - supplier prices, USA shipping, and landed cost please", "Nalgene Sustain 32 oz bottle", 1),
+            ("Is Sony WH-1000XM5 in stock?", "Sony WH-1000XM5", 1),
+            ("Adidas Samba from China to USA, 5 pairs", "Adidas Samba", 5),
+            ("What's the landed cost of a Le Creuset 5.5 qt Dutch oven if I order 12 from China?", "Le Creuset 5.5 qt Dutch oven", 12),
+            ("How much is OXO Good Grips Swivel Peeler delivered to California?", "OXO Good Grips Swivel Peeler", 1),
+            ("Show me the total with postage to Los Angeles, CA for the OXO Good Grips Swivel Peeler", "OXO Good Grips Swivel Peeler", 1),
+        ):
+            with self.subTest(prompt=prompt), patch("conversation.local_reply", side_effect=AssertionError("Unstructured market answer")):
+                result = self.ask(prompt)
+            self.assertEqual(result["productEvidence"]["subject"], product)
+            self.assertEqual(result["economicInputs"]["quantity"], quantity)
+            self.assertNotIn("sellingPrice", result["economicInputs"])
+
+    def test_variant_change_researches_the_new_size_instead_of_reusing_old_quote(self):
+        original = self.ask("Give me a table for Adidas Samba OG B75806 size 9")
+        original["investmentContext"]["fields"] = {"unitPrice":{"amount":"99", "currency":"USD"}}
+        report = self.ask("What about size 8.5?", original)
+        self.assertEqual(report["productEvidence"]["subject"], "Adidas Samba OG B75806 size 8.5")
+        self.assertNotIn("unitPrice", report["economicInputs"])
+
+    def test_local_product_extractor_can_only_return_a_verbatim_public_label(self):
+        query = "Any room for arbitrage? Margin is the concern. Knipex Cobra XS 87 00 100 is the candidate."
+        for label, expected in (("Knipex Cobra XS 87 00 100", "Knipex Cobra XS 87 00 100"),
+                                ("Knipex Cobra XL", ""), ("Margin is the concern", "")):
+            response = {"message":{"content":json.dumps({"product":label})}}
+            with self.subTest(label=label), patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0", "AISSISTLY_CHAT":"on"}), \
+                 patch("conversation.local_json", return_value=response) as local:
+                self.assertEqual(conversation.local_product_subject(query), expected)
+                self.assertEqual(local.call_args.kwargs["slot_wait"], 0.5)
+
     def test_explicit_product_tables_use_structured_grounded_evidence_without_model(self):
         for question in ("give me a table for adidas samba", "Show me a price table for Adidas Samba OG in the US."):
             with self.subTest(question=question), patch("conversation.local_reply",side_effect=AssertionError("Raw table generation")), \
@@ -48,7 +83,7 @@ class ProductPromptResearch(unittest.TestCase):
 
     def test_table_and_invest_on_it_keep_saved_variant_and_user_order_context(self):
         original = self.ask("Give me a table for Adidas Samba OG Cloud White size 9")
-        for question in ("Show me the table for it", "I want to invest on it", "I want to invest in it for resale"):
+        for question in ("Show me the table for it", "Show me a table for it with only verified rows", "I want to invest on it", "I want to invest in it for resale"):
             with self.subTest(question=question), patch("conversation.local_reply",side_effect=AssertionError("Lost selection")):
                 report = self.ask(question,original)
             self.assertEqual(report["title"],original["title"])

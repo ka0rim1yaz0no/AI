@@ -3,6 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 import re
 
+from delivery_scope import allows_portland
 from delivered_offers import cash, components
 from site_products import boundary
 from sources import now
@@ -17,7 +18,6 @@ PORTLAND = "Portland, OR 97201"
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
 MODEL = re.compile(r"\bHS[- ]?02A\b", re.I)
 OTHER_ITEM = re.compile(r"\b(?:HS[- ]?02B|HS[- ]?03|accessories|tips? only|stand only|charger only|replacement)\b", re.I)
-ZIP = re.compile(r"\b(?:zip(?:\s*code)?|postal code)\s*[:#]?\s*(\d{5})\b", re.I)
 
 # Explicit commercial variants. The identifier describes the bundle, independently of the iron's model number.
 OFFER_RECORDS = (
@@ -109,7 +109,7 @@ def lookup_equipment_sellers(subject, direction, *, as_of=None, order_text=""):
     if not eligible_equipment_sellers(subject, direction) or checked_at is None or checked_at < boundary(REVIEWED_AT):
         return result
 
-    explicit_zips = set(ZIP.findall(order_text or ""))
+    include_delivery = allows_portland(order_text)
     for record in OFFER_RECORDS:
         seller = record["seller"]
         if not any(attempt["url"] == record["terms"] for attempt in result["attempts"]):
@@ -136,7 +136,7 @@ def lookup_equipment_sellers(subject, direction, *, as_of=None, order_text=""):
                  "conditions": (f"{record['capture']}. One {record['variant']} at its displayed asking price. "
                                 "Contents differ from the KU-tip USB-C cable kit. Destination charges remain separate.")}
         result["rows"].append(offer)
-        if domestic and (not explicit_zips or explicit_zips == {"97201"}):
+        if domestic and include_delivery:
             result["rows"].extend(domestic_rows(record, scope, offer, date))
         if domestic:
             continue

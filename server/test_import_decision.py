@@ -4,7 +4,8 @@ from automatic_economics import add_published_costs
 from delivered_offers import BEFORE_DUTIES, DELIVERED
 from evidence import annotate_report
 from import_decision import build_import_decision
-from resale_economics import COMPLETED_SPREAD, PROJECTED_NET, TRANSACTION_FEE, add_completed_resale
+from product_query_scope import completed_sale_window, filter_completed_sales
+from resale_economics import BENCHMARK_NET, COMPLETED_SPREAD, PROJECTED_NET, TRANSACTION_FEE, add_completed_resale
 from site_products import boundary
 
 
@@ -135,6 +136,44 @@ class ImportDecisionTests(unittest.TestCase):
             result = build_import_decision(report(cost, sale(observationDate="2026-11-30")))
             self.assertEqual([row["priceRole"] for row in result["figures"]], ["marketplace-completed-sale"])
             self.assertEqual(result["figures"][0]["observationDate"], "2026-11-30")
+
+    def test_mixed_report_binds_modeled_net_to_the_current_scoped_acquisition(self):
+        primary = delivered()
+        matched = delivered("48.00", recordUrl="https://seller.test/kit-1", recordLocator="Kit 1 purchase")
+        net = record(BENCHMARK_NET, "30.00", status="calculated", conditional=True,
+                     calculationInputs=[sale()], acquisitionRecordUrl=matched["recordUrl"],
+                     acquisitionRecordLocator=matched["recordLocator"],
+                     marketBasis="completed sale", marketplaceName="PangoBooks")
+        result = build_import_decision(report(primary, matched, net, channel="eBay"))
+        self.assertEqual(result["status"], "modeled-profit")
+        self.assertIn("PangoBooks", result["headline"])
+        self.assertEqual(result["figures"], [matched, net])
+
+        for unbound in ({**matched,"sku":"OTHER","mpn":"OTHER"},
+                        {**matched,"recordLocator":"Other kit’s purchase"},
+                        {**matched,"checkedAt":"2026-12-06T09:00:00Z"}):
+            with self.subTest(unbound=unbound):
+                result = build_import_decision(report(primary, unbound, net))
+                self.assertNotEqual(result["status"], "modeled-profit")
+                self.assertNotIn(net, result["figures"])
+
+    def test_completed_sale_economics_cannot_switch_to_a_different_acquisition_record(self):
+        case = report(delivered(), sale(), *transaction_costs(), channel="eBay")
+        add_completed_resale(case)
+        case["sections"][0]["items"][0] = delivered(recordUrl="https://seller.test/replacement")
+        result = build_import_decision(case)
+        self.assertEqual(result["status"], "priced-acquisition")
+        self.assertNotIn(PROJECTED_NET, [row["priceRole"] for row in result["figures"]])
+        self.assertNotIn(COMPLETED_SPREAD, [row["priceRole"] for row in result["figures"]])
+
+    def test_previous_completed_sale_cannot_drive_profit_for_a_new_window(self):
+        window = completed_sale_window("Completed sales in the last 30 days and landed cost", "CN_US", "eBay", boundary(STAMP))
+        for date, expected in (("2026-11-08", "priced-acquisition"), ("2026-11-09", "modeled-profit")):
+            with self.subTest(sale_day=date):
+                rows = filter_completed_sales([delivered(), sale(observationDate=date), *transaction_costs()], window)
+                case = report(*rows, channel="eBay")
+                add_completed_resale(case)
+                self.assertEqual(build_import_decision(case)["status"], expected)
 
     def test_delivery_evidence_reuses_the_target_floor_and_preserves_incomplete_duties(self):
         case = report(delivered(), target={"amount": "20", "currency": "%"})

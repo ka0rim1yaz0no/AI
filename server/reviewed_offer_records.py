@@ -2,9 +2,9 @@
 from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
-import re
 
 from completed_sale_records import exact_match
+from delivery_scope import allows_portland
 from delivered_offers import DELIVERED, FREIGHT, PREPAID, cash, components
 from site_products import boundary
 from sources import now
@@ -152,15 +152,21 @@ def reviewed_import_offers(subject, direction, *, as_of=None, order_text=""):
     clock = boundary(as_of or now())
     if direction != "CN_US" or not clock:
         return result
-    if any(zip_code != "97201" for zip_code in re.findall(r"\b(?:zip(?:\s*code)?|postal code)\s*[:#]?\s*(\d{5})\b", order_text, re.I)):
-        return result
+    include_delivery = allows_portland(order_text)
     product = subject if isinstance(subject, dict) else {"name": subject}
     for offer in REVIEWED:
         checked = boundary(offer["checkedAt"])
         match_code = not offer.get("bundleKey") or product.get("bundleKey") == offer["bundleKey"]
         if not checked <= clock < checked + REVIEW_PERIOD or not exact_match(product, offer, match_code=match_code):
             continue
-        result["rows"].extend(deepcopy(offer["rows"]))
+        for row in deepcopy(offer["rows"]):
+            if include_delivery:
+                result["rows"].append(row)
+            elif row.get("priceRole") == "merchant-retail-ask":
+                row.pop("postalCode", None)
+                row.pop("destinationRegion", None)
+                result["rows"].append(row)
         result["attempts"].append({"sourceName": offer["sourceName"], "url": offer["recordUrl"], "status": "confirmed",
-                                   "checkedAt": offer["checkedAt"], "reason": "Individually checked this variant’s price, shipping and included import fees to ZIP 97201."})
+                                   "checkedAt": offer["checkedAt"], "reason": ("Individually checked this variant’s price, shipping and included import fees to ZIP 97201."
+                                                                             if include_delivery else "The item price is from the checked listing. Delivery terms for the requested area are separate.")})
     return result

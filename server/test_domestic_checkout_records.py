@@ -46,7 +46,8 @@ class DomesticCheckoutTests(unittest.TestCase):
 
     def test_quotes_respect_product_direction_destination_quantity_and_age(self):
         name = "iFixit Mako Driver Kit"
-        for quantity, order in ((1, "Ship to 10001"), (1, "ZIP code 10001"), (2, "Two kits")):
+        for quantity, order in ((1, "Ship to 10001"), (1, "ZIP code 10001"), (1, "Delivered to California"),
+                                (1, "Ship it to Portland, Maine"), (2, "Two kits")):
             with self.subTest(quantity=quantity, order=order):
                 result = checkout_evidence(name, "CN_US", as_of=CHECKED, quantity=quantity, order_text=order)
                 self.assertEqual(len(result["observations"]), 2)

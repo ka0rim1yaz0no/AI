@@ -3,8 +3,9 @@ import re
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 
+from delivery_scope import portland_applies, portland_only, requested_delivery
 from product_grounding import result
-from product_query_scope import CURRENT, market_day
+from product_query_scope import CURRENT, completed_sale_window, market_day
 from sources import SourceError, clipped, now
 
 
@@ -112,16 +113,31 @@ NO_PRODUCT=re.compile(
 NON_PRODUCT_OBJECT=re.compile(r"^(?:and|or|but|(?:(?:and|or|but)\s+)?(?:profitable|profitability|worth(?: it| the investment)?|best|viable|safe|a good investment))$",re.I)
 ECONOMIC_TAIL=re.compile(r"\s+(?:(?:and|be|is|look|would be|could be)\s+)?(?:worth (?:it|buying|importing|reselling)|profitable|a good investment)\s*[.?! ]*$",re.I)
 PHOTO_REQUEST=re.compile(
-    r"^(?:please\s+)?(?:what(?:'s| is) (?:this|that|in (?:this|the) (?:photo|image))|identify (?:this|the) (?:photo|image|it|product|item)|"
+    r"^(?:please\s+)?(?:what(?:'s| is) (?:(?:this|that)(?=\s*(?:[.?!,]|$|(?:product|item|photo|image|picture)\b))|in (?:this|the) (?:photo|image))|identify (?:this|the) (?:photo|image|it|product|item)|"
     r"(?:can you )?recognize (?:this|it)|(?:here(?:'s| is) )?(?:the |my |this )?product (?:photo|image|picture)|"
     r"(?:here(?:'s| is) )?(?:the |my |this )?(?:photo|image|picture)|这是什么|识别(?:这个|这款|图片|照片)|这(?:张)?(?:图片|照片))\b",re.I)
+PHOTO_LOOKUP = re.compile(
+    r"^(?:(?:please|can (?:you|u)|could you)\s+)*(?:analy[sz]e|identify|check|research|look up|find)\s+"
+    r"(?:(?:the\s+)?(?:prices?|availability|shipping|sellers?|stock)\s+(?:for|of|on)\s+)?"
+    r"(?:(?:the|this|that|my)\s+)?(?:product|item)(?:\s+(?:photo|image|picture)|\s+(?:in|from)\s+(?:this|that|the|my)\s+(?:photo|image|picture))\b"
+    r"|^(?:请)?(?:分析|查询|研究)(?:一下)?(?:这张(?:照片|图片)(?:里|中)?|图中|照片里|图片中)(?:的)?(?:商品|产品|物品)", re.I)
+PHOTO_PRICE = re.compile(r"^(?:please\s+)?(?:how much (?:is|does|would)|what(?:'s| is) (?:the )?(?:price|cost) (?:of|for))\s+"
+                         r"(?:this|that|it)(?:\s+(?:cost|to import))?[.?! ]*$", re.I)
+PHOTO_UNCLEAR_TYPE = re.compile(
+    r"^(?:(?:an?|the|possibly|maybe)\s+)*(?:(?:unknown|unidentified|unclear|unrecognizable|ambiguous|something|not sure|can(?:not|'t) tell)\b.*|"
+    r"(?:(?:small|large|dark|light|black|white|colorful|rectangular|round|blurry)\s+)*(?:object|item|thing|shape|logo|mark)(?:\s.*)?|"
+    r"(?:a (?:photo|picture|image) of )?(?:person|people|man|woman|child|dog|cat|landscape|scene|portrait|selfie|document|receipt|invoice|quotation)(?:\s+(?!toy\b|bed\b|bowl\b|food\b|treat\b|collar\b|harness\b).*)?|"
+    r"(?:不明|无法识别|模糊)(?:物体|物品|商品)?|人物|风景|人像)$", re.I)
+PHOTO_CHOICE = re.compile(r"^(?:(?:please|now)\s+)?(?:(?:confirm|use|choose|pick|select|analy[sz]e|check)\s+)?"
+                          r"(?:(?:the|your)\s+)?(?:photo\s+)?(?:possible\s+)?(?:match|candidate)\s*#?\s*"
+                          rf"(?P<index>{INDEX})[.?! ]*$", re.I)
 
 
 def product_photo_request(query):
     q=query.strip().replace("’", "'")
     if not q:
         return True
-    return bool(PHOTO_REQUEST.search(q) or photo_research_request(q))
+    return bool(PHOTO_REQUEST.search(q) or PHOTO_LOOKUP.search(q) or PHOTO_PRICE.fullmatch(q) or photo_research_request(q))
 
 
 def photo_research_request(query):
@@ -309,12 +325,15 @@ def field_matches(q):
         target=re.search(target_words+r"\s*(?:is|of|at|=|[:：])?\s*"+FIG+r"\s*%",clause,re.I) or re.search(FIG+r"\s*%\s*"+target_words,clause,re.I)
         if target:put("target",target[1],"%",clause)
         market_sales=bool(MARKET_SALES.search(clause))
-        qtys=() if market_sales else re.finditer(FIG+r"\s*(?:(sellable|sold|saleable)\s+)?(?:units?|pieces?|pcs|phones?|items?|件|台|个)(?![a-z])",clause,re.I)
+        qtys=() if market_sales else re.finditer(FIG+r"\s*(?:(sellable|sold|saleable)\s+)?(?:units?|pieces?|pairs?|pcs|phones?|items?|件|台|个)(?![a-z])",clause,re.I)
         for m in qtys:
             if re.search(r"(?:per|/|pack of|box of|carton of|卖出|预计销售)\s*$",clause[:m.start()],re.I):continue
             sold=m[2] or re.search(r"(?:sell(?:able)?|sold|expect to sell)\s*$",clause[:m.start()],re.I) or re.match(r"\s*(?:sold|sellable|sell)\b",clause[m.end():],re.I)
             if not re.match(r"\s*(?:per|/)\s*(?:box|pack|carton)",clause[m.end():],re.I):
                 put("sellable" if sold else "quantity",m[1],"units",clause)
+        if not market_sales and (count := re.search(r"\bif (?:i|we) (?:buy|order|import)\s+" + FIG +
+                                                   r"(?=\s*(?:from\b|at\b|instead\b|[?.!]|$))", clause, re.I)):
+            put("quantity", count[1], "units", clause)
         for key,pattern in (("sellable",r"(?:sellable(?: units)?|units sold|expected (?:sales|units sold)|预计售出数量)"),("quantity",r"(?:order (?:size|quantity)|\b(?:quantity|qty)\b|订量|数量)")):
             if market_sales:continue
             if m:=re.search(pattern+r"\s*(?:is|of|=|[:：])?\s*([+−-]?)\s*"+FIG,clause,re.I):
@@ -452,14 +471,21 @@ def photo_category(photo):
     return {"name":photo["name"],"kind":"photo category","photoIdentification":photo}
 
 
-def photo_reply(payload,state,prior,photo,zh,*,research_now=False):
-    if photo["name"]:
-        product=photo_category(photo)
-        if research_now:
-            state.pop("awaitingProduct",None)
-            state.update(candidates=[product],selected=0,goal="landed-cost" if COST_QUESTION.search(payload["query"]) and not COST_INTENT.search(payload["query"]) else "profit")
-            return estimate(payload,state,product,prior,now(),zh,first_look=True)
-    lead=(f"照片中可见：{photo['name']}。" if zh else f"The photo appears to show a {photo['name'][0].lower()+photo['name'][1:]}.") if photo["name"] else ""
+def observed_photo_type(photo):
+    from domestic_checkout_records import checkout_product
+    from evidence_prices import MODEL_CODE, catalog_phrase
+
+    label = intake_label(photo["name"])
+    if not label or not catalog_phrase(label) or PHOTO_UNCLEAR_TYPE.fullmatch(label):
+        return ""
+    if (re.search(r"\b(?:or|versus)\b|或者", label, re.I) or MODEL_CODE.search(label)
+            or checkout_product(label) or any(identity(label) == identity(option) for option in photo["candidates"])):
+        return ""
+    return label
+
+
+def photo_reply(payload,state,prior,photo,zh):
+    lead=(f"照片中可见：{photo['name']}。" if zh else f"The photo appears to show {photo['name']}.") if photo["name"] else ""
     candidates=photo["candidates"]
     if candidates:
         options="\n".join(f"{i}. {name}" for i,name in enumerate(candidates,1))
@@ -468,11 +494,15 @@ def photo_reply(payload,state,prior,photo,zh,*,research_now=False):
           "The brand and exact model need a product record or label. I can still research prices and costs for comparable products.")
     if not photo["name"]:
         note=("请确认商品名称或发一张型号标签的近照。" if zh else "Confirm which one it is, or send a close-up of the model label.")
-    reply=intake_reply(payload,state,(lead.strip()+"\n\n" if lead else "")+note)
-    if photo["name"]:
-        reply["title"]=photo["name"]
-        reply["productCandidates"]=[product]
-    return reply
+        return intake_reply(payload,state,(lead.strip()+"\n\n" if lead else "")+note)
+    product=photo_category(photo)
+    state.pop("awaitingProduct",None)
+    state.update(candidates=[product],selected=0,goal="landed-cost" if COST_QUESTION.search(payload["query"]) and not COST_INTENT.search(payload["query"]) else "profit")
+    report=estimate(payload,state,product,prior,now(),zh,first_look=True)
+    details=report["answer"].partition("\n\n")[2]
+    report["answer"]="\n\n".join(part for part in (lead,note,details) if part)
+    report["title"]=photo["name"]
+    return report
 
 
 def product_intake(payload,previous=None,*,listing_url=None):
@@ -484,8 +514,10 @@ def product_intake(payload,previous=None,*,listing_url=None):
     image=payload.get("image")
     standalone_photo=bool(image and product_photo_request(query))
     photo_candidates=old.get("choices") or []
+    photo_choice=PHOTO_CHOICE.fullmatch(query) if not image and old.get("photoIdentification") else None
+    photo_number=SHORT.fullmatch(query) if not image and old.get("photoIdentification") and photo_candidates else None
     photo_selection=not image and old.get("photoIdentification") and (
-        SHORT.fullmatch(query) or find_intake_choice(intake_label(query),photo_candidates))
+        photo_choice or photo_number or find_intake_choice(intake_label(query),photo_candidates))
     start=wants_intake(query,bool(candidate_rows(prior)))
     legacy=not old and wants_intake(prior.get("query",""))
     if not (start or pending or legacy or listing_url or standalone_photo or photo_selection):return None
@@ -524,10 +556,16 @@ def product_intake(payload,previous=None,*,listing_url=None):
     name_query=URL.sub("",query) if url else query
     photo_question=standalone_photo or old.get("photoIdentification") and photo_research_request(query)
     name=intake_label(name_query) if not photo_question or PRODUCT_FIELD.search(name_query) or requested_names(name_query) else ""
+    if photo_choice or photo_number:
+        name=""
     if url and not PRODUCT_FIELD.search(name_query) and not requested_names(name_query) and COST_INTENT.search(name_query):
         name=""
     choices=old.get("choices") or []
-    ordinal=selection_index(query) if not name else None
+    if photo_choice:
+        index=photo_choice["index"].casefold()
+        ordinal=int(index) if index.isdigit() else ORDINAL_WORDS.get(index)
+    else:
+        ordinal=selection_index(query) if not name else None
     chosen=find_intake_choice(name,choices)
     if not chosen and ordinal is not None and 1<=ordinal<=len(choices):
         chosen=choices[ordinal-1]
@@ -584,13 +622,13 @@ def product_intake(payload,previous=None,*,listing_url=None):
         except (SourceError,ValueError) as exc:
             photo={"name":"","candidates":[]}
             warning.append(str(exc))
-        photo["name"]=intake_label(photo["name"])
         photo["candidates"]=list(dict.fromkeys(name for candidate in photo["candidates"] if (name:=intake_label(candidate))))
+        photo["name"]=observed_photo_type(photo)
         photo["checkedAt"]=now()
         if photo["name"] or photo["candidates"]:
             state["photoIdentification"]=photo
             state["choices"]=[{"name":m,"kind":"photo candidate"} for m in photo["candidates"]]
-            return photo_reply(payload,state,prior,photo,zh,research_now=photo_research_request(query) and not start)
+            return photo_reply(payload,state,prior,photo,zh)
         answer="我暂时无法确认照片中的型号。请发商品名称或标签近照。" if zh else "I couldn’t confirm the product from the photo. Send its name or a close-up of the model label so I can check the right prices."
         return intake_reply(payload,state,answer,warning)
     if not chosen and name and sum(identity(c["name"])==identity(name) for c in choices)>1:
@@ -606,7 +644,7 @@ def product_intake(payload,previous=None,*,listing_url=None):
         state.update(candidates=[product],selected=0)
         return estimate(payload,state,product,prior,now(),zh,first_look=True)
     if photo_research_request(query) and (photo:=state.get("photoIdentification")) and photo["name"]:
-        return photo_reply(payload,state,prior,photo,zh,research_now=True)
+        return photo_reply(payload,state,prior,photo,zh)
     if refers_to_estimate(query):
         return intake_reply(payload,state,ask)
     if fields or marketplace_channel(query) or destination_for(query,None) or NO_PRODUCT.fullmatch(query.strip(" .?!。！？")) or (choices and ordinal):
@@ -1218,6 +1256,18 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
     dossier=state.get("dossier")
     query=payload.get("query","")
     scope={"direction":route,"marketplace":channel,"quantity":str(q),"subject":identity(name)}
+    declared_delivery = requested_delivery(query)
+    prior_scope = (dossier or {}).get("scope") or {}
+    remembered_delivery = prior_scope.get("deliveryDestination") if prior_scope.get("direction") == route else None
+    delivery_destination = declared_delivery or remembered_delivery
+    delivery_text = f"{query}\nDestination: {delivery_destination}" if delivery_destination and not declared_delivery else query
+    if delivery_destination:
+        scope["deliveryDestination"] = delivery_destination
+    state["deliveryDestination"] = delivery_destination
+    from site_products import boundary
+
+    if sale_window := completed_sale_window(query, route, channel, boundary(stamp)):
+        scope["completedSaleWindow"] = [day.isoformat() for day in sale_window]
     refresh=bool(payload.get("_freshSources") or CURRENT.search(query) and COMMERCIAL_CHECK.search(query) or
                  dossier and (not dossier_is_current(dossier,scope,stamp) or DELIVERY_SCOPE.search(query)))
     new_check=not dossier or refresh
@@ -1230,14 +1280,17 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
         if payload.get("_competitorRequested"):
             options["competitor"] = True
         dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
-                                 order_text=query,**options)
+                                 order_text=delivery_text,**options)
         from domestic_checkout_records import checkout_evidence
 
-        verified_checkout = checkout_evidence(product, route, as_of=stamp, quantity=q, order_text=query)
+        verified_checkout = checkout_evidence(product, route, as_of=stamp, quantity=q, order_text=delivery_text)
         for field in ("observations", "facts", "attempts"):
             if verified_checkout[field]:
                 dossier.setdefault(field, []).extend(verified_checkout[field])
         dossier["scope"]=scope
+    if delivery_destination and not portland_applies(delivery_destination):
+        for field in ("observations", "facts"):
+            dossier[field] = [row for row in dossier.get(field, []) if not portland_only(row)]
     state["dossier"]=dossier
     price_rows=dossier.get("observations",[])
     if dossier.get("facts"):sections.append({"title":"Product and market evidence","items":dossier["facts"]})
@@ -1300,7 +1353,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
                   ("DHL Express China", lookup_dhl_benchmark, (route, name, query))]
         if route == "CN_US":
             checks.insert(0, ("BuyCN", lambda: lookup_buycn_freight(name, route, dossier["facts"], as_of=stamp,
-                                                                   order_text=query, quantity=1), ()))
+                                                                   order_text=delivery_text, quantity=1), ()))
         rows, attempts = [], []
         for carrier, carrier_result, error in in_parallel(checks, workers=len(checks)):
             if carrier_result:

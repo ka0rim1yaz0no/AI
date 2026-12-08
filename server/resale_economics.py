@@ -2,6 +2,7 @@
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from urllib.parse import urlsplit
 
+from delivery_scope import PORTLAND_ZIP, portland_applies, requested_delivery
 from delivered_offers import DELIVERED, ROUTES, cash, components, current_offer, fresh, same_catalog_item, valid_on
 from site_products import amount_key, boundary
 
@@ -20,7 +21,6 @@ AUCTION_PRICE_BASIS = "government auction hammer price"
 SALE_WINDOW_DAYS = 90
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
 DELAWARE_TAX = "https://revenue.delaware.gov/business-tax-forms/exemption-certificates/"
-PORTLAND_ZIP = "97201"
 CONTIGUOUS_US = {"contiguous united states", "contiguous united states street address",
                  "continental united states", "contiguous us", "lower 48 united states"}
 ALTERNATE_MARKETS = {"mana-pool-us":"Mana Pool", "pangobooks-us":"PangoBooks"}
@@ -549,7 +549,8 @@ def add_public_resale_scenario(report):
     as_of = boundary(report.get("checkedAt"))
     if (not as_of or report.get("direction") != "CN_US" or state.get("goal") == "landed-cost"
             or channel not in (None, "eBay", *ALTERNATE_MARKETS.values()) or report.get("economicInputs", {}).get("quantity") != 1
-            or set(fields) - {"quantity", "target", "budget"} or state.get("quoteBlocker") or state.get("shipmentChargeBlocks")):
+            or set(fields) - {"quantity", "target", "budget"} or state.get("quoteBlocker") or state.get("shipmentChargeBlocks")
+            or not portland_applies(state.get("deliveryDestination") or requested_delivery(report.get("query")))):
         return report
     rows = [row for section in report["sections"] for row in section["items"]]
     if any(row.get("priceRole") == PROJECTED_NET for row in rows):

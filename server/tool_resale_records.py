@@ -1,6 +1,7 @@
 """Reviewed exact-model auction and delivered-offer evidence for equipment."""
 import re
 
+from delivery_scope import allows_portland
 from delivered_offers import DELIVERED
 from reviewed_offer_records import REVIEW_PERIOD, speedpak_offer
 from site_products import boundary
@@ -42,12 +43,17 @@ def reviewed_tool_records(subject, direction, *, as_of, order_text=""):
     result["rows"].append(auction)
     result["attempts"].append({"sourceName":"GovDeals", "url":GOVDEALS_LOT, "checkedAt":TEKTRONIX_CHECK,
                                "status":"confirmed", "reason":"Opened the official closed lot and verified its sold amount and exact model."})
-    other_zip = any(zip_code != "97201" for zip_code in re.findall(r"\b(?:zip(?:\s*code)?|postal code)\s*[:#]?\s*(\d{5})\b", order_text, re.I))
-    if clock >= checked + REVIEW_PERIOD or other_zip:
+    if clock >= checked + REVIEW_PERIOD:
         return result
     offer = speedpak_offer("358156473850", "579.00", "0.00", TEKTRONIX_MODEL, "Tektronix", "TDS2014B",
                            "Guangdong, China", "good-instruments", (), catalog=TEKTRONIX_CATALOG,
                            checked_at=TEKTRONIX_CHECK, condition="used")
+    if not allows_portland(order_text):
+        offer_price = offer["rows"][0]
+        offer_price.pop("postalCode", None)
+        offer_price.pop("destinationRegion", None)
+        result["rows"].append(offer_price)
+        return result
     for row in offer["rows"]:
         if row["priceRole"] == DELIVERED:
             row.update(postageScenarioWeightLb="15", postageScenarioEvidence=[

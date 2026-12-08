@@ -9,6 +9,7 @@ import re
 import time
 from urllib.parse import parse_qs, urlsplit
 
+from delivery_scope import allows_portland
 from delivered_offers import cash, components
 from resale_economics import OREGON_TAX, PORTLAND_ZIP
 from site_crawl import Robots
@@ -21,7 +22,6 @@ PORTLAND = "Portland, OR 97201"
 REVIEW_PERIOD = timedelta(hours=12)
 LIVE_WINDOW = timedelta(minutes=15)
 LIVE_MODE = "live-merchant-cart-quote"
-POSTAL = re.compile(r"\b(?:zip(?:\s*code)?|postal code|(?:ship(?:ping)?|deliver(?:y|ed)?)\s+to)\s*[:#]?\s*(\d{5})\b", re.I)
 PRODUCTS = {
     "aeropress-original-85a01": {
         "variant": "AeroPress Original Coffee Maker (85A01)", "brand": "AeroPress", "mpn": "85A01", "gtin": "085276000855",
@@ -115,6 +115,8 @@ def identity(value):
 
 
 def checkout_product(subject):
+    if isinstance(subject, dict) and subject.get("kind") == "photo category":
+        return None
     name = subject.get("name") if isinstance(subject, dict) else subject
     key = identity(name)
     for product_id, product in PRODUCTS.items():
@@ -288,8 +290,7 @@ def checkout_evidence(subject, direction, *, as_of, quantity=1, order_text=""):
     clock = boundary(as_of)
     if direction != "CN_US" or not product_id or not clock:
         return result
-    requested_postal = set(POSTAL.findall(order_text or ""))
-    include_delivery = quantity == 1 and requested_postal in (set(), {PORTLAND_ZIP})
+    include_delivery = quantity == 1 and allows_portland(order_text)
     online = (abs((datetime.now(timezone.utc) - clock).total_seconds()) <= 300
               and os.getenv("AISSISTLY_OFFLINE", "").lower() not in {"1", "true", "yes"})
     product = PRODUCTS[product_id]

@@ -9,6 +9,7 @@ from datetime import date, datetime, timezone
 from urllib.parse import unquote, urlencode, urlsplit
 
 from cn_market_charts import ChartPage
+from product_query_scope import COMPLETED_ROLE, completed_sale_window, filter_completed_sales
 from site_products import amount_key, boundary
 from sources import SourceError, SourceHTTPError, discover, now, read_public
 
@@ -1387,6 +1388,12 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             dossier["observations" if row["priceRole"] == "merchant-retail-ask" else "facts"].append(row)
         dossier["attempts"].extend(exact_attempts)
     dossier["facts"] = distinct_auction_facts(dossier["facts"])
+    if sale_window := completed_sale_window(order_text, direction, marketplace, clock):
+        dossier["facts"] = filter_completed_sales(dossier["facts"], sale_window)
+        if not any(row["priceRole"] == COMPLETED_ROLE and row["status"] == "sourced" for row in dossier["facts"]):
+            start, end = sale_window
+            dates = str(start) if start == end else f"{start} to {end}"
+            dossier["summary"].append(f"The sources checked did not establish a completed marketplace sale for {dates}.")
     historic=[r for r in dossier["facts"] if r["priceRole"]=="historical-manufacturer-rrp"]
     if historic:
         entries=[r["variant"].split(" Pro ")[-1]+" "+r["value"]+" ("+r["effectiveDate"]+")" for r in historic]
@@ -1417,7 +1424,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     for row in [r for r in dossier["facts"] if r["priceRole"] in (DELIVERED, BEFORE_DUTIES)][:2]:
         dossier["summary"].append(f"{row['label']} is {row['value']} for one {row['variant']}. {row['conditions']}")
     for row in [r for r in dossier["facts"] if r["priceRole"] == "auction-archive-hammer"][:2]:
-        dossier["summary"].append(f"UX Search records a {row['value']} hammer price for {row['variant']} on {row['observationDate']}. {row['conditions']}")
+        publisher = row.get("sourceName") or urlsplit(row["recordUrl"]).hostname or "The auction publisher"
+        dossier["summary"].append(f"{publisher} records a {row['value']} hammer price for {row['variant']} on {row['observationDate']}. {row['conditions']}")
     grocery=[row for row in dossier["facts"] if row["priceRole"] in ("open-prices-receipt","open-prices-shelf-tag")]
     for row in grocery[:2]:
         kind="receipt" if row["priceRole"]=="open-prices-receipt" else "shelf tag"

@@ -27,7 +27,10 @@ class ReviewedImportOfferTests(unittest.TestCase):
     def test_rejects_other_mount_postal_scope_route_and_expired_price(self):
         self.assertEqual(self.offer("TTArtisan 50mm f/2 Sony E"), [])
         self.assertEqual(self.offer({"name": PRODUCT, "condition": "used"}), [])
-        self.assertEqual(self.offer(text="price to ZIP 90210"), [])
+        for destination in ("price to ZIP 90210", "delivered to California"):
+            only_price, = self.offer(text=destination)
+            self.assertEqual(only_price["priceRole"], "merchant-retail-ask")
+            self.assertNotIn("postalCode", only_price)
         self.assertEqual(self.offer(route="US_CN"), [])
         self.assertEqual(self.offer(when="2026-12-09T04:00:00+00:00"), [])
 

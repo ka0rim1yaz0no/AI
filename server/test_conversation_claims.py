@@ -97,6 +97,35 @@ class CommercialEvidence(unittest.TestCase):
                 reply=conversation.local_reply("Tell me about the spoon.",[{"role":role,"content":"The toaster is "+price}])
                 self.assertNotIn("$80",reply)
 
+    def test_model_fallback_requires_evidence_for_market_and_order_claims(self):
+        claims = (
+            ("No. 1 on JD today — Adidas Samba OG.", "ranking"),
+            ("The HS-02A ranks first in electronics on eBay today.", "ranking"),
+            ("Demand is high across eBay and Amazon.", "completed-sales record"),
+            ("This product sold five hundred units last month.", "completed-sales record"),
+            ("The cheapest seller is FNIRSI Official in China.", "dated listing"),
+            ("This model was just released on December 8, 2026.", "dated announcement"),
+            ("The general duty is 7.5 percent for this item.", "applicable tariff"),
+            ("Published shipping usually runs thirteen dollars.", "published rate"),
+            ("The seller offers free shipping.", "published rate"),
+            ("At launch, this earned a net margin of 32%.", "landed acquisition cost"),
+            ("This item will turn a profit.", "landed acquisition cost"),
+            ("I checked eBay yesterday.", "underlying record"),
+        )
+        for claim, expected in claims:
+            with self.subTest(claim=claim), patch("conversation.local_json",return_value={"message":{"content":claim}}):
+                reply=conversation.local_reply("Can you tell me about this item?",[])
+                self.assertNotIn(claim,reply)
+                self.assertIn(expected,reply)
+
+    def test_accounting_education_and_attributed_rewrites_survive_model_filter(self):
+        explanation = "Under DDP, the seller is responsible for the applicable import tariff. Gross margin is gross profit divided by revenue."
+        self.assertEqual(conversation.checked_model_text(explanation,"Explain DDP and gross margin.",[]),explanation)
+        caption = "A compact tool for small repairs."
+        self.assertEqual(conversation.checked_model_text(caption,"Write a short caption.",[]),caption)
+        claim = "The HS-02A ranks first in electronics on eBay today."
+        self.assertEqual(conversation.checked_model_text(claim,"Rewrite this sentence: "+claim,[]),claim)
+
     def test_export_volume_followup_preserves_scope_and_detects_ambiguous_identity(self):
         query="Which items sold most on eBay in my export?\nProduct,Quantity sold,Sale date,Marketplace\nLamp,13,2026-01-14,eBay US"
         record=ask(query)

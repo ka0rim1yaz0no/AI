@@ -4,7 +4,8 @@ from unittest.mock import patch
 
 from conversation import product_record_request, respond
 from product_investment import dossier_is_current
-from product_query_scope import focus_product_report
+from product_query_scope import completed_sale_window, filter_completed_sales, focus_product_report
+from site_products import boundary
 
 
 STAMP = "2026-12-08T16:05:00+00:00"
@@ -54,6 +55,33 @@ class ProductQueryScopeTests(unittest.TestCase):
         elsewhere = row("merchant-retail-ask", host="shop.test", observationDate="2026-12-08")
         focus = focus_product_report(report([old, new, sale, elsewhere]), "Current price on eBay?", "price")["productQueryScope"]
         self.assertEqual(focus["items"], [new])
+
+    def test_completed_window_binds_only_to_the_sales_request(self):
+        clock = boundary(STAMP)
+        examples = (
+            ("Completed sales in the last 30 days and landed cost", ("2026-11-09", "2026-12-08")),
+            ("Last 30 days of completed sales and landed cost", ("2026-11-09", "2026-12-08")),
+            ("Completed sales on eBay between 2026-11-01 and 2026-12-03 plus landed cost", ("2026-11-01", "2026-12-03")),
+            ("Sold prices since 2026-12-01 and landed cost", ("2026-12-01", "2026-12-08")),
+            ("Completed sales and landed cost today", ()),
+            ("Today’s shipping estimate and completed sales", ()),
+            ("Current landed cost and fees", ()),
+        )
+        for query, expected in examples:
+            with self.subTest(query=query):
+                window = completed_sale_window(query, "CN_US", "eBay", clock)
+                self.assertEqual(tuple(day.isoformat() for day in window or ()), expected)
+
+    def test_completed_window_uses_sale_day_and_removes_linked_old_charges(self):
+        window = completed_sale_window("Completed sales today plus landed cost", "CN_US", "eBay", boundary(STAMP))
+        old = row("marketplace-completed-sale", "ebay.com", soldAt="2026-12-08T07:59:59Z", observationDate="2026-12-08",
+                  marketplace="ebay-us", transactionId="old")
+        current = row("marketplace-completed-sale", "ebay.com", soldAt="2026-12-08T08:00:00Z", observationDate="2026-12-08",
+                      marketplace="ebay-us", transactionId="current")
+        fee = row("marketplace-completed-sale-fee", "ebay.com", transactionId="old", marketplace="ebay-us")
+        auction = row("auction-archive-hammer", observationDate="2026-12-07")
+        asking = row("merchant-retail-ask", observationDate="2026-12-08")
+        self.assertEqual(filter_completed_sales([old, fee, current, auction, asking], window), [current, asking])
 
     def test_explicit_price_and_sales_followups_use_the_selected_product_and_force_refresh(self):
         with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "1"}):

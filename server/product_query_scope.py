@@ -8,6 +8,9 @@ from site_products import boundary
 
 SALES_ROLES = {"merchant-reported-sold-units", "county-reported-sold-units", "municipal-sold-lots"}
 PRICE_ROLES = {"merchant-retail-ask", "china-seller-ask", "us-source-retail-ask", "county-retail-ask"}
+COMPLETED_ROLE = "marketplace-completed-sale"
+DATED_SALE_ROLES = {COMPLETED_ROLE, "municipal-completed-sale", "auction-archive-hammer"}
+COMPLETED_QUERY = re.compile(r"\b(?:completed (?:sale|transaction)s?|sold (?:prices?|records?|listings?)|what .{0,15} actually (?:sold for|pay))\b|成交价|成交记录", re.I)
 CURRENT = re.compile(r"\b(?:today|current(?:ly)?|latest|right now|up[- ]to[- ]date|as of now)\b|今日|今天|最新|当前|现在", re.I)
 PRICE = re.compile(
     r"^(?:(?:please|can you|could you|and)\s+)*(?:(?:what(?:'s| is)|show me|check|find|look up|give me|tell me)\s+)?"
@@ -15,8 +18,12 @@ PRICE = re.compile(
     r"(?:retail |asking |listing )?price\s+(?:today|right now))\b(?:\s+(?:of|for)\s+(.+))?|"
     r"^(?:(?:what's|what is)\s+)?(?:its|the)\s+(?:retail |asking |listing )?price\s+(?:today|right now)\b", re.I)
 CHANNEL = re.compile(r"\b(?:on|via|through|using|from)\s+(?:the\s+)?(eBay|Amazon|Mercari|Etsy|Walmart|Shopify|Taobao|Tmall|JD)(?:\.com)?\b|(?:在|通过)(京东|淘宝|天猫)", re.I)
+METRIC_CHANNEL = re.compile(r"\b(eBay|Amazon|Mercari|Etsy|Walmart|Shopify|Taobao|Tmall|JD)\s+"
+                            r"(?=(?:completed|sold|asking|retail|sale|sales|prices?|shipping|stock)\b)", re.I)
 PERIOD = re.compile(r"\b(?:today|yesterday|(?:this|last) (?:week|month|year)|(?:past|last) \d{1,4} days)\b|今天|今日|昨天|本周|上周|本月|上月|今年|去年", re.I)
-DATES = re.compile(r"\b(?:on|for|from|between)\s+(\d{4}-\d\d-\d\d)(?:\s+(?:through|to|and)\s+(\d{4}-\d\d-\d\d))?\b", re.I)
+DATES = re.compile(r"\b(?:on|for|from|between|since)\s+(\d{4}-\d\d-\d\d)(?:\s+(?:through|to|and)\s+(\d{4}-\d\d-\d\d))?\b", re.I)
+SALE_WINDOW_SEPARATOR = re.compile(
+    r"[;!?\n。；！？]|\b(?:and|plus|also|as well as|shipping|freight|landed cost|profit|tax(?:es)?|dut(?:y|ies)|fees)\b|以及|并且|到岸成本|运费|关税|利润", re.I)
 MARKET = re.compile(r"\b(?:in|for|to)\s+(?:the\s+)?(mainland China|China|United States|U\.?S(?:\.?A)?\.?)(?![A-Za-z])|(?:在|销往)(中国|美国)", re.I)
 CHINA_CHANNELS = {"jd", "taobao", "tmall", "京东", "淘宝", "天猫"}
 DOMAINS = {"eBay": "ebay.com", "Amazon": "amazon.com", "Mercari": "mercari.com", "Etsy": "etsy.com",
@@ -25,8 +32,8 @@ DOMAINS = {"eBay": "ebay.com", "Amazon": "amazon.com", "Mercari": "mercari.com",
 
 
 def requested_channel(query):
-    match = CHANNEL.search(query)
-    channel = match[1] or match[2] if match else ""
+    match = CHANNEL.search(query) or METRIC_CHANNEL.search(query)
+    channel = next((group for group in match.groups() if group), "") if match else ""
     return next((key for key in DOMAINS if key.casefold() == channel.casefold()), None)
 
 
@@ -40,7 +47,9 @@ def requested_country(query):
 def period_for(query, today):
     if explicit := DATES.search(query):
         try:
-            return date.fromisoformat(explicit[1]), date.fromisoformat(explicit[2] or explicit[1])
+            start = date.fromisoformat(explicit[1])
+            end = date.fromisoformat(explicit[2]) if explicit[2] else today if explicit[0].lower().startswith("since ") else start
+            return start, end
         except ValueError:
             return today, today - timedelta(days=1)
     match = PERIOD.search(query)
@@ -91,6 +100,50 @@ def country_matches(row, country):
     return str(row.get("country") or row.get("market") or "").strip().casefold() in aliases[country]
 
 
+def completed_sale_window(query, direction, channel, clock):
+    """Resolve a period attached to a completed-sales phrase, in the requested market."""
+    if not clock:
+        return None
+    attached = []
+    for sales in COMPLETED_QUERY.finditer(query):
+        for period in (*DATES.finditer(query), *PERIOD.finditer(query)):
+            gap = query[sales.end():period.start()] if sales.start() < period.start() else query[period.end():sales.start()]
+            if len(gap) <= 100 and not SALE_WINDOW_SEPARATOR.search(gap):
+                attached.append((len(gap), period.start(), period[0]))
+    if not attached:
+        return None
+    channel = requested_channel(query) or channel
+    country = requested_country(query) or ("CN" if direction == "US_CN" or (channel or "").casefold() in CHINA_CHANNELS else "US")
+    today, _ = market_day(country, channel, clock)
+    return period_for(min(attached)[2], today)
+
+
+def completed_sale_day(row):
+    raw = row.get("soldAt") or row.get("observationDate")
+    if isinstance(raw, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", raw):
+        return dated(raw)
+    if clock := boundary(raw):
+        country = "CN" if country_matches(row, "CN") else "US"
+        return market_day(country, "eBay" if channel_matches(row, "eBay") else None, clock)[0]
+    return None
+
+
+def filter_completed_sales(rows, window):
+    if window is None:
+        return rows
+    excluded = set()
+    selected = []
+    for row in rows:
+        if row.get("priceRole") in DATED_SALE_ROLES:
+            sold = completed_sale_day(row)
+            if not sold or not window[0] <= sold <= window[1]:
+                if row.get("transactionId"):
+                    excluded.add((row.get("marketplace"), row["transactionId"]))
+                continue
+        selected.append(row)
+    return [row for row in selected if (row.get("marketplace"), row.get("transactionId")) not in excluded]
+
+
 def channel_matches(row, channel):
     if not channel:
         return True
@@ -109,10 +162,10 @@ def focus_product_report(report, query, metric, *, checked_at=None):
     state = report.get("investmentContext") or {}
     channel = requested_channel(query) or state.get("channel")
     country = requested_country(query)
-    if country is None and (metric == "sales" or channel):
+    if country is None and (metric in {"sales", "completed"} or channel):
         country = "CN" if (channel or "").casefold() in CHINA_CHANNELS or state.get("destination") == "China" else "US"
     today, zone = market_day(country or ("CN" if report.get("direction") == "US_CN" else "US"), channel, clock)
-    period = period_for(query, today) if metric == "sales" else None
+    period = period_for(query, today) if metric in {"sales", "completed"} else None
     rows = []
     seen = set()
     for group in report.get("sections", []):
@@ -126,6 +179,14 @@ def focus_product_report(report, query, metric, *, checked_at=None):
                 if role not in SALES_ROLES or not start or not end or not start <= end <= today:
                     continue
                 if period and (start, end) != period or not period and (today - end).days > 31:
+                    continue
+            elif metric == "completed":
+                from resale_economics import usable_completed_sale
+
+                sold = completed_sale_day(row)
+                if (role != COMPLETED_ROLE or row.get("saleState") != "completed" or row.get("priceBasis") != "item-only"
+                        or not sold or sold > today or period and not period[0] <= sold <= period[1]
+                        or not usable_completed_sale(row, clock)):
                     continue
             else:
                 checked = boundary(row.get("checkedAt"))
@@ -152,18 +213,21 @@ def focus_product_report(report, query, metric, *, checked_at=None):
             if key not in newest or day > newest[key]:
                 newest[key] = day
         rows = [row for row in rows if row["periodEnd"] == newest[(row.get("sourceName"), row["label"], row.get("country"), row.get("variant"))]]
+    if metric == "completed":
+        rows.sort(key=lambda row: row["observationDate"], reverse=True)
     place = {"US": "USA", "CN": "mainland China"}.get(country)
     scope = f"{place} on {channel}" if place and channel else place or channel or "seller markets checked"
     if period:
         start, end = period
         window = str(end) if start == end else f"{start} to {end}"
     else:
-        window = f"latest dated counts through {today}" if metric == "sales" else f"seller observations checked through {today}"
-    what = "dated sales count" if metric == "sales" else "current asking price"
+        window = {"sales":f"latest dated counts through {today}", "completed":f"completed transactions verified through {today}"}.get(
+            metric, f"seller observations checked through {today}")
+    what = {"sales":"dated sales count", "completed":"completed transaction price"}.get(metric, "current asking price")
     subject = report.get("description") or (report.get("productEvidence") or {}).get("subject")
     scope_text = f"{subject} in {scope}" if subject else scope
     empty = f"The sources checked did not establish a {what} for {scope_text} in this period."
-    available = "sales figures" if metric == "sales" else "asking prices"
+    available = {"sales":"sales figures", "completed":"completed sale prices"}.get(metric, "asking prices")
     answer = f"The table shows the published {available} for the requested scope. Each figure covers its named source." if rows else empty
     report["productQueryScope"] = {"metric": metric, "scope": scope, "window": window, "timeZone": zone, "checkedAt": checked_at or report["checkedAt"],
                                    "summary": answer, "empty": empty, "items": rows}
