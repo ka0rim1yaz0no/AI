@@ -1303,6 +1303,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
         options = {"pango_result":pango_result} if pango_result is not None else {}
         if payload.get("_competitorRequested"):
             options["competitor"] = True
+        if payload.get("_tradelaneLiveRecords"):
+            options["live_transactions_only"] = True
         dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
                                  order_text=delivery_text,**options)
         from domestic_checkout_records import checkout_evidence

@@ -1004,7 +1004,7 @@ def distinct_auction_facts(rows):
 
 
 def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False,*,order_text="",pango_result=None,
-                     competitor=False):
+                     competitor=False, live_transactions_only=False):
     """Check current records and preserve each claim's role and exact opened source."""
     previous=previous or {}
     name=subject_name(subject).strip()
@@ -1071,6 +1071,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
 
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     county_product = any(reader is county_observations for _, _, reader in specialists)
+    if live_transactions_only and pango_result is None and direction == "CN_US" and not county_product and not phone and not photo_scope(subject):
+        from tradelane_identity import possible_book_title
+        if marketplace in (None, "PangoBooks") and possible_book_title(name):
+            pango_result = lookup_pango_sales(subject, direction, as_of=stamp)
 
     def specialist_read(reader):
         options = {"deadline":request_deadline - 0.75} if reader is county_observations else {}
@@ -1090,13 +1094,33 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             if brand and code and re.fullmatch(r"[\w -]{2,40}", brand) and re.fullmatch(r"[\w-]{3,30}", code):
                 catalog_name = f"{brand} {code}"
                 catalog_search = {"catalog_id": f'"{brand}" "{code}"'}
-        dossier["facts"].extend(completed["rows"])
-        dossier["attempts"].extend(completed["attempts"])
+        if live_transactions_only:
+            # Reviewed eBay item URLs can subsequently display a live/out-of-stock
+            # offer and cumulative sold badge. Neither proves the dated sale amount.
+            # Keep catalog identifiers for discovery, but never use this archive
+            # alone in the TradeLane table, sale count, or any dependent arithmetic.
+            dossier["attempts"].extend(checked("eBay", row["recordUrl"], "needs transaction record",
+                "A saved item-listing reference needs an individual dated sale record to verify its sold price.")
+                for row in completed["rows"])
+            completed_rows = []
+        else:
+            dossier["facts"].extend(completed["rows"])
+            dossier["attempts"].extend(completed["attempts"])
         reviewed = reviewed_import_offers(subject, direction, as_of=stamp, order_text=order_text)
+        if live_transactions_only:
+            # Keep saved offers as discovery leads while independent, current seller
+            # and carrier adapters establish the price for the actual destination.
+            reviewed = {"rows":[], "attempts":[checked(row.get("sourceName","Seller"),row["recordUrl"],"saved quote",
+                        f"Earlier supplier quote checked {row['checkedAt']}; its delivery and price need a new check.")
+                        for row in reviewed["rows"] if row.get("priceRole") == "merchant-retail-ask"]}
         dossier["observations"].extend(row for row in reviewed["rows"] if row["priceRole"] == "merchant-retail-ask")
         dossier["facts"].extend(row for row in reviewed["rows"] if row["priceRole"] != "merchant-retail-ask")
         dossier["attempts"].extend(reviewed["attempts"])
         equipment = reviewed_tool_records(subject, direction, as_of=stamp, order_text=order_text)
+        if live_transactions_only:
+            equipment = {"rows":[], "attempts":[checked(row.get("sourceName","Seller"),row["recordUrl"],"saved record",
+                         f"Saved price reference checked {row['checkedAt']}; excluded from a current delivered-profit calculation.")
+                         for row in equipment["rows"] if row.get("priceRole") in ("merchant-retail-ask","auction-archive-hammer")]}
         dossier["observations"].extend(row for row in equipment["rows"] if row["priceRole"] == "merchant-retail-ask")
         dossier["facts"].extend(row for row in equipment["rows"] if row["priceRole"] != "merchant-retail-ask")
         dossier["attempts"].extend(equipment["attempts"])
@@ -1149,7 +1173,11 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         if marketplace in (None, "eBay", "Mana Pool") and card:
             tasks.insert(0, ("Mana Pool trading card sales",None,"facts",card_sales))
         if marketplace in (None, "eBay", "PangoBooks") and not (card and card["explicit"]):
-            tasks.insert(0, ("PangoBooks completed book sales",None,"facts",book_sales))
+            if live_transactions_only and pango_result is not None:
+                dossier["facts"].extend(pango_result["rows"])
+                dossier["attempts"].extend(pango_result["attempts"])
+            else:
+                tasks.insert(0, ("PangoBooks completed book sales",None,"facts",book_sales))
     checkout_subject = next((candidate for candidate in original_product_urls(previous, name)
                              if checkout_eligible(candidate, direction)), name)
     checkout_host = publisher_host(checkout_subject, direction)
@@ -1429,6 +1457,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             dossier["observations" if row["priceRole"] == "merchant-retail-ask" else "facts"].append(row)
         dossier["attempts"].extend(exact_attempts)
     dossier["facts"] = distinct_auction_facts(dossier["facts"])
+    if live_transactions_only:
+        from tradelane_identity import filter_product_matches
+        filter_product_matches(dossier, name)
     if sale_window := completed_sale_window(order_text, direction, marketplace, clock):
         dossier["facts"] = filter_completed_sales(dossier["facts"], sale_window)
         if not any(row["priceRole"] == COMPLETED_ROLE and row["status"] == "sourced" for row in dossier["facts"]):

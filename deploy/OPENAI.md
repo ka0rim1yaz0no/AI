@@ -1,6 +1,14 @@
-# Local-only AI on this Hostinger deployment
+# AI providers on Hostinger
 
-This Hostinger site runs chat and image inference on its existing VPS. A root-owned `/etc/aissistly/local-only` lock blocks metered model requests in the application, queue and outbound transport. Service restarts preserve the lock, and the Hostinger release script enforces it again before activation. A stray API key, provider setting or visitor request cannot enable external inference. Existing VPS billing continues under the owner’s existing plan.
+The existing chat runs text and image inference on the VPS. Its root-owned `/etc/aissistly/local-only` lock blocks metered requests through the chat provider. Service restarts preserve that lock. The separate Product Analyst tab uses free research by default and has its own opt-in configuration.
+
+## TradeLane Analyst
+
+Open **Product Analyst** or visit `/#product-analyst`. The free path searches public market records and uses local photo recognition. Both modes use the existing research job queue and limit each signed workspace to 20 accepted questions per rolling hour. Identical research can be reused within the same workspace for up to three hours. The original check time stays with the result.
+
+To explicitly enable the tab’s metered provider, set `AISSISTLY_ANALYST_AI=openai` and a server-side `OPENAI_API_KEY` in the service environment, then restart the app. Leave the existing chat configuration and lock in place. The separate `/api/tradelane/config` endpoint reports whether this option is available. A visitor must also select OpenAI for the question. The request includes the input, relevant product context, at most 15 directory references and any attached photo. The browser only receives the availability flag. Provisioning an API key and enabling billing are operator decisions.
+
+The tab uses one Responses request with a maximum of three web tool calls, validates cited passages against reopened public records and falls back to free research on failure. Stop cancels queued work or discards an in-progress result. An upstream call already sent can still incur charges. The offline tests exercise the request format and consent without a paid call. [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 Check `/api/status` on the public site. It reports `costPolicy: "local-only"`, `externalAIAvailable: false` and `externalImagesAvailable: false`. Checking this status incurs no model usage. Research still reads public publisher records, and prices, rankings and arithmetic remain tied to their source evidence.
 

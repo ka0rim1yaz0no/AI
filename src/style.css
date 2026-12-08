@@ -78,3 +78,6 @@ footer{border-top:1px solid var(--line);margin-top:28px;padding:17px 0 20px;disp
 .tool-control{position:relative}.head-actions .tool-menu{z-index:15;position:absolute;right:0;top:calc(100% + 6px);width:182px;border:1px solid #d4dcd9;padding:5px;background:white;border-radius:8px;box-shadow:0 8px 24px #1b333521}
 .head-actions .tool-menu button{width:100%;gap:10px;border-radius:4px;padding:10px;font-size:12px;color:#384c4c;text-align:left}.head-actions .tool-menu button:hover{background:#eff4f2}
 .report-context,.chat-loading{padding:12px 16px;margin:12px 0;display:flex;align-items:center;gap:9px;font-size:13px;background:#edf4f1;color:#31564c;border-radius:8px}.report-context button{margin-left:auto}
+.lane-workspace > .topbar .route-control,.lane-workspace > .topbar .head-divider{display:none}
+.sidebar .lane-entry{margin-top:6px}
+.sidebar .lane-entry[aria-current=page]{background:#e2eeee;border-color:#0b6e75;color:#0b5057}

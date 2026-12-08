@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import {existsSync} from 'node:fs'
+import {readFile,mkdir} from 'node:fs/promises'
+import {resolve,sep,extname} from 'node:path'
+import {chromium,expect} from '@playwright/test'
+
+// A built application with transport fixtures to exercise consent and stop without external calls.
+const dist=resolve('dist')
+const mime={'.woff2':'font/woff2','.css':'text/css','.js':'application/javascript','.html':'text/html','.svg':'image/svg+xml'}
+const server=createServer(async(req,res)=>{
+  try {
+    const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname)
+    const path=resolve(dist,'.'+(pathname==='/'?'/index.html':pathname))
+    if(!path.startsWith(dist+sep)) throw new Error('Outside build')
+    const data=await readFile(path)
+    res.writeHead(200,{'Content-Type':mime[extname(path)] || 'application/octet-stream'}).end(data)
+  } catch {res.writeHead(404).end()}
+})
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+const base='http://127.0.0.1:'+server.address().port
+const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe'
+let browser
+const ts='2026-12-08T18:00:00Z'
+const evidence={url:'https://example.org/sale/42',title:'Fixture sale record',date:'2026-06-01',dateKind:'observed',old:true}
+const result={
+  title:'Test coffee press',recommendation:'Test small',kind:'tradelane',checkedAt:ts,modelProvider:'free-sources',cached:true,
+  sections:[{title:'Recommendation',paragraphs:[{text:'Test small. Compare delivered offers.',citations:[]}]},
+    {title:'Prices',paragraphs:[{text:'Completed transaction for this test fixture.',citations:[evidence]}]}],
+  calculatorInputs:{name:'Test coffee press',unitPrice:20,quantity:2},sourceChecks:[{title:'Merchant',status:'Access blocked',reason:'HTTP 403',checkedAt:ts}],
+}
+try {
+  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH || (existsSync(chrome)?chrome:undefined)})
+  await mkdir('test-results',{recursive:true})
+  const context=await browser.newContext({viewport:{width:1360,height:900},colorScheme:'light',reducedMotion:'reduce'})
+  const page=await context.newPage(), errors=[], submissions=[], cancelled=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.setDefaultTimeout(10000)
+  let hold=false
+  await context.route('**/api/**',async route=>{
+    const req=route.request(),url=new URL(req.url())
+    let json={}
+    if(url.pathname==='/api/status')json={ready:true}
+    if(url.pathname==='/api/chats')json={chats:[]}
+    if(url.pathname==='/api/reports')json={reports:[]}
+    if(url.pathname==='/api/tradelane/config')json={openaiAvailable:true,sourceAudit:{checkedAt:ts,scope:'Test connections.',results:[{id:'fixture',title:'Access test',url:evidence.url,status:'Access blocked (HTTP 403)'}]}}
+    if(url.pathname==='/api/tradelane/sources')json={sources:[{id:'fixture',title:'Fixture source',url:evidence.url,role:'Marketplace reference',access:'Public',reviewedOn:'2026-06-01'}]}
+    if(url.pathname==='/api/tradelane/research'){
+      submissions.push(req.postDataJSON());json={id:'job-'+submissions.length}
+    }
+    if(url.pathname.startsWith('/api/jobs/'))json=hold?{status:'running'}:{status:'done',result}
+    if(req.method()==='DELETE'){cancelled.push(url.pathname);json={status:'stopped'}}
+    await route.fulfill({json})
+  })
+  await page.goto(base+'/#product-analyst')
+  await expect(page.getByRole('heading',{name:'TradeLane Analyst'})).toBeVisible()
+  await page.evaluate(()=>document.fonts.ready)
+  assert(await page.evaluate(()=>document.fonts.check('700 32px "TL Barlow Condensed"') && document.fonts.check('400 15px "TL IBM Plex Sans"')))
+  await page.screenshot({path:'test-results/AISSISTLY-tradelane-desktop.png'})
+  await page.getByRole('button',{name:'What to sell with $2,000'}).click()
+  await expect(page.getByLabel('Budget in USD (optional)')).toHaveValue('2000')
+  await page.getByLabel('Product or question',{exact:true}).fill('Test coffee press')
+  await page.getByRole('button',{name:'Analyze',exact:true}).click()
+  await expect(page.getByRole('article',{name:'Product analysis'})).toContainText('Cached research')
+  assert.equal(submissions[0].allowExternalAi,false)
+  assert.equal(submissions[0].budget,2000)
+  await expect(page.locator('.tl-citations')).toContainText('observed Jun 1, 2026 · Older than 90 days')
+  await expect(page.getByRole('link',{name:'Fixture sale record'})).toHaveAttribute('href',evidence.url)
+  await page.getByRole('button',{name:'Send figures to calculator'}).click()
+  await expect(page.getByRole('tab',{name:'Landed cost',exact:true})).toHaveAttribute('aria-selected','true')
+  await expect(page.getByRole('textbox',{name:'Product name',exact:true})).toHaveValue('Test coffee press')
+  await page.getByRole('tab',{name:'Analyst',exact:true}).click()
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO4G+ioAAAAASUVORK5CYII=','base64')
+  await page.getByLabel('Product photo',{exact:true}).setInputFiles({name:'sample.png',mimeType:'image/png',buffer:png})
+  await page.getByLabel('Follow-up question').fill('Check this photo and my listing')
+  await page.getByText('Paste text from a listing',{exact:true}).click()
+  await page.getByLabel('Page text',{exact:true}).fill('A merchant description.')
+  await page.getByRole('checkbox',{name:/Use OpenAI for this question/}).check()
+  hold=true
+  await page.getByRole('button',{name:'Analyze',exact:true}).click()
+  await expect(page.getByRole('status')).toContainText('Checking product records')
+  await page.getByRole('button',{name:'Stop',exact:true}).click()
+  await expect.poll(()=>cancelled).toContain('/api/tradelane/jobs/job-2')
+  await expect(page.getByRole('status')).toContainText('Research stopped')
+  assert.equal(submissions.length,2)
+  assert.equal(submissions[1].allowExternalAi,true)
+  assert.equal(submissions[1].previousJobId,'job-1')
+  assert.match(submissions[1].image,/^data:image\/png;base64,/)
+  assert.match(submissions[1].query,/A merchant description\./)
+  await expect(page.getByRole('checkbox',{name:/Use OpenAI for this question/})).not.toBeChecked()
+  await page.getByRole('button',{name:'USA → China',exact:true}).click()
+  await expect(page.getByRole('article',{name:'Product analysis'})).toHaveCount(0)
+  await page.getByRole('tab',{name:'Find sources'}).click()
+  await page.getByLabel('Product in English').fill('test coffee & tea')
+  await expect(page.getByRole('link',{name:'eBay sold items'})).toHaveAttribute('href',/LH_Sold=1&LH_Complete=1&_nkw=test%20coffee%20%26%20tea/)
+  await page.getByText(/Directory access checks/).click()
+  await expect(page.locator('.tl-checks')).toContainText('HTTP 403')
+  await expect(page.getByRole('link',{name:'Fixture source'})).toBeVisible()
+  await page.getByRole('tab',{name:'Market & rules'}).click()
+  await expect(page.getByRole('heading',{name:'Selling trends in China'})).toBeVisible()
+  await expect(page.getByRole('link',{name:/USPS Notice 123/})).toBeVisible()
+  await page.setViewportSize({width:360,height:800})
+  await page.emulateMedia({colorScheme:'dark'})
+  await page.getByRole('tab',{name:'Analyst',exact:true}).click()
+  assert.equal(await page.locator('.trade-lane').evaluate(el=>getComputedStyle(el).colorScheme),'dark')
+  for(const tab of ['Analyst','Landed cost','Market & rules','Find sources']){
+    await page.getByRole('tab',{name:tab,exact:true}).click()
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+  }
+  await page.getByRole('tab',{name:'Analyst',exact:true}).click()
+  await page.screenshot({path:'test-results/AISSISTLY-tradelane-phone.png',fullPage:true})
+  assert.deepEqual(errors,[])
+  console.log('PASS TradeLane desktop, mobile dark mode, fonts, free default, follow-up, consent, citation age, cancel, calculator, both routes and directory.')
+} finally {await browser?.close();await new Promise(resolve=>server.close(resolve))}

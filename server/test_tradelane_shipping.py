@@ -1,0 +1,140 @@
+import json
+import unittest
+from copy import deepcopy
+from decimal import Decimal
+from unittest.mock import patch
+
+import tradelane_shipping as lane
+from resale_economics import available_delivered_orders
+from site_products import boundary
+from sources import SourceError, SourceHTTPError
+
+
+class TradeLanePublicShipping(unittest.TestCase):
+    name = "Example VX-14 sensor"
+    handle = "vx-14-sensor"
+    sku = "X-VX-14"
+    item_url = lane.STORE+"/products/"+handle
+    policy = ("Last updated: August 28, 2026. 2.3 Global Warehouse — Contiguous United States "
+              "YunExpress $0.00–$5.00 $8.99 8–15 business days YunExpress $5.00–$55.00 $7.99 8–15 business days "
+              "YunExpress Over $55.00 Free 8–15 business days 2.4 Global Warehouse — Non-Contiguous United States "
+              "Global warehouse Shenzhen, Guangdong, China. Import duties and customs clearance fees are included in "
+              "the price. Shipping and applicable sales tax are calculated at checkout.")
+
+    def setUp(self):
+        lane._shared.clear()
+        lane._cooldown.clear()
+        self.variant = {"id":123,"price":5912,"sku":self.sku,"name":self.name}
+        self.offer = {"@type":"Offer","availability":"https://schema.org/InStock","priceCurrency":"USD",
+                      "url":self.item_url+"?variant=123","price":"59.12","itemCondition":"https://schema.org/NewCondition"}
+        self.search = {"resources":{"results":{"products":[{"handle":self.handle,"title":self.name,
+                       "vendor":"Example","available":True,"type":"Sensor"}]}}}
+
+    def tearDown(self):
+        lane._shared.clear()
+        lane._cooldown.clear()
+
+    def html(self,location="China"):
+        analytics = {"product":{"vendor":"Example","variants":[self.variant]}}
+        schema = {"@type":"Product","name":self.name,"sku":self.sku,"mpn":"VX-14",
+                  "brand":{"name":"Example"},"offers":self.offer}
+        return ('<script>var meta = '+json.dumps(analytics)+'</script><script type="application/ld+json">'+
+                json.dumps(schema)+'</script><strong>Duties &amp; Customs Fees Included</strong>'+
+                '<p><strong>Location of the warehouse:</strong> '+location+'</p>')
+
+    def lookup(self,tax="Oregon doesn't have a general sales or use/transaction tax.",item=None,policy=None,lead=""):
+        def get(url,deadline,robots=None):
+            if url.endswith("/robots.txt"):
+                return "User-agent: *\nAllow: /"
+            if url == lane.POLICY:
+                return self.policy if policy is None else policy
+            if url == lane.TAX:
+                return tax
+            if isinstance(item,Exception):
+                raise item
+            expected_url=self.item_url+"?country=US&currency=USD"
+            if "variant=" in lead:
+                expected_url+="&variant="+lead.rsplit("variant=",1)[1]
+            self.assertEqual(url,expected_url)
+            return self.html() if item is None else item
+        with patch.object(lane,"_search",return_value=self.search) as search, patch.object(lane,"fetch_record",side_effect=get):
+            result=lane.openelab_lookup(self.name,"CN_US",product_url=lead)
+            if lead:
+                search.assert_not_called()
+            return result
+
+    def test_published_tiers_reprice_from_content_and_reject_ambiguous_boundaries(self):
+        for amount,want in [("4.99","8.99"),("5.01","7.99"),("55.00","7.99"),("55.01","0")]:
+            rate,day=lane._published_freight(self.policy,Decimal(amount))
+            self.assertEqual((rate,day),(Decimal(want),"2026-08-28"))
+        self.assertEqual(lane._published_freight(self.policy.replace("$7.99","$9.12"),Decimal("6"))[0],Decimal("9.12"))
+        with self.assertRaises(SourceError):
+            lane._published_freight(self.policy,Decimal("5.00"))
+
+    def test_reopens_one_exact_warehouse_offer_and_binds_duty_and_tax_to_the_full_landed_scenario(self):
+        result=self.lookup()
+        self.assertEqual(result["reason"],"")
+        rows=result["rows"]
+        self.assertEqual([r["priceRole"] for r in rows],["merchant-retail-ask",lane.FREIGHT,lane.PREPAID,
+                         "merchant-purchase-local-tax",lane.DELIVERED])
+        self.assertEqual(rows[-1]["value"],"USD 59.12")
+        self.assertTrue(rows[-1]["conditional"])
+        self.assertEqual([r["recordUrl"] for r in rows[-1]["calculationInputs"]],[rows[0]["recordUrl"],lane.POLICY,lane.POLICY,lane.TAX])
+        self.assertEqual(available_delivered_orders(rows,"CN_US",boundary(rows[0]["checkedAt"])),[rows[-1]])
+
+    def test_lost_tax_or_seller_terms_preserve_independent_opened_records(self):
+        self.assertEqual(len(self.lookup(tax="No relevant tax record")["rows"]),3)
+        lane._shared.clear()
+        self.assertEqual(len(self.lookup(policy="Contact us for shipping rates")["rows"]),1)
+
+    def test_origin_and_price_disagreements_reject_the_item(self):
+        self.assertEqual(self.lookup(item=self.html("United States"))["rows"],[])
+        self.offer["price"]="58.90"
+        self.assertEqual(self.lookup()["rows"],[])
+        self.offer["price"]="59.12"
+        self.offer["availability"]="https://schema.org/OutOfStock"
+        self.assertEqual(self.lookup()["rows"],[])
+
+    def test_search_does_not_substitute_accessories_or_falsely_assume_a_single_model(self):
+        self.assertFalse(lane._matches("Example VX-14 kit","Example VX-14 Storage Case with Stand","Example"))
+        self.assertFalse(lane._matches("Example VX-14 kit","Example VX-15 analog sensor kit","Example"))
+        self.assertTrue(lane._matches("Example VX-14 kit","Example VX-14 Sensor with Cable and Mount","Example"))
+        candidate = deepcopy(self.search["resources"]["results"]["products"][0])
+        candidate["handle"] += "-alt"
+        self.search["resources"]["results"]["products"].append(candidate)
+        self.assertEqual(self.lookup()["rows"],[])
+
+    def test_wrong_scope_and_blocked_merchant_do_not_emit_an_amount(self):
+        with patch.object(lane,"_robot",side_effect=AssertionError("Unexpected network read")):
+            for direction,quantity,zip_code in [("US_CN",1,"97201"),("CN_US",1,"10001"),("CN_US",2,"97201")]:
+                self.assertEqual(lane.openelab_lookup(self.name,direction,quantity=quantity,postal_code=zip_code)["rows"],[])
+        result=self.lookup(item=SourceHTTPError(403))
+        self.assertEqual(result["rows"],[])
+        self.assertEqual(result["attempts"][-1]["status"],"blocked")
+
+    def test_merchant_rate_limit_obeys_retry_after_across_sessions(self):
+        result=self.lookup(item=SourceHTTPError(429,"120"))
+        self.assertEqual(result["attempts"][-1]["status"],"blocked")
+        with patch.object(lane,"_search",side_effect=AssertionError("Retry-After should suppress this call")):
+            paused=lane.openelab_lookup(self.name,"CN_US")
+            self.assertEqual(paused["rows"],[])
+            self.assertIn("rate limiting",paused["reason"])
+
+    def test_discovered_link_reopens_variant_and_skips_search(self):
+        self.variant["price"]=1367
+        self.offer["price"]="13.67"
+        result=self.lookup(lead=self.item_url+"?variant=123")
+        self.assertEqual(result["reason"],"")
+        self.assertEqual(result["rows"][0]["amount"],"13.67")
+        self.assertEqual(result["rows"][-1]["amount"],"21.66")
+        self.assertEqual(self.lookup(lead=self.item_url+"?variant=124")["rows"],[])
+
+    def test_direct_link_rejects_unrelated_item_and_honors_blocks_before_fetching(self):
+        self.assertEqual(self.lookup(item=self.html().replace(self.name,"Example VX-15 sensor"),lead=self.item_url)["rows"],[])
+        self.lookup(item=SourceHTTPError(429,"120"),lead=self.item_url)
+        with patch.object(lane,"fetch_record",side_effect=AssertionError("Cooldown should suppress direct reads")):
+            paused=self.lookup(lead=self.item_url)
+            self.assertEqual(paused["attempts"][-1]["status"],"blocked")
+        for url in ("https://openelab.com.otherhost.com/products/a","https://openelab.com/checkout",
+                    self.item_url+"?country=CN",self.item_url+"?variant=12&variant=13",self.item_url+"?redirect=other"):
+            self.assertIsNone(lane._product_lead(url))

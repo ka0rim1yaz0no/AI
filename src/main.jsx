@@ -21,12 +21,13 @@ import useChats from './useChats'
 import './style.css'
 
 gsap.registerPlugin(useGSAP, ScrollTrigger)
+const TradeLaneAnalyst = React.lazy(() => import('./TradeLaneAnalyst'))
 const tabs=[
-  ['chat','Analyst chat',MessageSquareText],['calculator','Cost calculator',CalculatorIcon],['comparison','Product comparison',Layers3],['trends','Market trends',ChartNoAxesCombined],['reports','Saved reports',FolderClosed],
+  ['chat','Analyst chat',MessageSquareText],['tradelane','Product Analyst',Boxes],['calculator','Cost calculator',CalculatorIcon],['comparison','Product comparison',Layers3],['trends','Market trends',ChartNoAxesCombined],['reports','Saved reports',FolderClosed],
 ]
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 function App(){
-  const [screen,setScreen]=useState('chat'),[direction,setDirection]=useState('CN_US')
+  const [screen,setScreen]=useState(()=>location.hash==='#product-analyst'?'tradelane':'chat'),[direction,setDirection]=useState('CN_US')
   const [draft,setDraft]=useState(''),[photo,setPhoto]=useState(null),[report,setReport]=useState(null)
   const [snapshot,setSnapshot]=useState(null),[reports,setReports]=useState([])
   const [researchBusy,setBusy]=useState(false),[researchQueue,setQueue]=useState(''),[message,setMessage]=useState(''),[error,setError]=useState('')
@@ -45,7 +46,7 @@ function App(){
   const selectedChat=useRef(null), contextTurn=useRef(null), toolsRef=useRef(null)
   useEffect(()=>{if(!toolsOpen)return;const away=e=>{if(!toolsRef.current?.contains(e.target))setToolsOpen(false)};document.addEventListener('pointerdown',away);return()=>document.removeEventListener('pointerdown',away)},[toolsOpen])
   const composerRef=useRef(null),fileRef=useRef(null),scope=useRef(null),generation=useRef(0),activeRequest=useRef(null),selectedTurn=useRef(null),saveLock=useRef(false),guideRef=useRef(null)
-  function nav(s){setScreen(s);setToolsOpen(false);setMobileNav(false);setRouteOpen(false);window.scrollTo({top:0,behavior:'instant'})}
+  function nav(s){setScreen(s);if(s==='tradelane'||location.hash==='#product-analyst')window.history.replaceState(null,'',location.pathname+location.search+(s==='tradelane'?'#product-analyst':''));setToolsOpen(false);setMobileNav(false);setRouteOpen(false);window.scrollTo({top:0,behavior:'instant'})}
   function alertError(m){setMessage('');setError(m)}
   function notify(m){setError('');setMessage(m)}
   async function loadReports(){try{setReports(await listReports())}catch(e){alertError(e.message)}}
@@ -237,6 +238,7 @@ function App(){
       <button className="brand" onClick={()=>nav('chat')} aria-label="AI/SSISTLY home"><img src="/AISSISTLY.svg" alt=""/><span>AI<span className="brand-slash">/</span>SSISTLY</span></button>
       <div className="brand-sub">Your AI Trade Analyst</div>
       <button className="sidebar-new" onClick={fresh}><Plus size={17}/>New chat</button>
+      <button className="sidebar-new lane-entry" aria-current={screen==='tradelane'?'page':undefined} onClick={()=>nav('tradelane')}><Boxes size={17}/>Product Analyst</button>
       <div className="nav-section">Recent chats</div>
       <nav aria-label="Recent chats" className="recent-chats" data-lenis-prevent>{chats.chats.map(chat=>{
         const pending=['queued','running','submitting'].includes(chat.status)
@@ -249,7 +251,7 @@ function App(){
       })}{!chats.chats.length&&<p>Your conversations will appear here.</p>}</nav>
       <div className="sidebar-bottom"><button onClick={()=>{setMobileNav(false);setGuide(true)}}><CircleHelp size={17}/>Workspace guide</button></div>
     </aside>
-    <main id="main"><header className="topbar"><div className="crumb"><button className="mobile-toggle icon-button" aria-label="Open navigation" onClick={()=>setMobileNav(true)}><Menu size={20}/></button><button className="mobile-brand" onClick={()=>nav('chat')}>AI<span>/</span>SSISTLY</button><span className="crumb-first"><Boxes size={17}/>Workspace</span><ChevronRight size={14}/><b>{name}</b></div>
+    <main id="main" className={screen==='tradelane'?'lane-workspace':undefined}><header className="topbar"><div className="crumb"><button className="mobile-toggle icon-button" aria-label="Open navigation" onClick={()=>setMobileNav(true)}><Menu size={20}/></button><button className="mobile-brand" onClick={()=>nav('chat')}>AI<span>/</span>SSISTLY</button><span className="crumb-first"><Boxes size={17}/>Workspace</span><ChevronRight size={14}/><b>{name}</b></div>
       <div className="head-actions"><div className="route-control"><button className="route-toggle" aria-expanded={routeOpen} onClick={()=>{setRouteOpen(!routeOpen);setToolsOpen(false)}}><DirectionPicker compact direction={direction}/><ChevronDown size={13}/></button>{routeOpen&&<div className="route-menu">{['CN_US','US_CN'].map(d=><button key={d} onClick={()=>changeDirection(d)}>{directionLabel(d)}{d===direction&&<Check size={14}/>}</button>)}</div>}</div><span className="head-divider"/><div className="tool-control" ref={toolsRef}><button className="new-button tools-toggle" aria-label="Chat tools" aria-expanded={toolsOpen} onClick={()=>{setToolsOpen(!toolsOpen);setRouteOpen(false)}}><Ellipsis size={16}/><span>Chat tools</span></button>{toolsOpen&&<nav className="tool-menu" aria-label="Chat tools">{tabs.map(([id,label,Icon])=><button key={id} onClick={()=>openTool(id)}><Icon size={15}/>{label}</button>)}{screen==='chat'&&chats.activeId&&<button disabled={chats.busy} className="delete-chat" onClick={event=>requestDelete(chats.detail,event)}><Trash2 size={15}/>Delete this chat</button>}</nav>}</div></div></header>
       <div className="page-content">
       {screen==='chat'&&<>{chats.loading&&!history.length?<div className='chat-loading' role='status'>Opening chat…</div>:history.length?<Conversation
@@ -262,6 +264,7 @@ function App(){
         onScanMore={turn=>research(turn.result.websiteScan.language==='zh'?'扫描更多页面':'Scan more pages',{chat:true,direction:turn.direction,contextTurnId:turn.id})}
       />:!reportContext&&<Hero direction={direction}/>}
       {reportContext&&<div className="report-context"><MessageSquareText size={16}/><span>Following up on <b>{reportContext.title}</b></span><button aria-label="Clear report context" onClick={()=>{setReportContext(null);contextTurn.current=null}}><X size={14}/></button></div>}{composer}{!history.length&&!reportContext&&!chats.loading&&<Starters onPick={pick}/>}</>}
+      {screen==='tradelane'&&<React.Suspense fallback={<p role="status">Opening TradeLane Analyst…</p>}><TradeLaneAnalyst initialDirection={direction}/></React.Suspense>}
       {screen==='calculator'&&<Calculator key={direction} {...shared}/>}
       {screen==='trends'&&<Trends key={direction} direction={direction} onRun={(q,f)=>research(q,{marketFocus:f})} busy={busy} queue={queue}/>}
       {screen==='reports'&&<Library direction={direction} reports={reports} onOpen={openSaved} onNew={fresh} onError={alertError}/>}

@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import mimetypes
 import os
 import queue
@@ -18,7 +19,7 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from wsgiref.simple_server import WSGIServer, make_server
 
 import chat_history
@@ -72,6 +73,9 @@ def initialize():
                     direction TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(family, version)
                 );
                 CREATE INDEX IF NOT EXISTS reports_owner ON reports(owner, created);
+                CREATE TABLE IF NOT EXISTS tradelane_questions (owner TEXT NOT NULL, asked REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS tradelane_quota ON tradelane_questions(owner, asked);
+                CREATE INDEX IF NOT EXISTS tradelane_expiry ON tradelane_questions(asked);
             """)
             chat_history.initialize(db)
             db.execute("INSERT OR IGNORE INTO config VALUES ('signing', ?)", (secrets.token_hex(32),))
@@ -181,12 +185,24 @@ def check_research(data):
             "mode":mode, "messages":context,"previousJobId":previous_id,"allowExternalAi":data.get("allowExternalAi") is True}
 
 
-def submit(owner, data):
+def claim_lane_question(owner):
+    stamp = time.time()
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM tradelane_questions WHERE asked<=?", (stamp-3600,))
+        count, first = db.execute("SELECT COUNT(*), MIN(asked) FROM tradelane_questions WHERE owner=?", (owner,)).fetchone()
+        if count >= 20:
+            raise Problem(429, "This workspace has used its 20 Product Analyst questions this hour.",
+                          retry_after=max(1, math.ceil(first + 3600 - stamp)))
+        db.execute("INSERT INTO tradelane_questions VALUES (?,?)", (owner, stamp))
+
+
+def submit(owner, data, *, tradelane=False):
     payload = check_research(data)
     with GUARD:
         current = time.monotonic()
         for key, job in list(JOBS.items()):
-            if current - job["time"] > 3600 and job["status"] in ("done", "error"):
+            if current - job["time"] > 3600 and job["status"] in ("done", "error", "stopped"):
                 del JOBS[key]
         busy = [j for j in JOBS.values() if j["status"] in ("queued", "running")]
 
@@ -199,7 +215,22 @@ def submit(owner, data):
             if PUBLIC and DB.stat().st_size >= 1024**3:
                 raise Problem(507, "The hosted storage limit has been reached.")
 
-        if payload["mode"] == "chat":
+        if tradelane:
+            capacity()
+            budget = data.get("budget")
+            if budget is not None and (type(budget) not in (int, float) or not 0 < budget <= 1e15):
+                raise Problem(400, "Enter a positive USD budget.")
+            previous = None
+            if payload["previousJobId"]:
+                prior = JOBS.get(payload["previousJobId"])
+                if not prior or not prior.get("tradelane") or prior["owner"] != owner or prior["status"] != "done":
+                    raise Problem(404, "This earlier Product Analyst answer has expired. Send the product again.")
+                if prior["result"].get("direction") == payload["direction"]:
+                    previous = prior["result"]
+            claim_lane_question(owner)
+            payload.update(previous=previous, mode="tradelane", messages=[])
+            ack = {"id": secrets.token_urlsafe(18), "status": "queued", "tradelane": True}
+        elif payload["mode"] == "chat":
             with closing(connect()) as db, db:
                 ack, added = chat_history.create_turn(db, owner, data, payload, capacity)
             if not added:
@@ -209,7 +240,7 @@ def submit(owner, data):
             capacity()
             ack = {"id": secrets.token_urlsafe(18), "status": "queued"}
         if len(JOBS) >= 120:
-            finished = next((k for k,j in JOBS.items() if j["status"] in ("done","error")), None)
+            finished = next((k for k,j in JOBS.items() if j["status"] in ("done","error","stopped")), None)
             if finished:
                 del JOBS[finished]
         key = ack["id"]
@@ -250,6 +281,9 @@ def update_phase(job, phase):
 
 def finish_job(job, result=None, error=None):
     with GUARD:
+        if job.get("stopRequested"):
+            job.update(status="stopped", phase=None, finishedAt=chat_history.stamp(), time=time.monotonic())
+            return
         if "chatId" in job:
             with closing(connect()) as db, db:
                 chat_history.finish(db, job["owner"], job["id"], result, error)
@@ -269,7 +303,16 @@ def worker():
                 job = JOBS.get(key)
                 if job is None or job["status"] != "queued":
                     continue
+                if job.get("stopRequested"):
+                    finish_job(job)
+                    continue
                 job.update(status="running", phase="research", startedAt=chat_history.stamp())
+            if job.get("tradelane"):
+                from tradelane_research import analyze
+                result = analyze(payload, payload.pop("previous", None), phase=lambda p: update_phase(job, p),
+                                 cancelled=lambda: bool(job.get("stopRequested")), cache_owner=job["owner"])
+                finish_job(job, result)
+                continue
             previous = None
             if "chatId" in job:
                 with closing(connect()) as db, db:
@@ -387,6 +430,28 @@ def limit_report_saves(owner):
 
 
 def api(method, path, owner, env):
+    if path == "/api/tradelane/config" and method == "GET":
+        from tradelane_index import source_counts, source_audit
+        from tradelane_research import enabled
+        return 200, {"openaiAvailable": enabled(), "sourceCounts": source_counts(), "sourceAudit": source_audit()}
+    if path == "/api/tradelane/sources" and method == "GET":
+        from tradelane_index import select_sources
+        args = parse_qs(env.get("QUERY_STRING", ""))
+        direction = args.get("direction", ["CN_US"])[0]
+        if direction not in ROUTES:
+            raise Problem(400, "Select a trade direction.")
+        return 200, {"sources": select_sources(args.get("q", [""])[0], direction, for_research=False)}
+    if method == "POST" and path == "/api/tradelane/research":
+        return 202, submit(owner, {**json_body(env), "mode": "research"}, tradelane=True)
+    if method == "DELETE" and path.startswith("/api/tradelane/jobs/"):
+        check_origin(env)
+        with GUARD:
+            job = JOBS.get(path.removeprefix("/api/tradelane/jobs/"))
+            if not job or not job.get("tradelane") or job["owner"] != owner:
+                raise Problem(404, "This Product Analyst job is unavailable in this workspace.")
+            if job["status"] in ("running", "queued"):
+                job["stopRequested"] = True
+            return 200, {"status": "stopped" if job.get("stopRequested") else job["status"]}
     if method=="POST" and path=="/api/freight-worksheet":
         from freight_worksheet import Incomplete, calculate
         data = json_body(env,limit=24_000)
@@ -424,7 +489,10 @@ def api(method, path, owner, env):
         with GUARD:
             job = JOBS.get(key)
             if job and job["owner"] == owner and "chatId" not in job:
-                return 200, {k: v for k, v in job.items() if k not in ("owner", "time")}
+                public_job = {k: v for k, v in job.items() if k not in ("owner", "time", "stopRequested")}
+                if job.get("stopRequested"):
+                    public_job.update(status="stopped", phase=None)
+                return 200, public_job
         with closing(connect()) as db:
             saved = chat_history.job(db, owner, key)
         if saved:

@@ -20,6 +20,8 @@ try {
     $archivePath = Join-Path ([IO.Path]::GetTempPath()) ('AISSISTLY-' + [Guid]::NewGuid().ToString('N') + '.tgz')
     $manifestPath = "$archivePath.manifest.json"
     $serverFiles = @(
+        'server/tradelane_index.py', 'server/tradelane_research.py', 'server/tradelane_openai.py',
+        'server/tradelane_shipping.py', 'server/tradelane_identity.py', 'server/tradelane_pages.py', 'server/AISSISTLY_TradeLane_Access.json',
         'server/app.py', 'server/chat_history.py', 'server/conversation.py', 'server/directory.py',
         'server/evidence.py', 'server/source_quality.py', 'server/reference_checks.py', 'server/research.py',
         'server/product_grounding.py', 'server/product_investment.py', 'server/product_query_scope.py', 'server/category_shortlist.py', 'server/category_records.py', 'server/shortlist_profit.py', 'server/evidence_prices.py', 'server/photo_market_refs.py', 'server/investment_checks.py',

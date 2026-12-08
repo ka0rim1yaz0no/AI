@@ -1,0 +1,596 @@
+"""Research workbench. Reuse the app's evidence, market adapters and arithmetic."""
+import hashlib
+import http.client
+import json
+import math
+import os
+import re
+import threading
+import time
+import zlib
+from collections import OrderedDict
+from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+import conversation
+import openai_provider
+import product_investment
+import research
+import tradelane_openai as ai
+from automatic_economics import is_exact_single_piece_goods
+from competitor_analysis import attach_competitor_analysis
+from evidence import annotate_report
+from import_decision import build_import_decision, current_delivery, scope_matches, unique
+from site_products import boundary
+from sources import SourceError, now
+from trend_roundup import cn_date
+
+
+enabled = ai.enabled
+CACHE = OrderedDict()
+CACHE_LOCK = threading.Lock()
+CACHE_BYTES = 12 * 1024**2
+CACHE_SECONDS = 3 * 3600
+HEADINGS = ai.HEADINGS
+EXCLUDED = {"unverified", "date-unknown", "future", "expired", "directory"}
+PRICE = {"marketplace-completed-sale", "municipal-completed-sale", "open-prices-receipt",
+         "merchant-retail-ask", "us-source-retail-ask", "china-seller-ask", "county-retail-ask",
+         "merchant-checkout-delivered-price", "alternate-domestic-delivered-price"}
+DEMAND = {"documented-completed-sales", "county-reported-sold-units", "municipal-sold-lots", "merchant-reported-sold-units"}
+LANDED = ("completed-resale-projected-net", "merchant-delivered-landed-cost", "benchmark-one-unit-net",
+          "benchmark-landed-cost-ceiling", "published-cost-resale-floor", "merchant-price-and-international-delivery",
+          "exact-international-freight", "seller-prepaid-import-charges", "published-cost-subtotal",
+          "buycn-freight-estimate", "us-beer-excise", "us-distilled-spirits-excise")
+NAME_QUERY = re.compile(r"^(?:compare|find|give|how|what|which|why|can|is|are|do|does|show|sell|buy|"
+                        r"analyse|analyze|check|estimate|tell|newest|best|latest|trending|use|and|yes|"
+                        r"calculate|recommend|shipping|tax|margin|profit|freight|duty|try|my|its|their|"
+                        r"would|could|should|will|any|where|when|who|list|more|update|research)\b", re.I)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def cache_get(key):
+    with CACHE_LOCK:
+        current = time.monotonic()
+        for stale in [k for k, (until, _) in CACHE.items() if until <= current]:
+            del CACHE[stale]
+        entry = CACHE.get(key)
+        if entry:
+            CACHE.move_to_end(key)
+    if entry:
+        report = json.loads(zlib.decompress(entry[1]))
+        report["cached"] = True
+        return report
+
+
+def cache_put(key, result):
+    data = zlib.compress(json.dumps(result, ensure_ascii=False).encode(), level=1)
+    if len(data) > 750_000:
+        return
+    # Earlier quote expiries or changes to the trading day end reuse sooner.
+    now_dt = datetime.now(timezone.utc)
+    ttl = CACHE_SECONDS
+    started = boundary(result["checkedAt"]) or now_dt
+    for group in result["report"].get("sections", []):
+        for row in group.get("items", []):
+            for when in (row.get("validUntil"),row.get("validThrough"),row.get("priceValidUntil"),row.get("expiresAt"),row.get("quoteExpiresAt"),
+                         (row.get("quality") or {}).get("validUntil")):
+                end = boundary(when,end=True) if when else None
+                if end and started <= end <= now_dt:
+                    return
+                if end and end > now_dt:
+                    ttl = min(ttl, (end - now_dt).total_seconds())
+    with CACHE_LOCK:
+        CACHE[key] = (time.monotonic() + ttl, data)
+        CACHE.move_to_end(key)
+        while len(CACHE) > 80 or sum(len(item[1]) for item in CACHE.values()) > CACHE_BYTES:
+            CACHE.popitem(last=False)
+
+
+def figures(report):
+    return [row for group in report.get("sections", []) for row in group.get("items", []) if isinstance(row, dict)]
+
+
+def day(raw):
+    try:
+        return date.fromisoformat(str(raw)[:10])
+    except ValueError:
+        return None
+
+
+def citation(row, as_of):
+    evidence = row.get("evidence") or {}
+    url = row.get("recordUrl") or evidence.get("recordUrl")
+    if not ai.safe_url(url) or not (row.get("recordLocator") or evidence.get("recordLocator")):
+        return None
+    for field, label in (("periodEnd","period end"),("observationDate","observed"),("releaseDate","released"),
+                         ("publicationDate","published"),("effectiveDate","effective"),("checkedAt","checked")):
+        raw_date = row.get(field) or evidence.get(field)
+        dt = cn_date(raw_date) if row.get("chartTiming") or row.get("unit") == "chart rank" else day(raw_date)
+        if dt and dt <= as_of:
+            return {"url":url, "title":str(row.get("sourceName") or evidence.get("publisher") or urlsplit(url).hostname),
+                    "date":dt.isoformat(),"dateKind":label,"old":(as_of - dt).days > 90}
+        if dt:
+            return None
+    return None
+
+
+def row_citations(row, as_of):
+    refs = []
+    # Calculations link their actual operands, including freight and sale records from different publishers.
+    for entry in [row, *(row.get("calculationInputs") or [])]:
+        if isinstance(entry, dict) and (ref := citation(entry, as_of)) and ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def row_paragraph(row, today):
+    refs = row_citations(row, today)
+    if not refs or row.get("status") not in {"sourced", "calculated", "estimated"}:
+        return None
+    if (row.get("quality") or {}).get("status") in EXCLUDED:
+        return None
+    value, label = row.get("value"), row.get("label")
+    if value is None or not label:
+        return None
+    variant = str(row.get("variant") or "")
+    qualifier = "Estimate under the published assumptions. " if row.get("conditional") or row.get("status") == "estimated" else ""
+    scope = str(row.get("conditions") or row.get("formula") or "")
+    subject = f" ({variant})" if variant and variant != str(value) else ""
+    return {"text":f"{qualifier}{label}{subject}: {value}." + (" " + scope if scope else ""), "citations":refs}
+
+
+def source_checks(report, today):
+    dossier = report.get("productEvidence") or (report.get("investmentContext") or {}).get("dossier") or {}
+    collections = [dossier.get("attempts"), report.get("costSourceChecks"), report.get("priceSourceChecks"),
+                   (report.get("categoryShortlist") or {}).get("sourceAttempts"),
+                   (report.get("trendRoundup") or {}).get("unavailable"),
+                   (report.get("launchResearch") or {}).get("attempts"),
+                   (report.get("websiteScan") or {}).get("skipped")]
+    results, seen = [], set()
+    for row in [r for group in collections if isinstance(group,list) for r in group if isinstance(r,dict)]:
+        reason = str(row.get("reason") or row.get("detail") or "")
+        status = row.get("status")
+        if re.search(r"\b(404|410)\b", reason):
+            status = "not found"
+        elif re.search(r"\b(401|403|429|captcha|paywall|login)\b", reason, re.I):
+            status = "blocked"
+        if status in {"sourced","ok","opened","verified","checked","matched"}:
+            continue
+        title = str(row.get("sourceName") or row.get("title") or row.get("platform") or row.get("publisher") or "Source check")
+        url = row.get("url") if ai.safe_url(row.get("url")) else None
+        key = (title, url, status)
+        if key not in seen:
+            results.append({"title":title,"sourceName":title,"url":url,"status":status or "unknown",
+                            "reason":reason,"checkedAt":row.get("checkedAt") or report.get("checkedAt")})
+            seen.add(key)
+    for row in figures(report):
+        if (ref := citation(row,today)) and ref["old"] and (key := (ref["url"],ref["date"])) not in seen:
+            results.append({"title":ref["title"],"sourceName":ref["title"],"url":ref["url"],"status":"old",
+                            "reason":f"{ref['dateKind'].capitalize()} {ref['date']}. More than 90 days old.",
+                            "checkedAt":row.get("checkedAt") or report.get("checkedAt")})
+            seen.add(key)
+    return results[:100]
+
+
+def seed_inputs(report):
+    inputs, bindings = report.get("economicInputs") or {}, report.get("inputSources") or {}
+    result = {"name":report.get("title"), "quantity":inputs.get("quantity") or 1,"sources":[]}
+    today = day(report.get("checkedAt")) or datetime.now(timezone.utc).date()
+    def put(key, amount, record, explanation):
+        try:
+            amount = float(amount)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if not math.isfinite(amount) or amount < 0:
+            return
+        refs = row_citations(record,today)
+        if (not refs and record.get("status") != "user-provided") or any(r["old"] for r in refs):
+            return
+        result[key] = amount
+        for ref in refs or [{"date":today.isoformat(),"url":None}]:
+            result["sources"].append({"field":key,"label":explanation,"url":ref["url"],"date":ref["date"],
+                                      "checked":str(record.get("checkedAt") or report.get("checkedAt") or "")[:10]})
+    for field, dest in (("unitPrice","unitPrice"),("sellingPrice","sellingPrice"),("freight","freight"),
+                        ("insurance","insurance"),("sellingFee","marketplaceRate"),("dutyRate","dutyRate"),
+                        ("entryChargeTotal","importChargeTotal")):
+        binding = bindings.get(field) or {}
+        if field not in inputs or not binding:
+            continue
+        if field not in ("sellingFee","dutyRate") and (binding.get("currency") or inputs.get("supplierCurrency","USD")) != "USD":
+            continue
+        put(dest,inputs[field],binding,binding.get("label") or field)
+    state = report.get("investmentContext") or {}
+    rows, checked, route = figures(report), boundary(report.get("checkedAt")), report.get("direction")
+    selected, candidates = state.get("selected"), state.get("candidates") or []
+    if (result["quantity"] != 1 or not checked or route not in ("CN_US","US_CN")
+            or type(selected) is not int or not 0 <= selected < len(candidates)
+            or state.get("quoteBlocker") or state.get("shipmentChargeBlocks")
+            or any(c.get("material") for c in report.get("evidenceConflicts", []))):
+        return result
+    product = candidates[selected]
+    if product.get("kind") == "photo category":
+        return result
+    if not state.get("fields") or set(state["fields"]) <= {"budget","quantity","target"}:
+        if route == "CN_US" and (goods := unique(row for row in rows if is_exact_single_piece_goods(row, checked)
+                                                 and scope_matches(row,product))):
+            put("unitPrice",goods.get("amount"),goods,goods["label"])
+        delivered = current_delivery(rows,"merchant-delivered-landed-cost",route,product,checked)
+        if delivered and delivered.get("currency") == "USD":
+            put("landedTotal",delivered.get("amount"),delivered,delivered["label"] + " · published estimate for the cited destination")
+            from resale_economics import eligible_sale, observed_sale_time
+            market = "US" if route == "CN_US" else "CN"
+            matching = [r for r in rows if eligible_sale(r,delivered,market,checked) and
+                        not any(ref["old"] for ref in row_citations(r,today))]
+            if matching:
+                sale = max(matching,key=lambda r:observed_sale_time(r,checked))
+                put("sellingPrice",sale["amount"],sale,"Historical completed sale of this variant and condition · resale assumption")
+        transfer_resale(report,product,delivered,checked,result,put)
+    return result
+
+
+def transfer_resale(report, product, landed, checked, result, put):
+    """Transfer one transaction and its own modeled costs, including a named edition of a broad product."""
+    from marketplace_fee_sources import MANA_POOL, PANGO_BOOKS, mana_pool_single_shipping, pango_buyer_paid_postage
+    from resale_economics import (ALTERNATE_PROCEEDS, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE,
+                                  eligible_sale, observed_sale_time, same_catalog_item)
+    if report["direction"] != "CN_US":
+        return
+    rows = figures(report)
+    sales = [r for r in rows if r.get("priceRole") == "marketplace-completed-sale" and r.get("status") == "sourced"
+             and r.get("saleState") == "completed" and r.get("saleMarketType") == "consumer-resale"
+             and r.get("currency") == "USD" and r.get("priceBasis") == "item-only"
+             and ((r.get("country") == "US" and r.get("transactionId")) or
+                  (r.get("marketplace") == MANA_POOL and r.get("evidenceMode") == "publisher-api"
+                   and r.get("marketplaceVariantId") and r.get("soldAt") and r.get("recordLocator")))
+             and r.get("quantity") == 1 and r.get("packQuantity") == 1 and r.get("condition")
+             and r.get("variant") and observed_sale_time(r,checked)
+             and scope_matches(r,product) and row_citations(r,checked.date())]
+    if landed:
+        sales = [r for r in sales if eligible_sale(r,landed,"US",checked) or
+                 (r.get("marketplace") == MANA_POOL and r.get("condition") == landed.get("condition") and
+                  same_catalog_item(r,landed))]
+    if not sales:
+        return
+    for section in report.get("sections",[]):
+        group = section.get("items",[])
+        basis = next((r for r in group if r.get("priceRole") in (ALTERNATE_PROCEEDS,BENCHMARK_NET)
+                      and r.get("marketBasis") == "completed sale" and r.get("marketplace") in (MANA_POOL,PANGO_BOOKS)),None)
+        if not basis:
+            continue
+        matched = [s for s in sales if all(s.get(k) == basis.get(k) for k in
+                   ("recordUrl","recordLocator","marketplace","variant","observationDate"))]
+        if len(matched) != 1:
+            continue
+        sale = matched[0]
+        scenario = f"{sale['variant']}, {sale['condition']} · {basis['marketplaceName']} · historical sale scenario"
+        if sale["marketplace"] == MANA_POOL and not sale.get("country"):
+            scenario += " · US/Canada venue; the actual buyer country is unpublished. Models a US resale."
+        put("sellingPrice",sale["amount"],sale,scenario)
+        if "sellingPrice" not in result:
+            return
+        result["name"] = f"{sale['variant']} ({sale['condition']})"
+        for role, field in ((BENCHMARK_FEE,"totalSellingFee"),(BENCHMARK_POSTAGE,"sellerShipping")):
+            for r in group:
+                if (r.get("priceRole") == role and r.get("variant") == sale["variant"] and r.get("marketplace") == sale["marketplace"]
+                        and r.get("status") == "calculated" and r.get("currency") == "USD"):
+                    # Date of the actual record remains attached even when a longer-lived
+                    # fee policy was originally published over 90 days ago.
+                    operand = next((c for c in r.get("calculationInputs",[]) if
+                                    c.get("recordUrl") == r.get("recordUrl") and c.get("recordLocator") == r.get("recordLocator")), {})
+                    # The scenario row also carries the resale observation date.
+                    # A fee/postage schedule has its own checked/effective dates.
+                    proof = {**r, "calculationInputs":[], "observationDate":None, **operand}
+                    put(field,r.get("amount"),proof,f"{r['label']} · published schedule at this resale price")
+                    break
+        if sale["marketplace"] == MANA_POOL:
+            shipping = mana_pool_single_shipping(checked,sale["amount"])
+            if shipping:
+                put("buyerShipping",shipping["amount"],shipping,"Buyer shipping credited to seller for this one-card sale")
+        else:
+            shipping = pango_buyer_paid_postage(checked)
+            if shipping:
+                put("buyerShipping",0,shipping,"Buyer-paid label remitted to PangoBooks; seller receives no shipping credit")
+        return
+    # Without a calculated scenario only transfer a sale when all candidates agree
+    # on the physical edition/pack/condition and currency. Never splice its fees to an unrelated trade.
+    variants = {(s["variant"],s["condition"],s.get("bundleKey"),s.get("gtin"),s.get("marketplace")) for s in sales}
+    if len(variants) == 1 and "sellingPrice" not in result:
+        sale = max(sales,key=lambda r:observed_sale_time(r,checked))
+        put("sellingPrice",sale["amount"],sale,"Historical completed sale for this variant and condition · resale assumption")
+        if "sellingPrice" in result:
+            result["name"] = f"{sale['variant']} ({sale['condition']})"
+
+
+def current_product(previous):
+    context = (previous or {}).get("investmentContext") or {}
+    products, selected = context.get("candidates") or [], context.get("selected")
+    return products[selected] if type(selected) is int and 0 <= selected < len(products) else None
+
+
+def merchant_lead(report, product):
+    from completed_sale_records import exact_match
+    from reviewed_offer_records import REVIEWED
+    # An expired record can still point to its original product page. This
+    # step reads only its identity and URL. Today's stock, price and terms are fetched anew.
+    candidates = [r.get("recordUrl") for r in REVIEWED if exact_match(product,r,match_code=not r.get("bundleKey"))]
+    candidates += [product.get("productUrl"),product.get("recordUrl")]
+    candidates += [row.get("recordUrl") for row in (report.get("productEvidence") or {}).get("observations",[])
+                   if row.get("priceRole") == "merchant-retail-ask" and scope_matches(row,product)]
+    parsed = [urlsplit(url) for url in candidates if ai.safe_url(url)]
+    matches = {url.geturl() for url in parsed if url.scheme == "https" and url.netloc == "openelab.com"
+               and re.fullmatch(r"/products/[a-z0-9-]{1,180}/?",url.path)}
+    return next(iter(matches)) if len(matches) == 1 else ""
+
+
+def supplement_delivery(report):
+    """Try a permitted merchant for a missing exact shipment. Keep every checkout scope intact."""
+    from automatic_economics import add_published_costs
+    from delivered_offers import current_offer
+    from delivery_scope import allows_portland, portland_applies
+    from resale_economics import add_completed_resale, add_public_resale_scenario
+    from tradelane_shipping import openelab_lookup
+    state = report.get("investmentContext") or {}
+    product = current_product(report)
+    checked = boundary(report.get("checkedAt"))
+    quantity = (report.get("economicInputs") or {}).get("quantity")
+    if (not product or not checked or quantity != 1 or report["direction"] != "CN_US"
+            or product.get("kind") in {"photo category","photo candidate"} or state.get("quoteBlocker")
+            or state.get("shipmentChargeBlocks") or set(state.get("fields",{})) - {"budget","quantity","target"}
+            or not allows_portland(report.get("query")) or not portland_applies(state.get("deliveryDestination"))
+            or os.getenv("AISSISTLY_OFFLINE","").lower() in {"1","true","yes"}):
+        return
+    if any(r.get("priceRole") == "merchant-delivered-landed-cost" and r.get("route") == report["direction"]
+           and scope_matches(r,product) and current_offer(r,checked) for r in figures(report)):
+        return
+    supplement = openelab_lookup(product["name"],report["direction"],quantity=quantity,postal_code="97201",
+                                 product_url=merchant_lead(report,product))
+    report.setdefault("costSourceChecks",[]).extend(supplement["attempts"])
+    records = supplement["rows"]
+    if not records:
+        return
+    report["sections"].append({"title":"China supplier delivery to Portland, Oregon","items":records})
+    for row in records:
+        if ai.safe_url(row.get("recordUrl")) and all(s.get("url") != row["recordUrl"] for s in report["sources"]):
+            report["sources"].append({"url":row["recordUrl"],"title":row["sourceName"],"recordLocator":row["recordLocator"],
+                                      "checkedAt":row["checkedAt"],"evidenceRole":"record"})
+    if not any(r.get("priceRole") == "merchant-delivered-landed-cost" for r in records):
+        return
+    # Rebuild financial scenarios from the new acquisition evidence and existing independently checked sale/fee facts.
+    report["sections"] = [s for s in report["sections"] if s["title"] not in {
+        "Delivered purchase and resale threshold","Automatic import scenario","Completed resale and order economics",
+        "Published delivered offer and resale scenario","Minimum resale price after selling fees"} and not (
+        s["title"].startswith("One-unit ") and s["title"].endswith(" resale scenario"))]
+    add_published_costs(report)
+    add_completed_resale(report)
+    add_public_resale_scenario(report)
+
+
+def local_report(payload, previous, photo_hint, external_photo):
+    query = payload["query"].strip()
+    budget = payload.get("budget")
+    budget_line = f"\nBudget: USD {budget:g}" if isinstance(budget,(float,int)) and not isinstance(budget,bool) and math.isfinite(budget) and budget > 0 else ""
+    scenario = {**payload,"query":query+budget_line} if budget_line else payload
+    if payload.get("image"):
+        if external_photo:
+            if photo_hint:
+                photo = {"name":photo_hint, "mark":"", "modelLabel":"", "candidates":[], "question":""}
+                return conversation.product_look({**scenario,"image":None}, None, product_investment.photo_category(photo))
+            return {"kind":"general","title":"Product photo","answer":"","checkedAt":now(),"sources":[],"warnings":[
+                "The photo did not establish a product identity. A close-up of the model label can narrow the search."]}
+        # One local identification, followed by category-appropriate free market research.
+        if doc := conversation.practice_response(payload):
+            return doc
+        try:
+            photo = research.inspect_product_image(payload["image"],question=query)
+        except (SourceError, ValueError) as exc:
+            return {"kind":"general","title":"Product photo","answer":"","checkedAt":now(),"sources":[],
+                    "warnings":[str(exc),"The photo did not establish the model. A close-up of its label would narrow the search."]}
+        photo["name"] = product_investment.observed_photo_type(photo)
+        state = conversation.estimate_state(scenario,None)
+        state.update(photoIdentification=photo,choices=[{"name":name,"kind":"photo candidate"} for name in photo.get("candidates",[])])
+        return product_investment.photo_reply(scenario,state,{},photo,False)
+    if research.URL.search(query):
+        if linked := conversation.product_link_request(payload, previous):
+            return linked
+    if (previous and previous.get("websiteScan") and (linked_product := current_product(previous))
+            and re.search(r"\b(?:shipping|freight|landed|profit|duty|tax|margin|cost)\b",query,re.I)
+            and (product_investment.keeps_product_context(query) or len(query.split()) <= 4 and NAME_QUERY.match(query))
+            and not conversation.changed_product_subject(query,previous)):
+        return conversation.product_look(scenario,previous,linked_product)
+    if "\n" in query:
+        fields = research.split_fields(query)
+        name = research.value(fields,"product","product name","name","title","商品名称","产品名称")
+        if not name:
+            m = re.search(r'"name"\s*:\s*"([^"\n]{2,140})"',query)
+            name = m[1] if m else query.splitlines()[0].strip()
+        if name and len(name) <= 160 and not NAME_QUERY.match(name) and not name.startswith("<"):
+            return conversation.product_look(scenario, None, {"name":name,"kind":"user-named"})
+        return research.generate({**scenario,"_routed":True})
+    literal_name = bool(re.fullmatch(r"[\w\s,+#'’./×()\-]{2,170}",query) and len(query.split()) <= 23 and
+                        not re.search(r"\b(?:how|should|would|can you|please|sell with|shipping to|is this|is it)\b|请问|多少|怎么|如何|哪款",query,re.I))
+    if (not previous or not product_investment.keeps_product_context(query)) and (conversation.bare_name(query) or literal_name) and not NAME_QUERY.match(query):
+        return conversation.product_look(scenario,None,{"name":query,"kind":"user-named"})
+    if re.fullmatch(r"(?:best (?:product )?trends|(?:what(?:'s| is) )?trending(?: products)?)[?.! ]*",query,re.I):
+        geo = "China" if payload["direction"] == "CN_US" else "the US"
+        return conversation.respond({**payload,"query":f"Which physical products are trending in {geo} across different categories?"},None)
+    if re.fullmatch(r"(?:newest|latest)(?: physical)? products[?.! ]*",query,re.I):
+        geo = "China" if payload["direction"] == "CN_US" else "the US"
+        return conversation.respond({**payload,"query":f"List the newest products in {geo} across different categories in the last 90 days."},None)
+    if budget_line and re.search(r"what (?:should|could|to|can)|suggest|recommend",query,re.I) and not re.search(r"\$|\bUSD\b",query,re.I):
+        from category_shortlist import analyze as shortlist
+        if options := shortlist({**payload,"query":f"{query.rstrip('?')} with a USD {budget:g} budget?"},previous):
+            return options
+    result = conversation.respond(payload,previous)
+    if previous and (chosen := current_product(previous)) and result.get("kind") == "general" and NAME_QUERY.match(query):
+        return conversation.product_look(scenario,previous,chosen)
+    return result
+
+
+def build_sections(report, extracts, today):
+    rows = figures(report)
+    decision = report.get("importDecision") or {}
+    status = decision.get("status")
+    # A modeled gain using an asking price or benchmark alone cannot justify a Go.
+    firm_net = any(r.get("priceRole") == "completed-resale-projected-net" and row_paragraph(r,today)
+                   and not any(c["old"] for c in row_citations(r,today)) for r in decision.get("figures",[]))
+    verdict = "Go" if status == "modeled-profit" and firm_net else "Avoid" if status in ("modeled-loss","break-even") else "Test small"
+    paragraphs = {label:[] for label in HEADINGS}
+    def add(label, text, refs=None):
+        paragraphs[label].append({"text":text,"citations":refs or []})
+    decision_sources = [c for row in decision.get("figures",[]) for c in row_citations(row,today)]
+    add(HEADINGS[0], f"{verdict}. " + (decision.get("headline") or
+        "Confirm the exact variant, a delivered acquisition price and a destination sale before committing a budget.") +
+        (" Test a cost scenario before placing an order." if status in (None,"pending") else ""), decision_sources[:8])
+    picks = product_investment.candidate_rows(report)
+    shortlist = report.get("categoryShortlist") or {}
+    if shortlist:
+        for p in picks[:5]:
+            if ref := citation(p,today):
+                add(HEADINGS[1],f"{p['name']}. {p.get('reason') or 'Candidate from the cited product record.'}",[ref])
+    for row in rows:
+        if row.get("priceRole") in DEMAND or row.get("unit") == "chart rank" or row.get("releaseDate"):
+            if len(paragraphs[HEADINGS[1]]) < 6 and (line := row_paragraph(row,today)):
+                paragraphs[HEADINGS[1]].append(line)
+    if not paragraphs[HEADINGS[1]]:
+        if photo := (report.get("investmentContext") or {}).get("photoIdentification"):
+            mark = photo.get("modelLabel")
+            guesses = ", ".join(photo.get("candidates") or [])
+            add(HEADINGS[1],f"Photo observation: {photo.get('name') or 'identity uncertain'}." +
+                (f" Possible model text: {mark}." if mark else "") +
+                (f" Candidate matches to confirm: {guesses}." if guesses else "") +
+                " A visual similarity alone does not identify the sellable variant.")
+        elif scope := report.get("launchResearch"):
+            makers = ", ".join(str(m) for m in scope.get("manufacturers",[]))
+            add(HEADINGS[1],f"No dated exact-model launch qualified in {scope.get('targetMarket','the selected market')} "
+                f"for {scope.get('category','the selected category')} from {scope.get('from')} through {scope.get('to')}."+
+                (f" Manufacturer coverage: {makers}." if makers else ""))
+        elif chart := report.get("trendRoundup"):
+            add(HEADINGS[1],chart.get("coverageNote") or "The checked charts did not establish a current product-level ranking for this market.")
+        elif topic := (report.get("productOverview") or {}).get("name") or report.get("title"):
+            add(HEADINGS[1],f"{topic}. The checked records do not establish a dated sales trend for this scope.")
+    price_rows = sorted((r for r in rows if r.get("priceRole") in PRICE), key=lambda r:"completed" not in r["priceRole"])
+    for row in price_rows:
+        if len(paragraphs[HEADINGS[2]]) < 4 and (line := row_paragraph(row,today)):
+            paragraphs[HEADINGS[2]].append(line)
+    cost_rows = list(decision.get("figures",[])) + sorted((r for r in rows if r.get("priceRole") in LANDED),
+                                                           key=lambda r:LANDED.index(r["priceRole"]))
+    for row in cost_rows:
+        line = row_paragraph(row,today)
+        if line and line not in paragraphs[HEADINGS[3]] and len(paragraphs[HEADINGS[3]]) < 5:
+            paragraphs[HEADINGS[3]].append(line)
+    # Keep explicitly supplied quote inputs and their computed totals visible even when no publisher
+    # link accompanies the pasted text. The original input and formula remain inspectable in the table.
+    for group in report.get("sections",[]):
+        for row in group.get("items",[]):
+            if group.get("title") == "Quoted scenario inputs" and row.get("status") == "user-provided":
+                section = HEADINGS[2] if "price" in row["label"].lower() or "cost per purchased" in row["label"].lower() else HEADINGS[3]
+                add(section, f"{row['value']} (your supplied assumption, {report['checkedAt'][:10]}).")
+            elif group.get("title") == "Scenario calculations" and row.get("status") == "calculated":
+                add(HEADINGS[3], f"{row['label']}: {row['value']}. From your supplied inputs, {report['checkedAt'][:10]}. "
+                    + str(row.get("formula") or ""))
+    comp = report.get("competitorAnalysis") or {}
+    if comp.get("sellerCount"):
+        refs = []
+        for group in comp["currencyGroups"]:
+            for offer in group["offers"]:
+                for r in (offer.get("landedRecord") or {}, offer):
+                    if (ref := citation(r,today)) and ref not in refs:
+                        refs.append(ref)
+        if refs:
+            add(HEADINGS[4],comp["summary"],refs[:12])
+    for item in extracts:
+        ref = item["citation"]
+        ref["old"] = bool(day(ref["date"]) and (today-day(ref["date"])).days > 90)
+        add(item["heading"],"Publisher excerpt — " + item["text"],[ref])
+    next_step = decision.get("nextStep") or (report.get("decision") or {}).get("next") or shortlist.get("guidance")
+    add(HEADINGS[5],next_step or "Compare a matched destination sale with the same variant’s delivered import cost and seller fees.")
+    defaults = {HEADINGS[2]:"A dated selling price for a matching transaction is still needed. Use the calculator to test an explicitly assumed resale price.",
+                HEADINGS[3]:"The records do not support a full shipment cost and net profit. The calculator identifies the missing inputs and models explicit assumptions.",
+                HEADINGS[4]:"A delivered-price comparison needs independent sellers quoting the same pack, shipping address and tax treatment."}
+    for label, description in defaults.items():
+        if not paragraphs[label]:
+            add(label,description)
+    for heading in paragraphs:
+        unique_items = []
+        for item in paragraphs[heading]:
+            if item not in unique_items:
+                unique_items.append(item)
+        paragraphs[heading] = unique_items
+    return verdict,[{"title":heading,"paragraphs":items,"text":"\n\n".join(p["text"] for p in items),
+                     "citations":[c for p in items for c in p["citations"]]} for heading,items in paragraphs.items()]
+
+
+def analyze(payload, previous=None, *, phase=None, cancelled=None, cache_owner=None):
+    from tradelane_index import select_sources
+    def checkpoint(label):
+        if cancelled and cancelled():
+            raise Cancelled("Research stopped.")
+        if phase:
+            phase(label)
+    checkpoint("research")
+    prior = (previous or {}).get("report") if (previous or {}).get("kind") == "tradelane" else None
+    if prior and prior.get("direction") != payload["direction"]:
+        prior = None
+    wants_ai = enabled() and payload.get("allowExternalAi") is True
+    clock = datetime.now(timezone.utc)
+    # Daily Chinese charts can change before UTC midnight.
+    key = (cache_owner, digest([payload["query"],payload["direction"],payload.get("budget"),payload.get("image"),
+                               prior, payload.get("messages"), wants_ai, clock.date().isoformat(),
+                               (clock+timedelta(hours=8)).date().isoformat()]))
+    if cache_owner and (hit := cache_get(key)):
+        return hit
+    subject = (current_product(prior) or {}).get("name", "")
+    directory = select_sources((subject + " " + payload["query"]).strip(),payload["direction"], limit=15)[:15]
+    extracts, warnings, extra_checks, leads, photo, answered = [], [], [], [], "", False
+    if wants_ai:
+        checkpoint("generating")
+        try:
+            reply = ai.ask(payload,subject,directory)
+            photo, leads = ai.annotated_lines(reply)
+            answered = True
+        except (SourceError, OSError, http.client.HTTPException, ValueError) as exc:
+            warnings.append(str(exc)[:240] if isinstance(exc,SourceError) else "OpenAI could not finish. Free public sources were checked.")
+    checkpoint("research")
+    # Disable the old general-chat external provider explicitly, even if the host enables it elsewhere.
+    with openai_provider.request_scope({"allowExternalAi":False}):
+        report = local_report({**payload,"allowExternalAi":False,"_tradelaneLiveRecords":True},prior,photo,answered and bool(payload.get("image")))
+    checkpoint("research")
+    report = report or {"kind":"general","title":"Product research","warnings":["The product identity is unresolved."]}
+    report.setdefault("checkedAt",now())
+    report.setdefault("direction",payload["direction"])
+    report.setdefault("sources",[])
+    report.setdefault("sections",[])
+    from tradelane_pages import enrich
+    enrich(report,payload)
+    for heading, quote, url in leads:
+        checkpoint("research")
+        try:
+            candidate = current_product(report) or {}
+            extracts.append(ai.check_extract(heading,quote,url,product=candidate.get("name","")))
+        except (SourceError, ValueError, OSError) as exc:
+            extra_checks.append({"title":urlsplit(url).hostname,"url":url,"status":"unconfirmed",
+                                 "reason":str(exc)[:240],"checkedAt":now()})
+    if report.get("kind") != "general":
+        supplement_delivery(report)
+        annotate_report(report)
+        attach_competitor_analysis(report)
+        if decision := build_import_decision(report):
+            report["importDecision"] = decision
+    today = (cn_date(report["checkedAt"]) if report.get("trendRoundup") else day(report["checkedAt"])) or clock.date()
+    verdict, sections = build_sections(report,extracts,today)
+    result = {"kind":"tradelane","title":report["title"],"direction":payload["direction"],"query":payload["query"],
+              "checkedAt":report["checkedAt"],"recommendation":verdict,"sections":sections,"report":report,
+              "calculatorInputs":seed_inputs(report),"sourceChecks":extra_checks + source_checks(report,today),
+              "warnings":[*warnings,*report.get("warnings",[])],"modelProvider":"openai" if answered else "free-sources",
+              "cached":False}
+    checkpoint("research")
+    if cache_owner and not warnings:
+        cache_put(key,result)
+    return result

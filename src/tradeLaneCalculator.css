@@ -1,0 +1,35 @@
+.trade-lane .tl-calc-layout { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:16px; align-items:start }
+.trade-lane .tl-calc-inputs,.trade-lane .tl-calc-results,.trade-lane .tl-calc-saved { min-width:0; padding:clamp(15px,2vw,25px) }
+.trade-lane .tl-calc h2,.trade-lane .tl-calc h3 { margin:0 0 8px; color:var(--tl-fg); font-family:var(--tl-display) }
+.trade-lane .tl-calc fieldset { min-width:0; border:0; border-top:1px solid var(--tl-line); padding:12px 0 14px; margin:12px 0 0 }
+.trade-lane .tl-calc legend { padding:0 .6em 0 0; font:600 1.15rem var(--tl-display); color:var(--tl-fg) }
+.trade-lane .tl-calc-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.trade-lane .tl-calc .tl-field { display:flex; flex-direction:column; justify-content:flex-end; gap:4px; min-width:0 }
+.trade-lane .tl-calc .tl-field span { font-size:.84rem; font-weight:500 }
+.trade-lane .tl-calc .tl-field input,.trade-lane .tl-calc .tl-field select { width:100%; min-width:0; box-sizing:border-box; border:1px solid var(--tl-line); border-radius:6px; padding:8px; color:var(--tl-fg); background:var(--tl-panel) }
+.trade-lane .tl-calc input[type=number],.trade-lane .tl-calc-totals dd,.trade-lane .tl-calc-results td:last-child { font-family:var(--tl-mono); font-variant-numeric:tabular-nums }
+.trade-lane .tl-calc-check { display:flex; align-items:flex-start; gap:.5rem; margin-top:12px; font-size:.86rem }
+.trade-lane .tl-calc-check input { width:1rem; height:1rem; margin:.16em 0 0; accent-color:var(--tl-accent) }
+.trade-lane .tl-calc-totals { margin:16px 0; border-block:1px solid var(--tl-line) }
+.trade-lane .tl-calc-totals div { display:flex; align-items:baseline; justify-content:space-between; gap:16px; padding:8px 0 }
+.trade-lane .tl-calc-totals div+div { border-top:1px solid var(--tl-line) }
+.trade-lane .tl-calc-totals dd { margin:0; font-weight:600; color:var(--tl-fg) }
+.trade-lane .tl-calc-totals div:first-child { color:var(--tl-accent); font-weight:600 }
+.trade-lane .tl-calc-totals div:first-child dd { font-size:1.25rem }
+.trade-lane .tl-calc table { width:100%; border-collapse:collapse; font-size:.85rem; text-align:left }
+.trade-lane .tl-calc td,.trade-lane .tl-calc th { padding:7px 5px; border-bottom:1px solid var(--tl-line); vertical-align:top }
+.trade-lane .tl-calc-results td:last-child,.trade-lane .tl-calc-results th:last-child { text-align:right }
+.trade-lane .tl-calc small { display:block; color:var(--tl-muted); margin:2px 0; font-size:.76rem }
+.trade-lane .tl-calc-sources { margin:16px 0 0; border-top:1px solid var(--tl-line); padding-top:12px }
+.trade-lane .tl-calc-sources summary { cursor:pointer; font-weight:600 }
+.trade-lane .tl-calc-sources ul { padding-inline-start:18px; overflow-wrap:anywhere }
+.trade-lane .tl-calc-sources li+li { margin-top:8px }
+.trade-lane .tl-calc-saved { margin-top:16px }
+.trade-lane .tl-calc-saved .tl-scroll { overflow-x:auto }
+.trade-lane .tl-calc .tl-primary { margin-top:12px }
+@media (max-width: 880px) {
+  .trade-lane .tl-calc-layout { grid-template-columns:minmax(0,1fr) }
+}
+@media (max-width: 480px) {
+  .trade-lane .tl-calc-fields { grid-template-columns:minmax(0,1fr) }
+}

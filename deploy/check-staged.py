@@ -26,6 +26,17 @@ def main(archive, online=False):
         sys.path.insert(0, str(runtime))
         app = importlib.import_module("app")
         app.initialize()
+        lane = app.api("GET", "/api/tradelane/config", "private-lane", {})[1]
+        assert lane["openaiAvailable"] is False and len(lane["sourceCounts"]) == 5 and lane["sourceAudit"]["checkedAt"]
+        assert app.api("GET", "/api/tradelane/sources", "private-lane", {"QUERY_STRING":"q=China+import+duty&direction=US_CN"})[1]["sources"]
+        sample = {"query":"Product: Blue mug\nQuantity: 2\nUnit price: USD 5\nFreight: USD 7\n"
+                  "Insurance: USD 1\nDuty: USD 2\nOther import fees: USD 1\nSelling price: USD 25", "direction":"CN_US"}
+        job = app.submit("private-lane", sample, tradelane=True)
+        app.PENDING.join()
+        answer = app.api("GET", "/api/jobs/"+job["id"], "private-lane", {})[1]["result"]
+        assert answer["modelProvider"] == "free-sources" and answer["calculatorInputs"]["sellingPrice"] == 25
+        assert "USD 21.00" in answer["sections"][3]["text"] and "landedTotal" not in answer["calculatorInputs"]
+        print("Staged Product Analyst preserved the supplied USD 21.00 subtotal and kept missing final charges separate.")
         for module in ("china_trends","trend_roundup","cn_market_charts","cn_retail_charts","cn_weekly_charts","cn_taoke_charts","cn_affiliate_boards","cn_diuji_charts","retail_scope","manufacturer_releases","ebay_listings","ebay_auto","postal_rates","openai_provider","site_analysis","site_products","site_crawl","open_prices","municipal_sales","pololu_shipping","county_sales","county_sales_cache","offer_language","source_quality"):
             importlib.import_module(module)
         county = importlib.import_module("county_sales")
