@@ -116,6 +116,11 @@ QUERY_FILLER = {"the","this","that","scan","website","store","category","collect
                 "item","items","with","which","what","from","have","and","public","records"}
 
 
+PRICE_GATE = re.compile(r"\b(?:(?:see|view|show) (?:our |the )?price in (?:your |the )?cart|"
+                        r"add to cart to (?:see|view) (?:our |the )?price|"
+                        r"(?:call|contact us) for (?:a |the )?price)\b", re.I)
+
+
 class ShopPage(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -134,6 +139,7 @@ class ShopPage(HTMLParser):
         self.hidden=0
         self.store_script=False
         self.storefront_markets=set()
+        self.price_gate=False
         self.in_title=False
         self.block=""
         self.words=[]
@@ -215,6 +221,8 @@ class ShopPage(HTMLParser):
 
     def flush(self):
         value=clipped(" ".join(self.words),440)
+        if not self.price_gate and PRICE_GATE.search(value):
+            self.price_gate=True
         if self.block in ("h1","h2","h3") and value and len(self.headings)<30:
             self.headings.append(value)
         elif len(value)>=18 and len(self.passages)<55 and value not in self.passages:
@@ -577,7 +585,8 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
         if kind in ("home","other") and len(products)==1:
             kind="product"
         store_market={"storefrontMarket":(next(iter(doc.storefront_markets)),"Shopify.country on the product storefront")} if len(doc.storefront_markets)==1 else {}
-        return {"url":final,"requestedUrl":requested,"title":title,"description":doc.description,"kind":kind,**store_market,**publisher_dates(doc.dates),
+        price_gate={"publicOfferPriceGated":True} if kind=="product" and doc.price_gate else {}
+        return {"url":final,"requestedUrl":requested,"title":title,"description":doc.description,"kind":kind,**store_market,**price_gate,**publisher_dates(doc.dates),
                 "checkedAt":checked,"passages":doc.passages,"headings":doc.headings,"links":useful,"tables":doc.tables,
                 "products":products}
 

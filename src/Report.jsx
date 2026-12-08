@@ -217,7 +217,8 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
     {hasImportDecision && <ImportDecision report={report} standalone/>}
     {overview && <ProductDataTable report={report}/>}
-    <CompetitorAnalysis analysis={report.competitorAnalysis} expanded={report.competitorRequested || report.competitorAnalysis?.sellerCount > 1}/>
+    <CompetitorAnalysis analysis={report.competitorAnalysis} expanded={report.competitorRequested || report.competitorAnalysis?.sellerCount > 1}
+      attempts={report.productEvidence?.attempts} busy={busy}/>
     {report.websiteScan && <section className="ec-panel"><h2>{report.websiteScan.language==='zh'?'网站商品分析':'Website findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p><WebsiteEvidence report={report} coverageOnly/></section>}
     {report.chinaTrend && <section className="ec-panel"><h2>Product ranking</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p></section>}
     <SourceQuality report={report}/>
@@ -226,7 +227,7 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     {results.maxFreight!==null && <section className="ec-panel"><h3>Maximum freight at target margin</h3><p>{results.maxFreight<0?'The target margin is missed even with zero freight.':`${currencyText(results.maxFreight,inputs.currency)} per shipment at a ${results.target}% target margin.`}</p><FigureEvidence name="Maximum freight at target margin" report={report} direction={direction}/></section>}
     <Conflicts report={report} direction={direction} onChange={onChange}/>
     <Findings report={report} inputs={inputs}/>
-    <OfferComparison comparison={report.offerComparison}/>
+    <OfferComparison comparison={report.offerComparison} hideAutomatic={Boolean(report.competitorAnalysis)}/>
     <PlatformCoverage entries={report.platformCoverage}/>
     <SupplierRequest report={report}/>
     <Opportunity report={report} economics={econ} results={results} onChange={onChange}/>

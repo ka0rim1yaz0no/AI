@@ -373,7 +373,7 @@ function InvestmentEvidence({report}) {
     </details>}
   </div>
 }
-function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
+function ResearchActions({turn,onReport,onEvidence,onRecheck,onCompare,busy}) {
   const result=turn.result
   const focused = result.productQueryScope
   const category = result.categoryShortlist || legacyCategoryPlaceholder(result)
@@ -384,11 +384,13 @@ function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
       {!focused && supplierSearch?.startsWith('https://www.made-in-china.com/') && <a className="chat-action" href={supplierSearch} target="_blank" rel="noreferrer">Find suppliers on Made-in-China<ArrowUpRight size={14}/></a>}
       {(result.offerComparison || result.marketplaceResearch?.route==='made-in-china') && <a className="chat-action" download href="/AISSISTLY-offer-template.csv"><FileText size={14}/>Download offer template</a>}
       {(unbackedMarketClaim(result) || result.investmentContext?.selected!=null || result.referenceTopics?.length>0 || result.trendRoundup || result.chinaTrend || result.pendingChart || result.launchSearch || result.marketplace?.modes?.length || result.websiteScan || result.sources?.some(s=>s.evidenceRole==='record')) && <button className="chat-action" disabled={busy} onClick={()=>onRecheck(turn)}><RefreshCw size={14}/>Recheck sources</button>}
+      {!focused && !result.competitorAnalysis && selectedProductOverview(result) && onCompare &&
+        <button className="chat-action" disabled={busy} onClick={()=>onCompare(turn)}>Compare sellers</button>}
     {!focused&&openCheck&&<button className="chat-action" onClick={()=>onEvidence(turn,openCheck)}><FileText size={14}/>Add a source record</button>}
     {!focused && <Sources items={result.sources}/>}
   </div>
 }
-export default function Conversation({turns,queue,onReport,onRetry,onEvidence,onScanMore,onRecheck,onEstimate,onScenario,onCategory,onChinaProducts,busy}) {
+export default function Conversation({turns,queue,onReport,onRetry,onEvidence,onScanMore,onRecheck,onCompare,onEstimate,onScenario,onCategory,onChinaProducts,busy}) {
   return <section className="conversation" aria-label="Conversation"><h1>Analyst chat</h1>
     {turns.map(turn=>{
       const overview = turn.result && selectedProductOverview(turn.result)
@@ -402,24 +404,26 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
           {focused ? <header className="chat-product-overview"><h2>{overview.name}</h2></header> :
             <ProductIntro overview={overview} direction={turn.result.direction || turn.direction}/>}
           {!focused && <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>}
-          {!focused && turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis} expanded/>}
+          {!focused && turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis} expanded
+            attempts={turn.result.productEvidence?.attempts} busy={busy} onRecheck={onCompare && (()=>onCompare(turn))}/>}
           <ProductDataTable report={turn.result}/>
           {!focused && !turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis}
-            expanded={turn.result.competitorAnalysis?.sellerCount > 1}/>}
+            expanded={turn.result.competitorAnalysis?.sellerCount > 1} attempts={turn.result.productEvidence?.attempts}
+            busy={busy} onRecheck={onCompare && (()=>onCompare(turn))}/>}
           {!focused && <details className="product-data-details"><summary>Analysis details and source checks</summary>
             <SavedAnswer report={turn.result}/>
             <InvestmentEvidence report={turn.result}/>
           </details>}
         </>:legacyCategory?<Answer value="Recheck sources for product options in this category."/>:turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
           {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>}
-          {turn.result.offerComparison && !turn.result.competitorRequested && <OfferComparison comparison={turn.result.offerComparison}/>}
+          {turn.result.offerComparison && <OfferComparison comparison={turn.result.offerComparison} hideAutomatic={Boolean(turn.result.competitorAnalysis)}/>}
           {turn.result.platformCoverage && <PlatformCoverage entries={turn.result.platformCoverage}/>}
           {turn.result.inlineEstimate && !turn.result.categoryShortlist && !legacyCategory && <Answer value={turn.result.inlineEstimate}/>}
           {turn.result.marketplace?.platform==='eBay'&&turn.result.marketplace.status==='pending'&&turn.result.marketplace.marketTimeZone==='Asia/Shanghai'&&<button className="chat-action" disabled={busy} onClick={()=>onChinaProducts(turn)}>See today’s Taobao, Tmall and JD products <ArrowUpRight size={12}/></button>}
           {turn.result.launchResearch && !turn.result.marketplace && <MarketplaceEvidence market={{highlights:turn.result.launchResearch.records,attempts:turn.result.launchResearch.attempts}}/>}
           {turn.result.websiteScan && <WebsiteEvidence report={turn.result} coverageOnly={turn.result.websiteScan.rankOnly} busy={busy} onContinue={()=>onScanMore(turn)}/>}
           {turn.result.chinaTrend?.measurementStatus==='today' && turn.result.sections?.[0]?.items?.[0] && <EvidencePanel item={turn.result.sections[0].items[0]}/>}
-          {!showProductData&&<SourceQuality report={turn.result}/>}<ResearchActions turn={turn} onReport={onReport} onEvidence={onEvidence} onRecheck={onRecheck} busy={busy}/></>:<p className="thinking job-status" role="status"><LoaderCircle size={15} className="spin"/>{queue||'Analyzing…'}</p>}
+          {!showProductData&&<SourceQuality report={turn.result}/>}<ResearchActions turn={turn} onReport={onReport} onEvidence={onEvidence} onRecheck={onRecheck} onCompare={onCompare} busy={busy}/></>:<p className="thinking job-status" role="status"><LoaderCircle size={15} className="spin"/>{queue||'Analyzing…'}</p>}
       </div></div>
     </article>})}
   </section>

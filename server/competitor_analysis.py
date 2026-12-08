@@ -2,9 +2,11 @@
 from collections import defaultdict
 import re
 import unicodedata
+from decimal import Decimal
 from urllib.parse import urlsplit
 
 from delivered_offers import cash, current_offer
+from open_prices import sku_key
 from resale_economics import BENCHMARK_NET, PRICE_PARITY_NET, PROJECTED_NET, available_delivered_orders
 from site_products import amount_key, boundary
 
@@ -14,7 +16,9 @@ COMPETITOR = re.compile(
     r"(?:a |the |some )?(?:competitor|competitive)\s+(?:analysis|research|pricing|comparison)"
     r"|(?:who|what)\s+(?:are|is)\s+(?:(?:the|its|my|our)\s+)?(?:(?:top|main|direct)\s+)?"
     r"(?:competitors?|competing sellers)|(?:compare|find|check|identify|analy[sz]e)\s+(?:the |its )?"
-    r"(?:(?:top|main|direct)\s+)?(?:competitors?|competing sellers))\b"
+    r"(?:(?:top|main|direct)\s+)?(?:competitors?|competing sellers)"
+    r"|(?:compare|show|find|check)\s+(?:(?:me|the)\s+)*(?:sellers|competing offers|"
+    r"prices across (?:stores|sellers|retailers)))\b"
     r"(?:\s+(?:for|of|on|about|to)\s+(.+?))?[.!? ]*$", re.I,
 )
 PREVIOUS = re.compile(r"(?:this|that|it|my|our|the)(?:\s+(?:(?:previous|current|selected|last|same)\s+)?"
@@ -35,6 +39,14 @@ MARKETPLACE_HOST = re.compile(r"(?:^|\.)(?:ebay|amazon|aliexpress|mercari|etsy|w
 CONDITION_NAMES = {"newcondition":"New", "new":"New", "brand new":"New", "usedcondition":"Used", "used":"Used",
                    "refurbishedcondition":"Refurbished", "refurbished":"Refurbished", "openboxcondition":"Open box",
                    "open box":"Open box", "like new":"Like new", "damagedcondition":"Damaged", "damaged":"Damaged"}
+VARIANT_OPERATORS = {"without", "excluding", "except", "instead", "not", "no", "only", "separate", "sold", "or", "versus", "vs"}
+VARIANT_FIELDS = ("color", "capacity", "size", "style", "material", "fit", "region", "mount", "edition", "modelYear")
+IN_STOCK = {"reported-available", "in-stock", "in stock", "available"}
+BACKORDER = {"backorder", "back-order", "preorder", "pre-order", "out-of-stock", "sold-out", "unavailable"}
+TAX_LABEL = re.compile(r"\b(?:sales tax|use tax|domestic tax|local tax|VAT|GST)\b", re.I)
+INCOMPLETE_TAX = re.compile(r"\b(?:unknown|unverified|unpublished|not included|before|excluded|pending|at checkout)\b", re.I)
+NO_EXTRA_TAX = re.compile(r"^(?:included|zero|no (?:general )?(?:sales|use|local|domestic|transaction|VAT|GST)(?: or (?:sales|use|transaction))? tax)\b", re.I)
+DASHES = str.maketrans("‐‑–—−", "-----")
 
 
 def text(value):
@@ -43,6 +55,28 @@ def text(value):
 
 def key(value):
     return unicodedata.normalize("NFKC", text(value)).casefold()
+
+
+def variant_tokens(value):
+    return re.findall(r"[^\W_]+(?:[./+#-][^\W_]+)*\+?|[+/#×]", key(value).translate(DASHES))
+
+
+def variant_key(row):
+    """Move identified brand and model tokens while preserving the order of variant details."""
+    tokens = variant_tokens(row["variant"])
+    if set(tokens) & VARIANT_OPERATORS:
+        return tuple(tokens)
+    prefix = []
+    for field in ("brand", "mpn"):
+        identity = variant_tokens(row.get(field))
+        if not identity:
+            continue
+        indices = [index for index in range(len(tokens)) if tokens[index:index+len(identity)] == identity]
+        if len(indices) == 1:
+            index = indices[0]
+            del tokens[index:index+len(identity)]
+            prefix.extend(identity)
+    return tuple(prefix + tokens)
 
 
 def requested_product(query, prior_product=None):
@@ -133,7 +167,10 @@ def normalized_offer(row, checked):
             "brand":row.get("brand"), "mpn":row.get("mpn"), "gtin":row.get("gtin"), "bundleKey":row.get("bundleKey"),
             "shippingRecordUrl":None, "shippingRecordLocator":None, "taxTreatment":row.get("taxTreatment"),
             "couponConditions":row.get("couponConditions"), "sku":row.get("sku"), "variantId":row.get("variantId"),
-            "alternativeBundle":alternate, "shippingTerms":row.get("shippingTerms")}
+            "alternativeBundle":alternate, "shippingTerms":row.get("shippingTerms"),
+            "variantQualifiers":{field:key(str(row[field])) for field in VARIANT_FIELDS if row.get(field) is not None},
+            "orderQuantity":pack_of(row["quantity"]) if row.get("quantity") is not None else 1,
+            "itemPriceRank":None, "deliveredPriceRank":None}
 
 
 def bind_shipping(offer, candidates, checked):
@@ -193,11 +230,14 @@ def bind_order_economics(offer, costs, profits, checked):
 
 
 def comparison_key(row):
-    variant, condition, quantity = key(row["variant"]), key(row["condition"]), row["packQuantity"]
-    if not row["country"] or not condition or quantity is None:
+    variant, condition, quantity = variant_key(row), key(row["condition"]), row["packQuantity"]
+    # A valid GTIN identifies the listed trade item, even when the retailer does not publish its piece count.
+    implicit_package = sku_key(text(row.get("gtin"))) if quantity is None else ""
+    if not row["country"] or not variant or not condition or (quantity is None and not implicit_package) or row["orderQuantity"] is None:
         return None
-    return (row["currency"], row["country"], variant, condition, quantity, key(row.get("bundleKey")),
-            key(row.get("taxTreatment")), key(row.get("couponConditions")), row["alternativeBundle"])
+    return (row["currency"], row["country"], variant, condition, quantity or implicit_package, key(row.get("bundleKey")),
+            tuple(sorted(row["variantQualifiers"].items())), key(row.get("taxTreatment")),
+            key(row.get("couponConditions")), row["alternativeBundle"], row["orderQuantity"])
 
 
 def sales_scope(offers, disputed):
@@ -206,12 +246,93 @@ def sales_scope(offers, disputed):
     if len(offers) == 1:
         row = offers[0]
         return f"One current offer verified from {row['seller']} at {row['price']}. A seller ranking requires a second comparable offer."
-    return "Compare the listed item prices within the same market, currency, condition and pack. Check destination shipping before setting a competing delivered price."
+    return "The available records leave a shared ranking unconfirmed. Each offer includes the price and terms from its original listing."
 
 
 def listing_scope(offer):
     return (offer["recordUrl"], offer["recordLocator"], key(offer["seller"]), offer["country"], offer["currency"],
-            key(offer["variant"]), key(offer["condition"]), offer["packQuantity"])
+            key(offer["variantId"]) or variant_key(offer), key(offer["bundleKey"]), key(offer["condition"]), offer["packQuantity"])
+
+
+def shared_identity(offers):
+    barcodes = {sku_key(text(row.get("gtin"))) for row in offers}
+    brands = {key(row.get("brand")) for row in offers}
+    models = {key(row.get("mpn")).translate(DASHES) for row in offers}
+    if any(len(values - {""}) > 1 for values in (barcodes, brands, models)):
+        return False
+    return bool("" not in barcodes or "" not in brands and "" not in models)
+
+
+def has_identity(row):
+    return bool(sku_key(text(row.get("gtin"))) or key(row.get("brand")) and key(row.get("mpn")))
+
+
+def rank_rows(offers, amount, field):
+    sellers = {}
+    for offer in sorted(offers, key=lambda row: (amount(row), key(row["seller"]), row["recordUrl"], row["recordLocator"])):
+        sellers.setdefault(key(offer["seller"]), offer)
+    ranked = list(sellers.values())
+    if len(ranked) < 2:
+        return None, None, len(ranked)
+    prior = None
+    for index, offer in enumerate(ranked, 1):
+        value = amount(offer)
+        if value != prior:
+            rank, prior = index, value
+        offer[field] = rank
+    best = ranked[0] if ranked[1][field] > 1 else None
+    spread = cash(ranked[0]["currency"], amount(ranked[-1]) - amount(ranked[0]))
+    return best, spread, len(ranked)
+
+
+def tax_scope(evidence, currency):
+    tax_rows = {(key(row.get("label")), text(row.get("value"))) for row in evidence if TAX_LABEL.search(text(row.get("label")))}
+    if not tax_rows or len({label for label, _ in tax_rows}) != len(tax_rows) or any(INCOMPLETE_TAX.search(value) for _, value in tax_rows):
+        return None, None
+    bases, amounts = [], []
+    for label, value in sorted(tax_rows):
+        if NO_EXTRA_TAX.match(value):
+            amounts.append(Decimal("0"))
+            bases.append((label, key(value)))
+        elif value.startswith(currency + " ") and (amount := amount_key(value[len(currency) + 1:])) is not None and amount >= 0:
+            amounts.append(amount)
+            bases.append((label, "applied"))
+    return (tuple(bases), sum(amounts)) if len(amounts) == len(tax_rows) else (None, None)
+
+
+def delivery_scope(offer):
+    cost = offer.get("landedRecord") or {}
+    postal = key(cost.get("postalCode"))
+    total = amount_key(cost.get("amount"))
+    if not postal or key(offer.get("shippingDestination")) != postal or not total or offer["orderQuantity"] != 1:
+        return None
+    evidence = [row for row in cost.get("calculationInputs", []) if row.get("status") == "sourced"
+                and exact_url(row.get("recordUrl")) and text(row.get("recordLocator"))]
+    if not any((r["recordUrl"], r["recordLocator"], r.get("value")) == (offer.get("shippingRecordUrl"),
+               offer.get("shippingRecordLocator"), offer.get("shipping")) for r in evidence):
+        return None
+    local_taxes, tax_amount = tax_scope(evidence, offer["currency"])
+    tax_treatment = key(cost.get("taxTreatment"))
+    freight = amount_key(offer.get("shippingAmount"))
+    if (not local_taxes or freight is None or INCOMPLETE_TAX.search(tax_treatment)
+            or total != amount_key(offer["amount"]) + freight + tax_amount):
+        return None
+    return (postal, cost.get("priceRole"), tax_treatment, local_taxes)
+
+
+def compare_delivery(offers):
+    scopes = defaultdict(list)
+    for row in offers:
+        if scope := delivery_scope(row):
+            scopes[scope].append(row)
+    comparable = [(scope, rows) for scope, rows in scopes.items() if len({key(row["seller"]) for row in rows}) > 1]
+    if len(comparable) != 1:
+        reason = ("Multiple delivered-price groups use different destinations or tax terms." if comparable else
+                  "A delivered-price ranking needs complete costs from two sellers for the same destination and tax terms.")
+        return None, None, 0, reason, None
+    _, rows = comparable[0]
+    best, spread, count = rank_rows(rows, lambda row: amount_key(row["landedRecord"]["amount"]), "deliveredPriceRank")
+    return best, spread, count, "Delivered prices include the published freight and comparable tax treatment.", rows[0]["shippingDestination"]
 
 
 def comparison_groups(offers):
@@ -221,28 +342,29 @@ def comparison_groups(offers):
         by_scope[scope or ("unscoped", listing_scope(row))].append(row)
     groups = []
     for scope, members in by_scope.items():
-        eligible = scope[0] != "unscoped" and len({key(row["seller"]) for row in members}) > 1
-        # Matching labels alone can put generic items with different specifications in the same table.
-        barcodes = {key(row.get("gtin")) for row in members}
-        models = {(key(row.get("brand")), key(row.get("mpn"))) for row in members}
-        model_match = len(models) == 1 and all(next(iter(models)))
-        gtin_match = len(barcodes) == 1 and bool(next(iter(barcodes)))
-        compatible = all(len({key(row[field]) for row in members if row.get(field)}) <= 1 for field in ("brand", "mpn", "gtin"))
-        eligible = eligible and compatible and (model_match or gtin_match)
         first = members[0]
-        listed = sorted(members, key=lambda row: (amount_key(row["amount"]), row["seller"].casefold())) if eligible else members
-        best = None
-        if eligible:
-            cheapest = amount_key(listed[0]["amount"])
-            leaders = {key(row["seller"]) for row in listed if amount_key(row["amount"]) == cheapest}
-            if len(leaders) == 1:
-                best = listed[0]
-        comparison = ("Comparable published item prices. Destination shipping is listed separately." if eligible else
-                      "Individual published offers. A shared market, variant, condition and pack are needed to rank sellers.")
+        candidates = [row for row in members if has_identity(row) and key(row["availability"]) not in BACKORDER]
+        available = [row for row in candidates if key(row["availability"]) in IN_STOCK]
+        scoped_stock = len({key(row["seller"]) for row in available}) >= 2
+        rankable = available if scoped_stock else candidates
+        eligible = scope[0] != "unscoped" and bool(rankable) and shared_identity(rankable)
+        best, item_spread, ranked_count = rank_rows(rankable, lambda row: amount_key(row["amount"]), "itemPriceRank") if eligible else (None, None, 0)
+        best_delivered, delivery_spread, delivery_count, delivery_notes, delivery_destination = compare_delivery(rankable if eligible else [])
+        if ranked_count >= 2:
+            comparison = ("Comparable in-stock item prices." if scoped_stock else
+                          "Comparable published item prices. Some sellers did not publish availability.")
+        else:
+            comparison = "A seller ranking needs two independently priced offers for the same verified variant, market, condition and pack."
+        listed = sorted(members, key=lambda row: (row["itemPriceRank"] is None, row["itemPriceRank"] or 0,
+                                                  amount_key(row["amount"]), key(row["seller"]))) if ranked_count >= 2 else members
         shipping_scopes = {key(row["shippingDestination"]) for row in listed}
         common_destination = first["shippingDestination"] if len(shipping_scopes) == 1 else None
         groups.append({**{name:first[name] for name in ("market", "currency", "variant", "condition", "packQuantity")},
-                       "offers":listed, "bestOffer":best, "comparison":comparison, "shippingDestination":common_destination})
+                       "offers":listed, "bestOffer":best, "comparison":comparison,
+                       "offerCount":len(members), "sellerCount":len({key(row["seller"]) for row in members}),
+                       "itemPriceSpread":item_spread, "bestDeliveredOffer":best_delivered, "deliveryComparison":delivery_notes,
+                       "deliveredPriceSpread":delivery_spread, "deliveredSellerCount":delivery_count,
+                       "shippingDestination":delivery_destination or common_destination})
     return groups
 
 
@@ -277,11 +399,17 @@ def attach_competitor_analysis(report):
             bind_order_economics(row, costs, profits, checked)
     groups = comparison_groups(offers)
     benchmarks = [group for group in groups if group["bestOffer"]]
+    delivered_benchmarks = [group for group in groups if group["bestDeliveredOffer"]]
     summary = sales_scope(offers, disputed)
-    if len(benchmarks) == 1:
+    if len(delivered_benchmarks) == 1:
+        group = delivered_benchmarks[0]
+        best = group["bestDeliveredOffer"]
+        summary = (f"{best['seller']} has the lowest verified delivered price among {group['deliveredSellerCount']} comparable "
+                   f"sellers at {best['landedRecord']['value']} to {group['shippingDestination']}.")
+    elif len(benchmarks) == 1:
         best = benchmarks[0]["bestOffer"]
         summary = (f"{best['seller']} has the lowest verified item price for {best['variant']} in the comparable "
-                   f"{best['market']} offers at {best['price']}. Confirm shipping to your destination before comparing delivered prices.")
+                   f"{best['market']} offers at {best['price']}.")
     report["competitorAnalysis"] = {"subject":report.get("description") or report.get("title"), "asOf":report["checkedAt"],
                                     "sellerCount":len({key(offer["seller"]) for offer in offers}),
                                     "summary":summary, "currencyGroups":groups, "conflicts":disputed}

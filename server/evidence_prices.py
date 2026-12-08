@@ -47,6 +47,7 @@ def site_observations(report,subject,as_of):
     for o in item.get("offers",[]):
         url,locator=o.get("recordUrl"),o.get("recordLocator")
         if not url or not locator or url not in checked_pages or (url,locator) in disputed:continue
+        if checked_pages[url].get("publicOfferPriceGated"):continue
         # A category-page price or comparison-card snippet is insufficient for an exact SKU handoff.
         if product_url(url)!=product_url(item.get("productUrl") or scan.get("seedUrl")):continue
         stamp=o.get("observedAt") or checked_pages[url]["checkedAt"]
@@ -127,11 +128,11 @@ def merchant_url(value, *, collection_terms=(), china_sellers=False, us_sellers=
 
 def merchant_host(url):
     host=(urlsplit(url).hostname or "").strip(".")
-    return re.sub(r"^(?:www|m|mobile|shop|store)\.","",host)
+    return re.sub(r"^(?:(?:www\d*|m|mobile|shop|store|en|cn|us)\.)+(?=[^.]+\.)","",host)
 
 
 def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,china_sellers=False,us_sellers=False,plain_fallback=False,
-                   catalog_id=None,competitor=False):
+                   catalog_id=None,competitor=False,on_failure=None):
     """Discover candidates from a short catalog identity. Each result still requires an opened offer."""
     name=subject_name(subject).strip()
     if not sales and (direct:=ADAFRUIT_ID.fullmatch(name)):
@@ -150,9 +151,10 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
     queries=[(price_query,language),(secondary,language if sales else "en-US")]
     collection_terms=comparable_terms(name) if sales and not (china_sellers or us_sellers) else ()
     if china_sellers:
-        local_name=re.sub(r"(?<=\d)\s+(ml|l|mm|cm|gb|tb)\b",lambda m:m[1].lower(),price_query,flags=re.I)
-        queries=[(f"{price_query} 中国 现货 价格","zh-CN"),(f"{local_name} Shanghai","en-US"),
-                 (f"{term} ships from China to USA duties included","en-US")]
+        local_name=re.sub(r"(?<=\d)\s+(ml|l|mm|cm|gb|tb)\b",lambda m:m[1].lower(),term,flags=re.I)
+        queries=[(f"{local_name} 中国 商家 现货 价格 {exclusions}","zh-CN"),
+                 (f"{term} ships from China United States duties included {exclusions}","en-US"),
+                 (f"{term} China seller in stock USD international shipping {exclusions}","en-US")]
     elif us_sellers:
         queries=[(f"{term} ships to China duties included {exclusions}","en-US"),
                  (f"{term} US retail in stock USD {exclusions}","en-US")]
@@ -160,7 +162,9 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
         queries.append((f"{price_query} {country} in stock",language))
     if competitor and not (china_sellers or us_sellers):
         retail = '零售 价格 现货' if language == 'zh-CN' else 'retailer buy price in stock'
-        queries = [(f"{term} {country} {retail} {exclusions}", language), (price_query, language)]
+        dealer = '经销商 型号 规格 运费' if language == 'zh-CN' else 'dealer shop model specifications shipping'
+        queries = [(f"{term} {country} {retail} {exclusions}", language),
+                   (f"{term} {country} {dealer} {exclusions}", language), (price_query, language)]
     elif sales and not (china_sellers or us_sellers) and MODEL_CODE.search(name):
         retail = '商家 现货 运费' if language == 'zh-CN' else 'online retailer price shipping'
         queries.append((f"{term} {country} {retail} {exclusions}", language))
@@ -179,6 +183,8 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
                 failures.append(exc)
                 results.append([])
     if not any(results) and len(failures)==len(searches):raise failures[0]
+    if on_failure and failures:
+        on_failure(failures[0])
     words=set(re.findall(r"\w+",term.casefold()))
 
     def candidate_priority(url):
@@ -199,9 +205,19 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
     first_by_merchant={}
     for url in ordered:
         first_by_merchant.setdefault(merchant_host(url),url)
-    # Preserve a lead from each search so price-only pages cannot crowd out sales or delivery results.
-    leads=[batch[0] for batch in (batches if us_sellers or catalog_id else reversed(batches)) if batch] if sales else []
-    return list(dict.fromkeys([*leads,*first_by_merchant.values(),*ordered]))[:6 if sales else 3]
+    # Reserve a distinct seller for each search where possible before allowing a publisher's second URL.
+    leads={}
+    priority_batches=batches if us_sellers or catalog_id or competitor else reversed(batches)
+    if sales:
+        for batch in priority_batches:
+            for url in batch:
+                publisher=merchant_host(url)
+                if publisher not in leads:
+                    leads[publisher]=url
+                    break
+    return list(dict.fromkeys([*leads.values(),
+                              *(url for publisher,url in first_by_merchant.items() if publisher not in leads),
+                              *ordered]))[:6 if sales else 3]
 
 
 def retail_observations(previous,subject,direction,quantity=None,as_of=None):
@@ -596,6 +612,11 @@ def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False,ca
         rows=[*us_source_offers(rows,markets),*(row for row in rows if row.get("priceRole")=="merchant-declared-origin")]
     if not rows and any(row.get("httpStatus")==403 or "HTTP 403" in row.get("reason","") for row in pages.get("skipped",[])):
         raise SourceHTTPError(403)
+    for page in pages["pages"]:
+        if page.get("publicOfferPriceGated"):
+            rows.append(fact("Seller price access", "Cart or quote required", page["url"], "Public listing price notice", page["checkedAt"],
+                             "merchant-conditional-price", "The public listing directs buyers to a cart or a seller quote for the actual price.",
+                             displayOnly=True, useForCost=False))
     return [*rows,*delivery]
 
 
@@ -897,7 +918,6 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
 
         return urlsplit(url).hostname, url, "merchant", read
 
-    deadline=time.monotonic()+9
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
     photo = photo_scope(subject)
@@ -1008,15 +1028,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         if competitor or eligible_equipment_sellers(subject, direction):
             tasks.insert(0, discovery)
         else:
-            tasks.append(discovery)
+            tasks.insert(2, discovery)
+        if direction=="CN_US" and isinstance(subject,dict):
+            tasks.insert(3, ("Mainland China seller search",None,"facts",lambda:china_merchants()))
+        if direction=="US_CN":
+            tasks.insert(3, ("US retail source-market search",None,"facts",lambda:us_merchants()))
         from woo_products import observations as woo_observations, stores as woo_stores
         buyer_market="US" if direction=="CN_US" else "CN"
         for origin in [origin for origin,market in woo_stores().items() if market==buyer_market][:2]:
             tasks.append(("WooCommerce · "+urlsplit(origin).hostname,origin,"merchant",lambda host=origin:(woo_observations(host,name,buyer_market,query=term.replace('"',"")),[])))
-        if direction=="CN_US" and isinstance(subject,dict):
-            tasks.append(("Mainland China seller search",None,"facts",lambda:china_merchants()))
-        if direction=="US_CN":
-            tasks.append(("US retail source-market search",None,"facts",lambda:us_merchants()))
     if term and direction=="CN_US" and isinstance(subject,dict):
         from marketplace_directory import MIC_DISCOVERY, supplier_links
 
@@ -1046,6 +1066,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 return key,rows,[checked(label,url,"unavailable",reason),*details]
             if not rows and url is None and details and all(item["status"] in ("unavailable","blocked") for item in details):
                 return key,rows,[checked(label,None,"unavailable","The discovered public product records could not be opened."),*details]
+            if gate := next((row for row in rows if row.get("priceRole") == "merchant-conditional-price"), None):
+                if not any(row.get("priceRole") == "merchant-retail-ask" for row in rows):
+                    return key,rows,[checked(label,gate["recordUrl"],"opened-no-match",gate["conditions"]),*details]
             reason="Verified the cited product-specific fields." if rows else (
                 "No matching active offer with listing-level evidence was verified." if label.startswith("eBay") else
                 "No exact dated sale or usable offer was verified from the public search results." if url is None else
@@ -1057,14 +1080,19 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 return key,[],[{**checked(label,url,"blocked","This publisher refused access (HTTP 403). Other public publishers remain eligible."),"httpStatus":403}]
             return key,[],[checked(label,url,"unavailable",str(exc))]
 
-    def coverage_found(rows, coverage, min_seller_hosts):
+    def coverage_found(rows, coverage, min_seller_hosts, seller_roles):
         observed = {row.get("priceRole") for row in rows if row.get("status") == "sourced" or
                     row.get("priceRole") == DELIVERED and row.get("status") == "calculated"}
-        sellers = {merchant_host(row["recordUrl"]) for row in rows if row.get("priceRole") == "merchant-retail-ask"
-                   and row.get("status") == "sourced" and row.get("recordUrl")}
+        sellers = {merchant_host(row["recordUrl"]) for row in rows if row.get("priceRole") in seller_roles
+                   and (row.get("status") == "sourced" or row.get("priceRole") == DELIVERED
+                        and row.get("status") == "calculated") and row.get("recordUrl")}
         return len(sellers) >= min_seller_hosts and all(observed & alternatives for alternatives in coverage)
 
-    def read_independent(urls, task, coverage, min_seller_hosts):
+    def refused_access(item):
+        return item["status"]=="blocked" or (item["status"]=="unavailable" and
+                re.search(r"\bHTTP (?:401|429|451)\b|robots|crawl policy|challenge", item.get("reason",""),re.I))
+
+    def read_independent(urls, task, coverage, min_seller_hosts, seller_roles, prior_rows):
         remaining=list(dict.fromkeys(urls))[:6]
         blocked=set()
         observations,attempts=[],[]
@@ -1077,33 +1105,42 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 for url,(_,rows,details) in zip(batch,pool.map(probe,(task(url) for url in batch))):
                     observations.extend(rows)
                     attempts.extend(details)
-                    if any(item["status"]=="blocked" or re.search(r"\bHTTP (?:401|429|451)\b|robots|crawl policy|challenge", item.get("reason",""),re.I)
-                           for item in details if item["status"] in ("unavailable","blocked")):
+                    if any(refused_access(item) for item in details):
                         blocked.add(merchant_host(url))
-                if coverage_found(observations, coverage, min_seller_hosts) or time.monotonic() >= deadline:
+                if coverage_found([*prior_rows,*observations], coverage, min_seller_hosts, seller_roles) or time.monotonic() >= deadline:
                     break
                 remaining=[url for url in remaining if url not in batch and merchant_host(url) not in blocked]
         return observations,attempts
 
-    def search_merchants(market,task,coverage,*,excluded=(),min_seller_hosts=0,**options):
+    def search_merchants(market,task,coverage,*,excluded=(),min_seller_hosts=0,
+                         seller_roles=("merchant-retail-ask",),prior_rows=(),**options):
         # A qualified search can miss a named product entirely. Widen the candidate pool
         # with its catalog identity alone, retaining all first-round failures for the report.
         seen={merchant_host("https://"+host) for host in excluded}
+        searched=set()
         observations,attempts=[],[]
         for plain in (False,True):
+            if time.monotonic() >= deadline:
+                break
+            label="Product-name search" if plain else "Marketplace product search"
+            def record_failure(exc):
+                attempts.append(checked(label,None,"unavailable",exc))
             try:
                 urls=discover_exact(subject,market,excluded_hosts=tuple(sorted(seen)),sales=True,
-                                    **options,**({"plain_fallback":True} if plain else catalog_search))
+                                    on_failure=record_failure,**options,**({"plain_fallback":True} if plain else catalog_search))
             except WEB_ERRORS as exc:
-                attempts.append(checked("Product-name search" if plain else "Marketplace product search",None,"unavailable",exc))
+                record_failure(exc)
                 continue
-            fresh=[url for url in urls if not ebay_host(url) and merchant_host(url) not in seen]
-            rows,details=read_independent(fresh,task,coverage,min_seller_hosts)
+            fresh=[url for url in urls if url not in searched and not ebay_host(url) and merchant_host(url) not in seen]
+            rows,details=read_independent(fresh,task,coverage,min_seller_hosts,seller_roles,[*prior_rows,*observations])
             attempts.extend(details)
             observations.extend(rows)
-            if coverage_found(observations, coverage, min_seller_hosts) or time.monotonic() >= deadline:
+            if coverage_found([*prior_rows,*observations], coverage, min_seller_hosts, seller_roles):
                 break
-            seen.update(merchant_host(item["url"]) for item in details if item.get("url"))
+            searched.update(item["url"] for item in details if item.get("url"))
+            seen.update(merchant_host(item["url"]) for item in details if item.get("url") and refused_access(item))
+            seen.update(merchant_host(row["recordUrl"]) for row in rows if row.get("recordUrl") and
+                        row.get("priceRole") in seller_roles and row.get("status") in ("sourced","calculated"))
         return observations,attempts
 
     def public_merchants(primary_hosts):
@@ -1114,16 +1151,17 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     def us_merchants():
         import pololu_shipping
 
-        attempts=[]
+        attempts,primary=[],[]
         if pololu_shipping.eligible(name):
             url=pololu_shipping.ORDERING
-            _,rows,attempts=probe(("Pololu US retail",url,"facts",lambda:(
+            _,primary,attempts=probe(("Pololu US retail",url,"facts",lambda:(
                 us_source_offers(pololu_shipping.us_retail(name,as_of=stamp,source_only=True)),[])))
-            if rows:return rows,attempts
         def task(url):
             return urlsplit(url).hostname,url,"facts",lambda:(merchant_record(url,name,"US_CN",us_sellers=True),[])
-        rows,details=search_merchants("CN_US",task,({"us-source-retail-ask"},),us_sellers=True)
-        return rows,[*attempts,*details]
+        rows,details=search_merchants("CN_US",task,({"us-source-retail-ask"},),us_sellers=True,
+                                     min_seller_hosts=2,seller_roles=("us-source-retail-ask",),prior_rows=primary,
+                                     excluded=("pololu.com",) if primary else ())
+        return [*primary,*rows],[*attempts,*details]
 
     def china_merchants():
         import china_retail
@@ -1168,8 +1206,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             return urlsplit(url).hostname,url,"facts",lambda:offer_rows(url)
 
         return search_merchants("US_CN",task,({"china-seller-ask"}, {DELIVERED}),
-                                excluded=(checkout_host,) if checkout_host else (),china_sellers=True)
+                                excluded=(checkout_host,) if checkout_host else (),china_sellers=True,
+                                min_seller_hosts=2,seller_roles=("china-seller-ask","merchant-retail-ask",DELIVERED))
 
+    deadline=time.monotonic()+9
     if tasks:
         pool = ThreadPoolExecutor(max_workers=4)
         try:

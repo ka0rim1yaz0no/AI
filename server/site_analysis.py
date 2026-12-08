@@ -401,7 +401,8 @@ def assemble(payload, batch, prior=None):
                 records=[merged,*[p for p in records if p is not primary and p not in extras]]
         title = page.get("title") or urlsplit(url).hostname
         page_dates={k:page[k] for k in ("publicationDate","pageModifiedDate","dateDisagreements") if page.get(k)}
-        pages[url] = {"url":url,"title":title,"kind":page.get("kind") or "page","checkedAt":page["checkedAt"],**page_dates}
+        price_gate = {"publicOfferPriceGated":True} if page.get("publicOfferPriceGated") else {}
+        pages[url] = {"url":url,"title":title,"kind":page.get("kind") or "page","checkedAt":page["checkedAt"],**price_gate,**page_dates}
         legacy_offers = []
         for product in records:
             store_product(product,page,products,sections,counter,limits)

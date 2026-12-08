@@ -36,6 +36,27 @@ class NamedEvidence(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(ep._xtechz_last_seen,{},clear=True))
 
+    def test_competitor_search_preserves_independent_publishers_and_partial_failures(self):
+        name="DeWalt DCD791"
+        manufacturer="https://first.example/products/dewalt-dcd791"
+        alias="https://en.shop.first.example/products/dewalt-dcd791-pack"
+        retailer="https://second.example/products/dewalt-dcd791"
+        interruption=SourceError("The parallel price search did not answer.")
+        failures=[]
+
+        def search(query, language, **options):
+            if "dealer shop model" in query:
+                return [alias, retailer]
+            if "retailer buy price" in query:
+                return [manufacturer]
+            raise interruption
+
+        with patch("evidence_prices.discover",side_effect=search):
+            urls=ep.discover_exact(name,sales=True,competitor=True,on_failure=failures.append)
+
+        self.assertEqual(urls,[manufacturer,retailer,alias])
+        self.assertEqual(failures,[interruption])
+
     def test_same_auction_keeps_verified_original_and_separate_amounts(self):
         from ux_auction_export import EXPORT, HAMMER, REFERENCE
 
@@ -151,6 +172,25 @@ class NamedEvidence(unittest.TestCase):
             self.assertEqual(result["productEvidence"]["observations"][0]["recordUrl"],url)
             self.assertNotIn("unitPrice",result["economicInputs"])
 
+    def test_cart_only_page_cannot_supply_its_structured_price_as_a_public_offer(self):
+        from test_site_crawl import Publisher, SHOP, html
+
+        url=SHOP+"/products/drive-kit-t200"
+        name="Drive Kit T200"
+        listing={"@type":"Product","name":name,"url":url,"sku":"T200",
+                 "offers":{"@type":"Offer","price":"249.00","priceCurrency":"USD","availability":"https://schema.org/InStock"}}
+        structured='<script type="application/ld+json">'+json.dumps(listing)+'</script>'
+        for block, gated in (("<button>See Price in Cart</button>", True), ("<p>Item price $249.00</p>", False)):
+            with self.subTest(gated=gated):
+                publisher=Publisher({SHOP+"/robots.txt":"User-agent: *\nAllow: /", url:html(name, structured+block)})
+                with patch("site_crawl.read_public", side_effect=publisher), patch("site_crawl.pace"):
+                    roles={row["priceRole"] for row in ep.merchant_record(url,name,"CN_US")}
+                    if gated:
+                        self.assertIn("merchant-conditional-price",roles)
+                        self.assertNotIn("merchant-retail-ask",roles)
+                    else:
+                        self.assertIn("merchant-retail-ask",roles)
+
     def test_name_only_lookup_keeps_merchant_price_shipping_and_sales_separate(self):
         from conversation import respond
         from test_site_crawl import Publisher, SHOP, html
@@ -248,7 +288,8 @@ class NamedEvidence(unittest.TestCase):
                      patch("ebay_auto.configured",return_value=False):
                     report=ep.product_evidence({},subject,route,as_of=stamp)
                 self.assertTrue(any("units sold" in call.args[0] or "销量" in call.args[0] for call in search.call_args_list))
-                self.assertEqual(any(" Shanghai" in call.args[0] for call in search.call_args_list),route=="CN_US")
+                self.assertEqual(any("ships from China United States duties included" in call.args[0]
+                                     for call in search.call_args_list),route=="CN_US")
                 actual=[(r["recordUrl"],r["country"],r["quantity"]) for r in report["facts"] if r["priceRole"]=="merchant-reported-sold-units"]
                 self.assertEqual(actual,[(url,country,13)])
 

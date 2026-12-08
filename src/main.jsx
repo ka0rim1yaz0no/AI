@@ -254,6 +254,7 @@ function App(){
       <div className="page-content">
       {screen==='chat'&&<>{chats.loading&&!history.length?<div className='chat-loading' role='status'>Opening chat…</div>:history.length?<Conversation
         turns={history} queue={queue} onReport={openTurn} onRetry={retryTurn} onEvidence={openEvidence} onScenario={priceScenario}
+        onCompare={turn=>research('Compare competing sellers',{chat:true,direction:turn.direction,contextTurnId:turn.id})}
         onCategory={(turn,category)=>research('What about '+category+' specifically?',{chat:true,direction:turn.direction,contextTurnId:turn.id})}
         onChinaProducts={turn=>research('What physical products are trending in China on Taobao, Tmall and JD today?',{chat:true,direction:turn.direction,contextTurnId:turn.id})}
         onEstimate={(turn,n)=>research('Estimate import cost and profit for item '+n+' from the shortlist to '+((turn.result?.direction||turn.direction)==='US_CN'?'China':'the US')+'.',{chat:true,direction:turn.direction,contextTurnId:turn.id})}

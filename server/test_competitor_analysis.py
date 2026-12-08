@@ -1,8 +1,10 @@
 import unittest
+from decimal import Decimal
 from unittest.mock import patch
 
 import conversation
 from competitor_analysis import attach_competitor_analysis, requested_product
+from delivered_offers import cash, components
 
 
 STAMP = "2026-12-08T17:00:10+00:00"
@@ -16,9 +18,26 @@ def offer(seller="Store A", amount="75.00", host="a", **changes):
             "recordLocator":"Offers[0].price", "checkedAt":STAMP, "observationDate":"2026-12-08", **changes}
 
 
-def report(*rows, requested=True):
-    result = {"title":PRODUCT, "checkedAt":STAMP, "sections":[{"items":list(rows)}], "competitorRequested":requested}
+def report(*rows, requested=True, quantity=1):
+    result = {"title":PRODUCT, "direction":"CN_US", "checkedAt":STAMP, "sections":[{"items":list(rows)}],
+              "competitorRequested":requested, "economicInputs":{"quantity":quantity}}
     return attach_competitor_analysis(result)
+
+
+def delivered(asking, freight, *, postal="97201", tax="No general sales tax", treatment="Oregon statutory treatment"):
+    item = {**asking, "priceRole":"merchant-comparable-ask", "alternativeBundle":True,
+            "value":cash("USD", Decimal(asking["amount"])), "availabilityStatus":"reported-available"}
+    shipping = {**item, "priceRole":"alternate-seller-shipping-rate", "recordLocator":"Shipping quote",
+                "offerRecordLocator":item["recordLocator"], "postalCode":postal, "amount":freight,
+                "quantity":1, "value":cash("USD", Decimal(freight))}
+    tax_proof = {"recordUrl":"https://oregon.gov/dor/sales-tax", "recordLocator":"About sales tax", "checkedAt":STAMP,
+                 "status":"sourced", "label":"Oregon general sales tax", "value":tax}
+    tax_amount = Decimal(tax[4:]) if tax.startswith("USD ") else Decimal("0")
+    total = Decimal(item["amount"]) + Decimal(freight) + tax_amount
+    cost = {**shipping, "priceRole":"alternate-domestic-delivered-price", "status":"calculated",
+            "recordLocator":"Checkout total", "value":cash("USD", total), "amount":str(total),
+            "taxTreatment":treatment, "calculationInputs":components(item, shipping, tax_proof)}
+    return item, shipping, cost
 
 
 class CompetitorAnalysisTests(unittest.TestCase):
@@ -36,6 +55,9 @@ class CompetitorAnalysisTests(unittest.TestCase):
         self.assertEqual(requested_product("Competitor analysis for Example Tool T20?"), PRODUCT)
         self.assertEqual(requested_product("Who are its competitors?", {"name":PRODUCT}), PRODUCT)
         self.assertEqual(requested_product("Compare competing sellers for the current product", PRODUCT), PRODUCT)
+        self.assertEqual(requested_product("Compare sellers", PRODUCT), PRODUCT)
+        self.assertEqual(requested_product(f"Compare prices across stores for {PRODUCT}"), PRODUCT)
+        self.assertEqual(requested_product(f"Show me competing offers for {PRODUCT}"), PRODUCT)
         self.assertEqual(requested_product("Can you do a competitive analysis?"), "")
         self.assertIsNone(requested_product("Should I compare the costs of these dealers?"))
         self.assertIsNone(requested_product("Are competitors allowed to list here?"))
@@ -123,6 +145,74 @@ class CompetitorAnalysisTests(unittest.TestCase):
         conflicted, = report(first, charge, distant)["competitorAnalysis"]["currencyGroups"]
         self.assertIsNone(only_wrong["offers"][0]["shipping"])
         self.assertIsNone(conflicted["offers"][0]["shippingAmount"])
+
+    def test_aligns_known_model_title_tokens_and_keeps_semantic_variant_order(self):
+        first = offer(variant="Example Tool T20 – red bottle and black lid")
+        second = offer("Store B", "78", "b", variant="T20 (Example Tool): red bottle and black lid")
+        swapped = offer("Swapped", "15", "c", variant="Example Tool T20 black bottle and red lid")
+        group, different = report(first, second, swapped)["competitorAnalysis"]["currencyGroups"]
+        self.assertEqual(group["bestOffer"]["seller"], "Store A")
+        self.assertEqual(group["itemPriceSpread"], "USD 3.00")
+        self.assertEqual(different["offerCount"], 1)
+
+    def test_ranks_distinct_confirmed_stock_sellers_with_ties(self):
+        first = offer(availabilityStatus="reported-available")
+        duplicate = offer("Store A", "79", "x", availabilityStatus="in-stock")
+        tied = offer("Store B", "75", "b", availabilityStatus="in-stock")
+        unknown = offer("Stock unclear", "10", "c")
+        backorder = offer("Later", "12", "d", availabilityStatus="backorder")
+        group, = report(first, duplicate, tied, unknown, backorder)["competitorAnalysis"]["currencyGroups"]
+        self.assertIsNone(group["bestOffer"])
+        self.assertEqual(group["sellerCount"], 4)
+        self.assertEqual(group["offerCount"], 5)
+        self.assertEqual(group["itemPriceSpread"], "USD 0.00")
+        self.assertEqual([row["itemPriceRank"] for row in group["offers"]], [1, 1, None, None, None])
+
+    def test_distinct_gtin_condition_model_metadata_quantity_and_coupon_stay_safe(self):
+        first = offer(gtin="012345678905", brand=None, mpn=None)
+        second = offer("Store B", "77", "b", gtin="00012345678905", brand=None, mpn=None)
+        bad_gtin = offer("Unproven", "1", "c", gtin="012345678904", brand=None, mpn=None)
+        separate = [offer("Region", "80", "d", region="UK"), offer("Quantity", "149", "e", quantity=2),
+                    offer("Coupon", "60", "f", couponConditions="New customers"),
+                    offer("Other edition", "55", "g", edition="Revision B")]
+        group, *others = report(first, second, bad_gtin, *separate)["competitorAnalysis"]["currencyGroups"]
+        self.assertEqual(group["bestOffer"]["seller"], "Store A")
+        self.assertIsNone(next(row for row in group["offers"] if row["seller"] == "Unproven")["itemPriceRank"])
+        self.assertEqual(len(others), 4)
+        self.assertTrue(all(row["bestOffer"] is None for row in others))
+
+    def test_delivered_ranking_uses_checkout_scope_and_freight_and_tax_math(self):
+        first = delivered(offer(), "10", tax="USD 4.00")
+        second = delivered(offer("Store B", "80", "b"), "2.00", tax="USD 5.00")
+        analysis = report(*first, *second)["competitorAnalysis"]
+        group, = analysis["currencyGroups"]
+        self.assertEqual(group["bestOffer"]["seller"], "Store A")
+        self.assertEqual(group["bestDeliveredOffer"]["seller"], "Store B")
+        self.assertEqual(group["deliveredPriceSpread"], "USD 2.00")
+        self.assertEqual(group["deliveredSellerCount"], 2)
+        self.assertEqual(group["shippingDestination"], "97201")
+        self.assertIn("lowest verified delivered price", analysis["summary"])
+
+    def test_same_gtin_can_rank_an_offer_without_inventing_the_pack_count(self):
+        first = offer(gtin="012345678905", packQuantity=None)
+        second = offer("Store B", "77", "b", gtin="00012345678905", packQuantity=None)
+        other = offer("Store C", "50", "c", gtin="012345678905", packQuantity=2)
+        group, separate = report(first, second, other)["competitorAnalysis"]["currencyGroups"]
+        self.assertEqual(group["bestOffer"]["seller"], "Store A")
+        self.assertIsNone(group["bestOffer"]["packQuantity"])
+        self.assertIsNone(separate["bestOffer"])
+
+    def test_withholds_delivered_ranking_for_other_destinations_or_incomplete_tax(self):
+        first = delivered(offer(), "10")
+        other = offer("Store B", "80", "b")
+        variants = [delivered(other, "1", postal="20001"), delivered(other, "1", tax="Calculated at checkout"),
+                    delivered(other, "1", treatment="Different tax treatment")]
+        item, freight, wrong_total = delivered(other, "1")
+        variants.append((item, freight, {**wrong_total, "amount":"18"}))
+        for second in variants:
+            group, = report(*first, *second)["competitorAnalysis"]["currencyGroups"]
+            self.assertIsNone(group["bestDeliveredOffer"])
+            self.assertTrue(all(row["deliveredPriceRank"] is None for row in group["offers"]))
 
 
 if __name__ == "__main__":

@@ -22,9 +22,10 @@ function OfferEvidence({row}) {
   return <EvidencePanel item={item}/>
 }
 
-export default function OfferComparison({comparison}) {
+export default function OfferComparison({comparison, hideAutomatic}) {
   if (!comparison) return null
   const records=comparison.records||[], groups=comparison.groups||[]
+  if (hideAutomatic && records.length && records.every(row=>row.status === 'sourced')) return null
   return <section className="offer-comparison" aria-label="Offer comparison">
     {records.length>0 && <div className="offer-table-scroll" tabIndex="0" role="region" aria-label="Supplier and marketplace offers">
       <table className="product-data offer-table"><caption>Supplier and marketplace offers</caption>
