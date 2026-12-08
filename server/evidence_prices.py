@@ -805,7 +805,7 @@ def specialist_sources():
     )
 
 
-def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False,*,order_text=""):
+def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False,*,order_text="",pango_result=None):
     """Check current records and preserve each claim's role and exact opened source."""
     previous=previous or {}
     name=subject_name(subject).strip()
@@ -913,7 +913,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             return outcome["rows"], outcome["attempts"]
 
         def book_sales():
-            outcome = lookup_pango_sales(subject, direction, as_of=stamp)
+            outcome = pango_result if pango_result is not None else lookup_pango_sales(subject, direction, as_of=stamp)
             return outcome["rows"], outcome["attempts"]
 
         card = card_scope(subject, direction)

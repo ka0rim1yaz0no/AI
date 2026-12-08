@@ -419,9 +419,11 @@ def estimate_state(payload, previous, product=None):
     return state
 
 
-def product_look(payload, previous, product, identification="", category=None):
+def product_look(payload, previous, product, identification="", category=None, *, pango_result=None):
     state=estimate_state(payload,previous,product)
-    result=product_investment.estimate(payload,state,product,previous,now(),marketplace.chinese(payload["query"]),first_look=not state["fields"])
+    options = {"pango_result":pango_result} if pango_result is not None else {}
+    result=product_investment.estimate(payload,state,product,previous,now(),marketplace.chinese(payload["query"]),
+                                      first_look=not state["fields"],**options)
     result["title"]=product["name"]
     if category:
         research.attach_product_category(result,category,product["name"])
@@ -1226,6 +1228,7 @@ def respond(payload,previous=None):
     cat=category_hint(q) if bare else None
     recognized=bare and not cat and named
     if bare and (cat or recognized or not messages or not FOLLOW.match(q) and product_investment.intake_label(q)):
+        pango_result = None
         try:
             if cat:
                 kind="product"
@@ -1235,7 +1238,13 @@ def respond(payload,previous=None):
                 kind="product"
                 identification=""
             else:
-                kind, identification=interpret_name(q)
+                from pango_sales import lookup_pango_sales
+
+                pango_result = lookup_pango_sales(q, payload["direction"])
+                if any(row.get("standardCopyConfirmed") for row in pango_result["rows"]):
+                    kind, identification="product", ""
+                else:
+                    kind, identification=interpret_name(q)
                 if kind=="product":
                     if q.strip().casefold()=="bluetooth speaker":
                         identification="A Bluetooth speaker plays audio from a wirelessly paired device."
@@ -1246,7 +1255,7 @@ def respond(payload,previous=None):
             kind, identification="ambiguous",f"What does “{clipped(q,80)}” refer to here—a person, place, product or something else? Add a detail or tell me what you'd like to learn."
         if kind!="product":
             return {**general,"answer":checked_model_text(identification,q,[])}
-        return product_look(payload,previous,{"name":q,"kind":"user-named"},identification,cat)
+        return product_look(payload,previous,{"name":q,"kind":"user-named"},identification,cat,pango_result=pango_result)
     if is_trade(q,image,previous,messages):
         normalized=trade_input(q,previous)
         explicit=research.split_fields(normalized)

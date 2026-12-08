@@ -130,6 +130,7 @@ function stateFor(row) {
 
 const uncertainStates = new Set(['Unconfirmed record', 'Conflicting reports', 'Date unconfirmed',
   'Expired', 'Future-dated', 'Recheck required', 'Research reference', 'Earlier check', 'Historical'])
+const netProfitRoles = new Set(['completed-resale-projected-net', 'benchmark-one-unit-net'])
 
 const dateFormatter = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const moneyFormatter = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 8 })
@@ -204,6 +205,7 @@ function displayValue(row, report) {
 
 function productFigures(report, inputs, result) {
   const rows = (report.sections || []).flatMap(group => group.items || [])
+  const alternateMarket = rows.find(row => row.priceRole === 'benchmark-marketplace-fee' && row.marketplaceName)?.marketplace
   const blocked = [
     ...inputs.blockedFields.map(field=>({field})),
     ...(report.sourceQuality?.excludedInputs || []),
@@ -218,6 +220,7 @@ function productFigures(report, inputs, result) {
   const scenarioMetrics=new Map([['Projected landed cash cost',['landed','Upfront cash',result.upfront]],['Projected order contribution',['profit','Order profit',result.orderProfit]]]);
   for (const row of rows) {
     if (scenarioMetrics.has(row.label)) continue;
+    if (alternateMarket && row.priceRole === 'marketplace-fee-schedule' && row.marketplace !== alternateMarket) continue
     if (Number(inputs.quantity) !== 1 && ['exact-international-freight', 'seller-prepaid-import-charges',
       'merchant-delivered-landed-cost', 'merchant-price-and-international-delivery', 'merchant-delivered-gross-spread',
       'completed-resale-item-spread', 'completed-resale-projected-net'].includes(row.priceRole)) continue;
@@ -241,6 +244,8 @@ function productFigures(report, inputs, result) {
     const record={key:label,row,status:report.economics?.testData?'Test calculation':'Calculated',value};
     figures.set(metric,[record,...(figures.get(metric)||[])]);
   }
+  const isNet = ({row}) => row.label === 'Projected order contribution' || netProfitRoles.has(row.priceRole)
+  figures.get('profit')?.sort((a, b) => Number(isNet(b)) - Number(isNet(a)))
   return figures
 }
 
@@ -256,8 +261,7 @@ function completeFigure(metric, figure) {
   if (metric === 'tax') return figure.row.label === 'Combined entry charges for this order quantity' || figure.row.priceRole === 'seller-prepaid-import-charges'
   if (metric === 'landed') return figure.row.label === 'Projected landed cash cost' || figure.row.priceRole === 'merchant-delivered-landed-cost'
   if (metric === 'sellingFees') return ['marketplace-completed-sale-fee', 'benchmark-marketplace-fee'].includes(figure.row.priceRole)
-  if (metric === 'profit') return figure.row.label === 'Projected order contribution' ||
-    ['completed-resale-projected-net', 'benchmark-one-unit-net'].includes(figure.row.priceRole)
+  if (metric === 'profit') return figure.row.label === 'Projected order contribution' || netProfitRoles.has(figure.row.priceRole)
   return true
 }
 

@@ -922,7 +922,7 @@ def dossier_is_current(dossier, scope, stamp):
     return market_day(country, scope["marketplace"], current)[0] == market_day(country, scope["marketplace"], earlier)[0]
 
 
-def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
+def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_result=None):
     name=product["name"]
     fields=dict(state["fields"])
     if "quantity" not in fields or fields["quantity"].get("assumed"):
@@ -1223,8 +1223,9 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         context={**(previous or {}),"direction":route,"productCandidates":[product]}
         if context.get("websiteScan") and not any(identity(r.get("name"))==identity(name) for r in context["websiteScan"].get("products",[])):
             context.pop("websiteScan")
+        options = {"pango_result":pango_result} if pango_result is not None else {}
         dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
-                                 order_text=query)
+                                 order_text=query,**options)
         dossier["scope"]=scope
     state["dossier"]=dossier
     price_rows=dossier.get("observations",[])

@@ -65,6 +65,20 @@ class PangoSaleTests(unittest.TestCase):
         self.assertTrue(row["standardCopyConfirmed"])
         self.assertEqual(row["calculationInputs"][0]["recordUrl"], urls[-1])
 
+    def test_bare_verified_title_routes_directly_to_product_and_reuses_the_sale(self):
+        from conversation import respond
+
+        evidence, _ = self.lookup()
+        with patch.object(pango, "lookup_pango_sales", return_value=evidence) as lookup, \
+             patch("conversation.interpret_name") as general, \
+             patch("product_investment.estimate", return_value={"kind":"trade", "answer":"Checked the book."}) as estimate:
+            report = respond({"query":NAME, "direction":"CN_US"})
+        self.assertEqual(report["title"], NAME)
+        self.assertEqual(report["kind"], "trade")
+        self.assertIs(estimate.call_args.kwargs["pango_result"], evidence)
+        lookup.assert_called_once_with(NAME, "CN_US")
+        general.assert_not_called()
+
     def test_duplicates_need_agreeing_authors_and_publisher_slug(self):
         same, _ = self.lookup(hits=[title(SLUG + "-2"), title()])
         self.assertTrue(same["rows"])
