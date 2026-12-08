@@ -1,7 +1,8 @@
 """Show the costs a name-only lookup can support without booking a shipment."""
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP, localcontext
 from urllib.parse import urlsplit
 
+from delivered_offers import DELIVERED, cash, fresh
 from investment_checks import market_offer
 from site_products import amount_key, boundary
 
@@ -9,6 +10,8 @@ from site_products import amount_key, boundary
 PARTIAL = "Published-cost subtotal"
 MINIMUM = "Resale needed to cover these costs"
 DELIVERED_MINIMUM = "Resale needed to recover the delivered purchase"
+TARGET_MINIMUM = "Minimum resale price at your target margin"
+GOODS_TARGET_MINIMUM = "Goods-only resale floor at your target margin"
 POSTAGE = "USPS published small-parcel postage benchmark"
 EXCISE = "us-distilled-spirits-excise"
 FREIGHT_SHORTFALL = "Published freight alone exceeds the resale price"
@@ -33,6 +36,56 @@ def evidence_input(row):
     return {key: row[key] for key in keys if row.get(key) is not None}
 
 
+def margin_floor(row, target, *, goods_only=False):
+    """Calculate the minimum resale price supported by the known acquisition costs."""
+    percent = amount_key(target.get("amount"))
+    cost = amount_key(row.get("amount"))
+    currency = row.get("currency")
+    sources = [evidence_input(row)] if goods_only else row.get("calculationInputs")
+    if (target.get("currency") != "%" or percent is None
+            or not 0 < percent < 100 or not cost or currency not in {"USD", "CNY"} or not sources):
+        return None
+    with localcontext() as context:
+        context.prec = max(context.prec, len(percent.as_tuple().digits) + len(cost.as_tuple().digits) + 8)
+        price = (cost / (1 - percent / 100)).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+    target_value = f"{percent:f}%"
+    result = cash(currency, price)
+    if goods_only:
+        label = GOODS_TARGET_MINIMUM
+        scope = ("Uses only the listed purchase price and assumes one unit sells. US delivery eligibility still "
+                 "needs an address check. The calculation excludes international freight, duties, taxes, "
+                 "clearance, fulfillment and selling fees.")
+    else:
+        label = TARGET_MINIMUM
+        scope = ("Assumes one unit sells. This is a lower bound before selling fees, outbound fulfillment, "
+                 "any local purchase tax and other selling expenses. Compare it with completed sales of "
+                 "this variant to assess whether the target is realistic.")
+    return {**row, "label": label, "priceRole": "published-cost-resale-floor", "status": "calculated",
+            "amount": str(price), "value": result, "unit": currency + " per order unit sold",
+            "conditional": True, "displayOnly": True, "useForCost": False,
+            "formula": f"{cash(currency, cost)} ÷ (1 − {target_value}) = {result}, rounded upward to two decimal places",
+            "conditions": f"{row['conditions']} {scope}",
+            "calculationInputs": [*sources, {"label": "Your target margin", "value": target_value,
+                                             "status": "user-provided", "unit": "% of item revenue",
+                                             "recordLocator": "Scenario input · target margin"}]}
+
+
+def is_exact_single_piece_goods(row, checked):
+    """Require a reopened exact variant on the direct seller's one-piece offer."""
+    return (
+        row.get("priceRole") == "merchant-retail-ask" and row.get("status") == "sourced"
+        and row.get("offerBasis") == "exact-sku" and row.get("purchaseVariantVerified") is True
+        and row.get("crossBorderOffer") is True and row.get("country") == row.get("shipsFromCountry") == "CN"
+        and row.get("destinationCountry") == "US" and row.get("currency") == "USD"
+        and row.get("availabilityStatus") == "reported-available" and row.get("sku") and row.get("variant")
+        and all(type(row.get(key)) is int and row[key] == 1 for key in ("quantity", "packQuantity", "minimumOrderQuantity"))
+        and row.get("recordUrl") == row.get("offerRecordUrl") and row.get("conditions")
+        and recent(row, checked) and fresh(row, checked)
+        and row.get("observationDate") == boundary(row["checkedAt"]).date().isoformat()
+        and bool(urlsplit(row["recordUrl"]).path.strip("/"))
+    )
+
+
 def add_published_costs(report):
     """Keep published-price scenarios separate from the order's economic inputs."""
     state = report.get("investmentContext", {})
@@ -45,15 +98,17 @@ def add_published_costs(report):
         return report
     sections = report["sections"]
     rows = [row for section in sections for row in section["items"]]
+    target = fields.get("target")
     if quantity == 1:
         delivered_offers = [row for row in rows if row.get("priceRole") in {
-            "merchant-delivered-landed-cost", "merchant-price-and-international-delivery"}
-            and row.get("route") == report["direction"] and row.get("status") == "calculated" and recent(row, checked)]
+            DELIVERED, "merchant-price-and-international-delivery"}
+            and row.get("route") == report["direction"] and row.get("status") == "calculated"
+            and recent(row, checked) and fresh(row, checked)]
         if delivered_offers:
             if state.get("goal") != "landed-cost":
                 thresholds = []
                 for row in delivered_offers:
-                    landed = row["priceRole"] == "merchant-delivered-landed-cost"
+                    landed = row["priceRole"] == DELIVERED
                     label = DELIVERED_MINIMUM if landed else MINIMUM
                     expenses = "selling fees, outbound fulfillment and any local sales tax" if landed else (
                         "any buyer-paid import charges, local sales tax and selling expenses")
@@ -61,9 +116,15 @@ def add_published_costs(report):
                                        "unit": row["currency"] + " per order unit sold", "displayOnly": True, "useForCost": False,
                                        "formula": f"{row['value']} ÷ 1 order unit sold = {row['value']} per order unit",
                                        "conditions": f"{row['conditions']} This is the minimum resale before {expenses}."})
+                    if landed and target and (minimum := margin_floor(row, target)):
+                        thresholds.append(minimum)
                 if thresholds:
                     sections.append({"title": "Delivered purchase and resale threshold", "items": thresholds})
             return report
+        if report["direction"] == "CN_US" and state.get("goal") != "landed-cost" and target:
+            direct_offers = [row for row in rows if is_exact_single_piece_goods(row, checked)]
+            if len(direct_offers) == 1 and (floor := margin_floor(direct_offers[0], target, goods_only=True)):
+                sections.append({"title": "Goods price and target margin", "items": [floor]})
     parts = []
     included = []
 
@@ -167,8 +228,6 @@ def add_freight_screen(report):
         key = rate["shippingTerms"]
         if key not in services or rate["shippingRole"] == "carrier-base-tariff":
             services[key] = rate
-    from delivered_offers import cash
-
     figures = []
     for rate in services.values():
         cost = amount_key(rate["amount"])

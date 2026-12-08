@@ -52,7 +52,7 @@ AMOUNTS=(
     ("fulfillment",r"(?:fixed |per[- ]unit |domestic )?(?:fulfillment|fulfilment|selling cost|outbound shipping|domestic delivery)(?: cost| fee)?|履约费|每件销售成本"),
     ("sellingPrice",r"resale price|retail price|sale price|selling price|(?:we |i )?(?:resell|sell)(?: it| them| each)?(?: at| for)?|售价|销售价"),
     ("unitPrice",r"(?:supplier|factory|wholesale|purchase|buying|unit) (?:unit )?(?:price|cost|quotes?)|cost(?:s)? me|(?:i |we )?(?:buy|pay)(?: at| for)?|采购单价|采购价|单价"),
-    ("budget",r"(?:cash |investment )?budget|invest(?:ing)?|投资预算|预算"),
+    ("budget",r"(?:cash |investment )?budget(?:\s+(?:is now|now|under|up to|at most))?|invest(?:ing)?|投资预算|预算"),
 )
 CALCULATOR={"quantity","sellable","unitPrice","sellingPrice","freight","insurance","fees","dutyRate","taxRate","sellingFee","fulfillment","budget","fx","target"}
 ORDER_CHARGES={"freight","insurance","fees","duty","extraDuty","tax","allEntry","customs","taxBase"}
@@ -65,6 +65,7 @@ ORDER_COST_FOLLOWUP=re.compile(r"^(?:(?:and|please)\s+)?(?:what about|how much (
                                r"(?:import tax|tax(?:es)?|dut(?:y|ies)|customs (?:charges|fees)|(?:import )?shipping|freight|landed cost)\b",re.I)
 FOLLOWUP_CHOICE=re.compile(r"^(?:please\s+)?(?:do|run|use)\s+(?:the\s+)?same\b",re.I)
 SHOW_RECOMMENDATION_TABLE=re.compile(r"^(?:(?:please|now)\s+)?(?:show|give|open|display)(?: me)?\s+(?:the\s+)?(?:cost\s+|data\s+)?table[.?! ]*$",re.I)
+SHOW_CHOSEN_TABLE=re.compile(r"^(?:(?:please|now)\s+)?(?:show|give|open|display)(?: me)?\s+(?:the\s+)?(?:cost\s+|data\s+)?table\s+(?:for|of)\s+",re.I)
 RECOMMENDED_ITEM=re.compile(r"\b(?:(?:your|the) recommendation|(?:your|the) recommended (?:product|item|one)|the product you recommended)\b",re.I)
 RECOMMENDATION_ACTION=re.compile(r"\b(?:analy[sz]e|check|choose|use|pick|estimate|calculate|cost|profit|go with)\b",re.I)
 ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
@@ -636,7 +637,7 @@ def analyze(payload,previous=None):
     category_rank=((previous or {}).get("marketplace") or {}).get("categoryRanking")
     if choice and (len(candidates)>1 and not category_rank or re.search(r"\b(?:product|item|option)\b|^(?:choose|select|pick|go with)\b",choice[0],re.I)):
         asks=True
-    if candidates and index is not None and FOLLOWUP_CHOICE.search(q):
+    if candidates and index is not None and (FOLLOWUP_CHOICE.search(q) or shortlist and SHOW_CHOSEN_TABLE.search(q)):
         asks=True
     if candidates and ORDER_COST_FOLLOWUP.search(q):
         cost_ask=asks=True
@@ -782,11 +783,13 @@ def product_overview(report, product, zh):
                 assessment = (f"{day} 的已完成成交记录为 {value}。对比进口采购价时需核对商品状况和成交条款。" if zh else
                               f"A completed sale recorded {value} on {day}. Product condition and sale terms matter when comparing it with an import purchase.")
             return with_source(row, assessment)
-    row = finding("shortlist-seller-ask", "sourced")
+    row = next((row for row in rows if row.get("crossBorderOffer") and row.get("sourceName") == "BEELLE"
+                and row.get("priceRole") == "merchant-retail-ask" and row.get("status") == "sourced"
+                and row.get("recordUrl") and row.get("value") and clock and fresh(row, clock)), None)
     if row:
         value = row["value"]
-        return with_source(row, f"商品页的标价为 {value}。完整到岸成本还需核对运费和进口费用。" if zh else
-                           f"The product listing shows {value}. Freight and import charges still need verification before pricing the order.")
+        return with_source(row, f"卖家公布的单件商品标价为 {value}。运费取决于美国送货地址，进口费用由买家承担。" if zh else
+                           f"BEELLE lists one piece at {value}. Shipping depends on the US delivery address, and the buyer pays import charges.")
     if product.get("reason"):
         overview["assessment"] = clipped(product["reason"], 240)
     elif report.get("economicInputs", {}).get("unitPrice") is not None:
@@ -1086,13 +1089,6 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         identity_row={"label":"Selected product identity","value":name,"source":link,"recordUrl":link,"recordLocator":product["recordLocator"],
                   "checkedAt":product.get("checkedAt"),"status":"sourced","conditions":"Identification from the selected record. Supplier and selling prices require separate evidence."}
         sections.insert(0,{"title":"Product identity","items":[identity_row]})
-    observed = product.get("observedPrice")
-    if (isinstance(observed, dict) and observed.get("observationDate") == stamp[:10]
-            and observed.get("recordUrl") == link and link and observed.get("recordLocator") and observed.get("value")):
-        sections.append({"title": "Selected listing price", "items": [{
-            **observed, "label": "Published asking price from the shortlist", "variant": product["name"],
-            "status": "sourced", "priceRole": "shortlist-seller-ask", "displayOnly": True, "useForCost": False,
-        }]})
     dossier=state.get("dossier")
     refresh=bool(payload.get("_freshSources"))
     if dossier and payload.get("_salesLookup") and not refresh:
@@ -1156,9 +1152,11 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     has_delivery=any(row.get("priceRole")=="exact-international-freight"
                      for section in report["sections"] for row in section["items"])
     from county_sales import eligible as beverage_pack
+    from beelle_offers import eligible_beelle_subject
 
     beverage=beverage_pack(name) or any(row.get("priceRole","").startswith("county-") for row in dossier.get("facts",[]))
-    if not postage and not has_delivery and not beverage and q == 1 and "freight" not in fields:
+    beelle = eligible_beelle_subject(name, route)
+    if not postage and not has_delivery and not beverage and not beelle and q == 1 and "freight" not in fields:
         from postal_rates import lookup_usps_benchmark
         from sf_rates import lookup_sf_benchmark
         from dhl_rates import lookup_dhl_benchmark

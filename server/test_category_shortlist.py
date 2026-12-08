@@ -1,21 +1,35 @@
 import unittest
 from unittest.mock import patch
 
-from category_shortlist import ALIASES, BAG_CHECK, analyze, category_for
-from product_investment import candidate_rows
+from category_shortlist import ALIASES, BAG_CATEGORIES, BAG_CHECK, analyze, category_for, recommend
+from product_investment import analyze as select, candidate_rows
+
+
+def beelle_prices(subjects, direction, *, as_of):
+    assert direction == "CN_US"
+    offers = {}
+    for subject in subjects:
+        _, model, _ = subject.split(" ", 2)
+        amount = {"B-455": "18", "B-76": "19", "B-171": "26", "B-440": "15"}[model]
+        url = f"https://shop.beelle.cn/products/beelle-{model.lower()}/"
+        offers[subject] = {"rows": [{"priceRole": "merchant-retail-ask", "status": "sourced", "currency": "USD",
+                                     "amount": amount, "value": f"USD {amount}.00", "country": "CN",
+                                     "quantity": 1, "recordUrl": url, "observationDate": as_of[:10], "checkedAt": as_of}]}
+    return offers
 
 
 class CategoryShortlistTests(unittest.TestCase):
     def test_bags_have_named_choices_and_dated_single_piece_source_asks(self):
-        with patch("category_shortlist.now", return_value=BAG_CHECK + "T09:00:00+00:00"):
+        with patch("category_shortlist.now", return_value="2026-12-14T09:00:00+00:00"), patch(
+                "beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices):
             result = analyze({"query": "give me the worth it to invest in bag category", "direction": "CN_US"})
         choices = candidate_rows(result)
         self.assertEqual([r["sku"] for r in choices], ["B-455", "B-76", "B-171-WHT"])
-        self.assertEqual([r["observedPrice"]["value"] for r in choices], ["USD 18 per piece", "USD 19 per piece", "USD 26 per piece"])
+        self.assertEqual([r["observedPrice"]["value"] for r in choices], ["USD 18.00", "USD 19.00", "USD 26.00"])
         for row in choices:
             self.assertIn("shop.beelle.cn/products/", row["productUrl"])
-            self.assertEqual(row["observedPrice"]["observationDate"], BAG_CHECK)
-            self.assertEqual(row["observedPrice"]["country"], "China")
+            self.assertEqual(row["observedPrice"]["observationDate"], "2026-12-14")
+            self.assertEqual(row["observedPrice"]["country"], "CN")
             self.assertTrue(row["reason"])
         self.assertEqual(result["economicInputs"], {})
         self.assertIsNone(result["investmentContext"]["selected"])
@@ -23,7 +37,8 @@ class CategoryShortlistTests(unittest.TestCase):
         self.assertTrue(result["answer"].startswith("Start with " + choices[0]["name"]))
 
     def test_no_price_redating(self):
-        with patch("category_shortlist.now", return_value="2026-12-09T09:00:00+00:00"):
+        with patch("category_shortlist.now", return_value="2026-12-09T09:00:00+00:00"), patch(
+                "beelle_offers.lookup_beelle_shortlist", return_value={}):
             choices = candidate_rows(analyze({"query": "bags", "direction": "CN_US"}))
         self.assertTrue(choices)
         self.assertTrue(all("observedPrice" not in row and row["checkedAt"] == BAG_CHECK for row in choices))
@@ -41,9 +56,53 @@ class CategoryShortlistTests(unittest.TestCase):
         choices = candidate_rows(analyze({"query": "which backpacks should I sell?", "direction": "CN_US"}))
         self.assertTrue(choices)
         self.assertTrue(all("backpack" in row["name"] for row in choices))
+        for query, category, sku in (
+            ("Recommend a tote bag to import", "tote bags", "B-171-WHT"),
+            ("Recommend a crossbody bag to import", "crossbody bags", "B-76"),
+            ("What laptop bag should I import?", "laptop bags", "B-455"),
+        ):
+            self.assertEqual(category_for(query), category)
+            result = analyze({"query": query, "direction": "CN_US"})
+            self.assertEqual([row["sku"] for row in candidate_rows(result)], [sku])
+
+    @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
+    def test_budget_uses_matching_one_piece_offer_and_keeps_chat_selection(self, _):
+        request = {"query": "Recommend backpacks, budget USD 16, quantity 1, target margin 30%", "direction": "CN_US"}
+        result = analyze(request)
+        self.assertEqual(result["categoryShortlist"]["recommendedIndex"], 1)
+        self.assertIn("USD 1.00", result["categoryShortlist"]["guidance"])
+        for followup in ("Show me the table", "Show the table for item 2"):
+            with patch("product_investment.estimate", side_effect=lambda payload, state, product, *args, **kwargs:
+                       {"name": product["name"], "fields": state["fields"]}):
+                chosen = select({**request, "query": followup}, result)
+            self.assertIn("B-440", chosen["name"])
+            self.assertEqual(chosen["fields"]["target"]["amount"], "30")
+        revised = analyze({**request, "query": "My budget is now $30"}, result)
+        self.assertEqual(revised["categoryShortlist"]["recommendedIndex"], 0)
+        self.assertEqual(revised["investmentContext"]["fields"]["target"]["amount"], "30")
+
+    @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
+    def test_budget_scope_does_not_assume_currency_conversion_or_bulk_pricing(self, _):
+        for request, message in (("budget USD 10", "exceeds your one-unit budget by USD 5.00"),
+                                 ("budget CNY 16", "budget currency"),
+                                 ("budget USD 16, quantity 10", "requested quantity")):
+            result = analyze({"query": f"Recommend backpacks, {request}", "direction": "CN_US"})
+            self.assertIn(message, result["categoryShortlist"]["guidance"])
+        self.assertTrue(analyze({"query": "Recommend backpacks, budget USD 10", "direction": "CN_US"})
+                        ["categoryShortlist"]["overBudget"])
+
+    def test_budget_screens_delivered_total_when_both_price_and_freight_are_published(self):
+        delivered = {"deliveredCost": {"currency": "USD", "amount": "148.75"},
+                     "observedPrice": {"currency": "USD", "amount": "140.80", "quantity": 1}}
+        goods_only = {"observedPrice": {"currency": "USD", "amount": "18", "quantity": 1}}
+        self.assertEqual(recommend([goods_only, delivered], {}, "USA")[0], 1)
+        index, guidance, over_budget = recommend([delivered, goods_only], {"budget": {"currency": "USD", "amount": "142"}}, "USA")
+        self.assertEqual(index, 1)
+        self.assertIn("USD 124.00", guidance)
+        self.assertFalse(over_budget)
 
     def test_non_bag_categories_offer_concrete_source_backed_choices(self):
-        for label in ALIASES.keys() - {"bags", "backpacks", "handbags"}:
+        for label in ALIASES.keys() - BAG_CATEGORIES.keys():
             with self.subTest(label=label):
                 result = analyze({"query": f"recommend products in the {label} category", "direction": "CN_US"})
                 choices = candidate_rows(result)

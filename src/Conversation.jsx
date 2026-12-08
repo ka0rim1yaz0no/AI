@@ -66,14 +66,34 @@ function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
   const priceSource = verifiedURL(observation?.recordUrl || observation?.sourceUrl) || listing
   const price = priceSource && (textValue(observation?.value) || textValue(observation))
   const date = textValue(observation?.observationDate || observation?.checkedAt).slice(0,10)
-  const priceLabel = /\basking price\b/i.test(textValue(observation?.conditions)) ? 'Observed asking price' : 'Observed price'
+  const priceLabel = observation?.priceRole === 'merchant-retail-ask' ? 'Seller’s one-piece asking price' : 'Observed price'
+  const dispatch = candidate.dispatchTerms
+  const dispatchSource = verifiedURL(dispatch?.recordUrl)
+  const delivered = candidate.deliveredCost
+  const shipping = candidate.internationalDelivery
+  const availability = observation?.availabilityStatus === 'reported-available'
+  const minimum = textValue(candidate.minimumOrder?.value)
   const showListing = listing && (!price || listing !== priceSource)
   return <>
     <Heading className={featured ? 'product-shortlist-lead-title' : 'product-shortlist-item-title'}>{name}</Heading>
     {reason && <p><Inline text={reason}/></p>}
-    {price && <p className="product-shortlist-price">
-      <a href={priceSource} target="_blank" rel="noreferrer">{priceLabel} <b>{price}</b> <ArrowUpRight size={13} aria-hidden="true"/></a>
-      {date && <> · <time dateTime={date}>{date}</time></>}
+    {price && <div className="product-shortlist-price">
+      <p><a href={priceSource} target="_blank" rel="noreferrer">{priceLabel} <b>{price}</b> <ArrowUpRight size={13} aria-hidden="true"/></a>
+        {date && <> · <time dateTime={date}>{date}</time></>}</p>
+      <EvidencePanel item={observation}/>
+    </div>}
+    {delivered?.value && verifiedURL(delivered.recordUrl) && <div className="product-shortlist-note">
+      <p><b>{delivered.value}</b> delivered to {textValue(delivered.destinationRegion)}
+        {shipping?.value && <> · {shipping.value} international shipping</>} · Import charges included</p>
+      <EvidencePanel item={delivered}/>
+    </div>}
+    {(availability || minimum || dispatchSource) && <p className="product-shortlist-note">
+      {[availability && (observation.purchaseVariantVerified ? 'Seller reports in stock' : 'Seller reports model in stock'),
+        minimum && `Minimum ${minimum}`].filter(Boolean).join(' · ')}
+      {dispatchSource && <>
+        {(availability || minimum) && ' · '}
+        <a href={dispatchSource} target="_blank" rel="noreferrer">Seller’s dispatch and import terms <ArrowUpRight size={13} aria-hidden="true"/></a>
+      </>}
     </p>}
     {caution && <p className="product-shortlist-note"><Inline text={caution}/></p>}
     {(onEstimate || showListing) && <div className="product-shortlist-actions">
@@ -99,9 +119,11 @@ export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
   const alternatives = candidates.filter(({index})=>index !== lead.index)
   const ItemHeading = standalone ? 'h2' : 'h3'
   const guidance = textValue(report.categoryShortlist.guidance)
-  return <section className="product-shortlist" aria-label="Product recommendation">
+  const overBudget = report.categoryShortlist.overBudget
+  return <section className="product-shortlist" aria-label={overBudget ? 'Closest priced option' : 'Product recommendation'}>
     <article className="product-shortlist-lead">
       <ShortlistProduct entry={lead} Heading={Heading} onEstimate={onEstimate} busy={busy} featured/>
+      {guidance && <Answer value={guidance}/>}
     </article>
     {alternatives.length > 0 && <details className="product-shortlist-alternatives">
       <summary>Other products to compare <ChevronDown size={15} aria-hidden="true"/></summary>
@@ -111,7 +133,6 @@ export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
         </li>)}
       </ul>
     </details>}
-    {guidance && <Answer value={guidance}/>}
   </section>
 }
 

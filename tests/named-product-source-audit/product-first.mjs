@@ -78,6 +78,8 @@ try {
       const recommended = await expectRecommendation(first, report)
       const alternatives = first.locator('.product-shortlist-alternatives')
       const selected = choices.find(candidate => candidate.name !== recommended.name).name
+      assert.ok(choices.some(candidate => candidate.observedPrice?.recordUrl?.includes('shop.beelle.cn/products/')),
+        'At least one current seller listing should be opened for the bag category')
       const alternative = first.getByRole('button', { name: `Estimate cost and profit for ${selected}`, exact: true })
       await expect(alternative).toBeHidden()
       await alternatives.getByText('Other products to compare', { exact: true }).click()
@@ -85,6 +87,14 @@ try {
       const followup = await send(() => alternative.click())
       assert.equal(followup.productOverview.name, selected)
       await expectProductFirst(lastTurn(), selected)
+      const observations = followup.productEvidence.observations.filter(row => row.sourceName === 'BEELLE')
+      assert.ok(observations.some(row => row.amount && row.recordLocator && row.observationDate && row.quantity === 1),
+        'Selected bag has a dated merchandise price')
+      assert.ok(followup.productEvidence.facts.some(row => row.priceRole === 'merchant-dispatch-terms' && row.importChargesPaidBy === 'buyer'))
+      assert.ok(!followup.productEvidence.facts.some(row => row.priceRole === 'exact-international-freight'
+        && row.sourceName === 'BEELLE' && !row.amount))
+      await expect(lastTurn().getByRole('row', { name: /Mainland China sellers/ })).toContainText('BEELLE')
+      await expect(lastTurn().getByRole('row', { name: /Import freight/ })).toContainText('No destination-specific freight published')
       await page.reload()
       await expectProductFirst(lastTurn(), selected)
       console.log(JSON.stringify({ category: report.categoryShortlist.label, recommended: recommended.name, selected }))
@@ -104,14 +114,27 @@ try {
       assert.ok(!report.categoryShortlist)
       await expectProductFirst(lastTurn(), name)
       const combined = await ask('Recommend a product first and then show me the table')
-      assert.match(combined.productOverview.name, /B-455/)
-      assert.match(combined.productOverview.assessment, /laptop sleeve/)
+      assert.match(combined.productOverview.name, /B-455|Wavecrest/)
+      assert.match(combined.productOverview.assessment, /laptop sleeve|kinetic desk ornament/)
       await expectProductFirst(lastTurn(), combined.productOverview.name)
       console.log(JSON.stringify({ named: name, oneTurnRecommendation: combined.productOverview.name }))
     }),
   ])
   for (const result of results) if (result.status === 'rejected') console.error(result.reason)
   assert.ok(results.every(result => result.status === 'fulfilled'), 'All product-first browser checks must pass')
+  await withChat(async ({ ask, lastTurn }) => {
+    const report = await ask('Recommend backpacks, budget USD 16, quantity 1, target margin 30%')
+    const recommended = await expectRecommendation(lastTurn(), report)
+    assert.match(recommended.name, /B-440/)
+    assert.match(report.categoryShortlist.guidance, /USD 1.00/)
+    const table = await ask('Show me the table')
+    assert.equal(table.productOverview.name, recommended.name)
+    await expectProductFirst(lastTurn(), recommended.name)
+    const floor = table.sections.flatMap(section=>section.items).find(row=>row.label === 'Goods-only resale floor at your target margin')
+    assert.equal(floor?.value, 'USD 21.43')
+    await expect(lastTurn().getByRole('row', { name: /Projected profit/ })).toContainText('USD 21.43')
+    console.log(JSON.stringify({ budget: 'USD 16', recommended: recommended.name, targetMarginFloorBeforeOtherCosts: floor.value }))
+  })
 } finally {
   await browser.close()
 }

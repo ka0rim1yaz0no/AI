@@ -981,7 +981,7 @@ def recheck_previous(payload,previous,messages):
     venue=marketplace.request(original)
     result=None
     rank_context=previous.get("rankContext") or previous
-    if shortlist := category_shortlist(request):
+    if shortlist := category_shortlist(request, previous):
         result=shortlist
     elif (previous.get("marketplaceResearch") or {}).get("route")=="made-in-china":
         from marketplace_directory import sourcing_request
@@ -1101,7 +1101,7 @@ def respond(payload,previous=None):
     if not image and (RECHECK.fullmatch(q) or scoped_recheck):
         return recheck_previous(payload,previous,messages)
     if not image:
-        if shortlist := category_shortlist(payload):
+        if shortlist := category_shortlist(payload, previous):
             return shortlist
         if capture:=product_investment.capture_estimate(payload,previous):
             return capture

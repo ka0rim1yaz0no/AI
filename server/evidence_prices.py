@@ -782,6 +782,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         return dossier
 
     from checkout_merchants import eligible as checkout_eligible, lookup_public_merchant_offer, publisher_host
+    from beelle_offers import eligible_beelle_subject, lookup_beelle_offer
     from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
     from auction_sale_sources import METHODOLOGY, discover_auction_sales, eligible_auction_subject, lookup_auction_sales
 
@@ -827,6 +828,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     checkout_host = publisher_host(checkout_subject, direction)
     if checkout_host:
         tasks.insert(0, ("Published seller delivery", None, "merchant", lambda: checkout_records(checkout_subject)))
+    beelle = eligible_beelle_subject(name, direction)
+    seller_hosts = {checkout_host} if checkout_host else set()
+    if beelle:
+        def beelle_offer():
+            offer = lookup_beelle_offer(name, direction, as_of=stamp, order_text=order_text) or {}
+            return offer.get("rows", []), offer.get("attempts", [])
+
+        seller_hosts.add("shop.beelle.cn")
+        tasks.insert(0, ("BEELLE product and shipping terms", None, "merchant", beelle_offer))
     import hardware_supply
     hardware=hardware_supply.eligible(name)
     if hardware:
@@ -845,8 +855,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
     if term:
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
-        if checkout_host:
-            primary_hosts=(*primary_hosts, checkout_host)
+        primary_hosts=(*primary_hosts, *sorted(seller_hosts))
         tasks.append(("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts)))
         from woo_products import observations as woo_observations, stores as woo_stores
         buyer_market="US" if direction=="CN_US" else "CN"
@@ -862,7 +871,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     scanned=previous.get("websiteScan") or {}
     scanned_urls={product_url(page.get("url")) for page in scanned.get("pages",[])
                   if (checked_at:=boundary(page.get("checkedAt"))) and 0<=(clock-checked_at).total_seconds()<=86400}
-    tasks.extend(merchant_task(url) for url in links[:2] if urlsplit(url).hostname != checkout_host
+    tasks.extend(merchant_task(url) for url in links[:2] if urlsplit(url).hostname not in seller_hosts
                  and (refresh or product_url(url) not in scanned_urls))
     from ebay_auto import configured as browse_configured
     if direction=="CN_US" and browse_configured() and merchant_search_identity(name):

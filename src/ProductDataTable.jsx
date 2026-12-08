@@ -5,7 +5,7 @@ import './productDataTable.css'
 
 const metricLabels = {
   origin: 'Manufacturing origin', chinaPrice: 'Mainland China sellers', usPrice: 'US retail offers', price: 'Price',
-  orderMinimum: 'Seller’s order minimum', alternateSellers: 'Other international sellers',
+  orderMinimum: 'Seller’s order minimum', itemSpecs: 'Product specifications', alternateSellers: 'Other international sellers',
   completed: 'Completed sale price', sales: 'Sold count', wholesaleDeliveries: 'Wholesale deliveries',
   delivery: 'Buyer shipping', freight: 'Import freight',
   tax: 'Import duty and tax', landed: 'Landed cost', sellingFees: 'Selling fees', profit: 'Projected profit',
@@ -16,7 +16,8 @@ const priceRoles = new Map([
   ['iowa-wholesale-bottle-price', 'price'], ['iowa-wholesale-delivered-bottles', 'wholesaleDeliveries'],
   ['municipal-completed-sale', 'completed'], ['marketplace-completed-sale', 'completed'], ['auction-archive-hammer', 'completed'],
   ['merchant-declared-origin', 'origin'],
-  ['merchant-order-minimum', 'orderMinimum'],
+  ['merchant-order-minimum', 'orderMinimum'], ['merchant-minimum-order', 'orderMinimum'],
+  ['merchant-packaging-spec', 'itemSpecs'], ['merchant-dispatch-terms', 'freight'],
   ['alternate-seller-availability', 'alternateSellers'], ['alternate-listing-gross-weight', 'alternateSellers'],
   ['alternate-seller-delivery-policy', 'alternateSellers'], ['alternate-seller-shipping-rate', 'alternateSellers'],
   ['merchant-comparable-ask', 'price'],
@@ -84,6 +85,7 @@ const evidenceStates = {
 }
 
 function metricFor(row) {
+  if (row.priceRole === 'merchant-retail-ask' && row.sourceName === 'BEELLE' && row.shipsFromCountry === 'CN') return 'chinaPrice'
   if (['carrier-fuel-surcharge', 'carrier-base-tariff', 'carrier-shipping-benchmark'].includes(row.shippingRole)) return 'freight'
   if (row.priceRole === 'ebay-browse-observation') {
     if (/asking price|刊登标价/i.test(row.label)) return 'price'
@@ -141,6 +143,10 @@ function scopeFor(row) {
   if (metricFor(row) === 'completed') scope.push(row.market || row.country, row.condition)
   if (row.priceRole === 'merchant-comparable-ask' || row.comparableExample) scope.unshift(row.variant)
   if (['china-seller-ask', 'china-price-reference', 'us-source-retail-ask'].includes(row.priceRole)) scope.unshift(row.variant)
+  if (row.priceRole === 'merchant-retail-ask' && row.sourceName === 'BEELLE') {
+    scope.unshift(row.offerBasis === 'exact-sku' ? row.sku : 'Model-level price')
+    if (row.availabilityStatus === 'reported-available') scope.push('Seller reports in stock')
+  }
   if (['exact-international-freight', 'seller-prepaid-import-charges', 'merchant-delivered-landed-cost'].includes(row.priceRole)) {
     scope.push([row.shippingOrigin, '→', row.destinationRegion, row.postalCode, row.country].filter(Boolean).join(' '))
   }
@@ -222,7 +228,8 @@ function productFigures(report, inputs, result) {
 
 function completeFigure(metric, figure) {
   if (uncertainStates.has(figure.status)) return false
-  if (metric === 'chinaPrice') return figure.row.priceRole === 'china-seller-ask'
+  if (metric === 'chinaPrice') return figure.row.priceRole === 'china-seller-ask' ||
+    (figure.row.priceRole === 'merchant-retail-ask' && figure.row.crossBorderOffer && figure.row.shipsFromCountry === 'CN')
   if (metric === 'price') return !['county-catalog-price', 'merchant-comparable-ask'].includes(figure.row.priceRole)
   if (metric === 'sales') return figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
   if (metric === 'delivery') return figure.row.priceRole !== 'china-domestic-shipping'
@@ -236,6 +243,16 @@ function completeFigure(metric, figure) {
 
 function missingFigure(report, metric) {
   const attempts = report.productEvidence?.attempts || []
+  const dispatch = report.productEvidence?.facts?.find(row => row.priceRole === 'merchant-dispatch-terms')
+  if (dispatch && metric === 'price') {
+    return ['No destination resale price verified', 'The mainland seller’s price is for sourcing. The destination resale lookup did not establish a matching current price.']
+  }
+  if (dispatch && metric === 'freight') {
+    return ['No destination-specific freight published', 'The seller prices freight for the delivery address and the packed parcel.']
+  }
+  if (dispatch && metric === 'tax') {
+    return ['Buyer pays import charges', 'The seller’s terms leave duty, tax and clearance charges to the buyer. The total also depends on customs classification and manufacturing origin.']
+  }
   if (metric === 'price' && report.direction === 'US_CN' && attempts.some(check => check.sourceName === 'US retail source-market search')) {
     return ['No destination resale price verified', 'The available records do not establish a Chinese resale price for this exact item.']
   }
@@ -290,7 +307,7 @@ export default function ProductDataTable({report}) {
       </tr>}
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
-        if (['origin', 'orderMinimum', 'alternateSellers', 'wholesaleDeliveries'].includes(metric) && !items.length) return null
+        if (['origin', 'orderMinimum', 'itemSpecs', 'alternateSellers', 'wholesaleDeliveries'].includes(metric) && !items.length) return null
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)
