@@ -110,7 +110,7 @@ def open_json(path, deadline, **params):
         url += "?" + urlencode(params)
     for attempt in range(2):
         try:
-            final_url, body = read_public(url, redirects=0, json_data=True, until=deadline, limit=192_000, socket_timeout=4)
+            final_url, body = read_public(url, redirects=0, json_data=True, until=deadline, limit=192_000, socket_timeout=6.5)
             break
         except TimeoutError:
             if attempt or deadline - time.monotonic() < 1:
