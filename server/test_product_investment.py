@@ -231,7 +231,7 @@ class ProductInvestment(unittest.TestCase):
         self.assertNotIn("photoIdentification",selected["investmentContext"])
 
     def test_explicit_product_photo_research_attaches_only_comparable_evidence(self):
-        observation={"name":"Ceramic coffee dripper","candidates":[],"question":"Look for a model label."}
+        observation={"name":"Ceramic coffee dripper","candidates":[],"modelLabel":"KD-104","question":"Look for a model label."}
         reference={"priceRole":"merchant-comparable-ask","label":"Comparable listing price","value":"USD 25.00",
                    "status":"sourced","variant":"White ceramic coffee dripper","sourceName":"Example merchant",
                    "recordUrl":"https://merchant.example/products/white-ceramic-dripper","recordLocator":"Offer.price",
@@ -244,6 +244,7 @@ class ProductInvestment(unittest.TestCase):
                 vision.assert_called_once_with("fixture")
                 self.assertEqual(lookup.call_args.args[1]["kind"],"photo category")
                 self.assertEqual(report["productEvidence"]["facts"],[reference])
+                self.assertIn("appears to be “KD-104”",report["productOverview"]["assessment"])
                 self.assertNotIn("unitPrice",report["economicInputs"])
                 self.assertNotIn("sellingPrice",report["economicInputs"])
 

@@ -471,6 +471,13 @@ def photo_category(photo):
     return {"name":photo["name"],"kind":"photo category","photoIdentification":photo}
 
 
+def photo_label_text(photo, zh):
+    label = photo.get("modelLabel")
+    if not label:
+        return ""
+    return f"照片中的型号标记看起来是“{label}”。" if zh else f"The model text in the photo appears to be “{label}”."
+
+
 def observed_photo_type(photo):
     from domestic_checkout_records import checkout_product
     from evidence_prices import MODEL_CODE, catalog_phrase
@@ -486,6 +493,7 @@ def observed_photo_type(photo):
 
 def photo_reply(payload,state,prior,photo,zh):
     lead=(f"照片中可见：{photo['name']}。" if zh else f"The photo appears to show {photo['name']}.") if photo["name"] else ""
+    lead = " ".join(part for part in (lead, photo_label_text(photo, zh)) if part)
     candidates=photo["candidates"]
     if candidates:
         options="\n".join(f"{i}. {name}" for i,name in enumerate(candidates,1))
@@ -625,7 +633,7 @@ def product_intake(payload,previous=None,*,listing_url=None):
         photo["candidates"]=list(dict.fromkeys(name for candidate in photo["candidates"] if (name:=intake_label(candidate))))
         photo["name"]=observed_photo_type(photo)
         photo["checkedAt"]=now()
-        if photo["name"] or photo["candidates"]:
+        if photo["name"] or photo["candidates"] or photo.get("modelLabel"):
             state["photoIdentification"]=photo
             state["choices"]=[{"name":m,"kind":"photo candidate"} for m in photo["candidates"]]
             return photo_reply(payload,state,prior,photo,zh)
@@ -881,13 +889,16 @@ def product_overview(report, product, zh):
                      and clock and fresh(row, clock)), None)
 
     if product.get("kind")=="photo category":
+        label = photo_label_text(product.get("photoIdentification") or {}, zh)
         if (match := finding("merchant-photo-candidate-ask", "sourced")) and match.get("variant"):
             assessment = (f"可能匹配：{match['variant']}。商家公布标价 {match['value']}，照片中的具体型号仍需核对。" if zh else
                           f"Possible catalog match: {match['variant']}. The store lists {match['value']}. The photo leaves the exact variant open.")
-            return {**overview, "assessment":assessment, "recordUrl":match["recordUrl"], "sourceName":match.get("sourceName")}
-        return {**overview, "assessment": (
+            return {**overview, "assessment":f"{label} {assessment}".strip(),
+                    "recordUrl":match["recordUrl"], "sourceName":match.get("sourceName")}
+        assessment = (
             "根据照片识别到的商品类型研究同类商品。照片中的品牌、型号和材质仍需核对。" if zh else
-            "Photo-based comparison. The photo gives us a product type. Brand, model and material still need a product record or label.")}
+            "Photo-based comparison. Confirm the exact model and material with a matching product record.")
+        return {**overview, "assessment":f"{label} {assessment}".strip()}
 
     def with_source(row, assessment):
         return {**overview, "assessment": assessment, "recordUrl": row["recordUrl"], "sourceName": row.get("sourceName")}

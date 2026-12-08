@@ -103,12 +103,14 @@ def inspect_product_image(data):
         names, observed_type, question = (info.get(field) for field in ("matches", "observedType", "question"))
         visible_text = clipped(info.get("visibleText"), 80) if isinstance(info.get("visibleText"), str) else ""
         mark = clipped(info.get("mark"), 100) if isinstance(info.get("mark"), str) else ""
-        identity_parts = (visible_text, *MODEL_CODE.findall(visible_text))
+        model_codes = tuple(dict.fromkeys(MODEL_CODE.findall(visible_text)))
+        identity_parts = (visible_text, *model_codes)
         matches = [clipped(item, 100) for item in (names if isinstance(names, list) else [])
                    if isinstance(item, str) and any(len(part) >= 3 and re.search(
-                       r"(?<!\w)" + re.escape(part) + r"(?!\w)", item, re.I) for part in identity_parts)][:2]
+                       r"(?<![\w-])" + re.escape(part) + r"(?![\w-])", item, re.I) for part in identity_parts)][:2]
         return {"name": clipped(observed_type, 100) if isinstance(observed_type, str) else "",
-                "mark": mark, "candidates": matches, "question": clipped(question, 250) if isinstance(question, str) else ""}
+                "mark": mark, "modelLabel": clipped(" · ".join(model_codes), 80), "candidates": matches,
+                "question": clipped(question, 250) if isinstance(question, str) else ""}
     except (KeyError, ValueError, TypeError, AttributeError) as exc:
         raise SourceError("The vision model could not return usable product candidates.") from exc
 
