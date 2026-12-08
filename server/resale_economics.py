@@ -184,6 +184,12 @@ def public_resale_basis(rows, state, as_of):
         basis = {"merchant-photo-candidate-ask":"possible photo match’s asking price",
                  "merchant-comparable-ask":"comparable item’s asking price"}.get(row["priceRole"], "asking price")
         return {**row, "amount":str(offer[3])}, basis
+    examples = [(item, row) for row in rows if row.get("priceRole") == "merchant-retail-ask"
+                and (item := market_offer(row, rows, currency, countries, as_of, allow_unscoped_usd=True))
+                and not item[4]]
+    if examples:
+        offer, row = max(examples, key=lambda entry:(entry[0][1], -entry[0][3]))
+        return {**row, "amount":str(offer[3])}, "USD asking price with buyer market unspecified"
     return None
 
 
@@ -224,18 +230,21 @@ def add_public_resale_scenario(report):
               "marketBasis":basis_label, "conditional":True, "displayOnly":True, "useForCost":False,
               "recordUrl":price["recordUrl"], "recordLocator":price["recordLocator"]}
 
-    def figure(role, label, amount, terms, proof, formula=None):
+    def figure(role, label, amount, terms, proof, formula=None, publisher=None):
         return {**common, "priceRole":role, "label":label, "amount":str(amount), "value":cash("USD", amount),
+                **({key:publisher[key] for key in ("recordUrl", "recordLocator", "sourceName") if key in publisher}
+                   if publisher else {}),
                 "conditions":terms, "calculationInputs":proof, **({"formula":formula} if formula else {})}
 
-    figures = [figure(BENCHMARK_FEE, "Modeled eBay selling fee", fee, assumptions, sources)]
+    figures = [figure(BENCHMARK_FEE, "Modeled eBay selling fee", fee, assumptions, sources[:], publisher=schedule)]
     cap = revenue - fee
     deduction = f"{cash('USD', revenue)} {basis_label} − {cash('USD', fee)} eBay fee"
     postage = us_domestic_postage()
     tail = "Domestic shipping, packing, returns and overhead must fit within this amount along with acquisition."
     if postage and (amount := amount_key(postage.get("amount"))):
         sources.extend(components(postage))
-        figures.append(figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, postage["conditions"], components(postage)))
+        figures.append(figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, postage["conditions"],
+                              components(postage), publisher=postage))
         cap -= amount
         deduction += f" − {cash('USD', amount)} local postage"
         tail = ("Uses the published local USPS rate for an eligible packed parcel up to one pound. "
@@ -250,7 +259,8 @@ def add_public_resale_scenario(report):
                         "recordLocator":"Scenario input · target margin", "unit":"% of item revenue"})
     has_postage = len(figures) > 1
     label = ("Maximum landed cost at your target margin" if margin_reserve else "Maximum landed cost at break-even") if has_postage else "Cost limit after modeled selling fees"
-    terms = f"Price basis: {basis_label} for {price['variant']}. {assumptions} {tail}"
+    terms = (f"Price basis: {basis_label} for {price['variant']}. The scenario assumes one sale at that price. "
+             f"{assumptions} {tail}")
     figures.append(figure(BENCHMARK_CEILING, label, cap, terms, sources,
                           f"{deduction} = {cash('USD', cap)}"))
     if has_postage and basis_label == "completed sale" and not margin_reserve:

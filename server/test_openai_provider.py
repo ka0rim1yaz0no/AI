@@ -72,7 +72,7 @@ class OptionalOpenAI(unittest.TestCase):
     def test_images_require_separate_operator_opt_in_and_current_approved_image(self):
         image="data:image/png;base64,iVBORw0KGgo="
         payload={"query":"What is this?","image":image,"allowExternalAi":True}
-        answers=json.dumps({"matches":["mug"],"question":"Does it have a handle?"})
+        answers=json.dumps({"observedType":"mug","visibleText":"","mark":"","matches":[],"question":"Does it have a handle?"})
         with provider.request_scope(payload),patch.object(provider,"submit",side_effect=AssertionError()),patch("research.local_json",return_value={"message":{"content":answers}}):
             self.assertEqual(research.identify_image(image)[0],["mug"])
         with patch.dict(os.environ,{"AISSISTLY_OPENAI_IMAGES":"1"}),provider.request_scope(payload),patch.object(provider,"submit",return_value=answers) as wire:

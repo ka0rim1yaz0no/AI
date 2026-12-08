@@ -130,3 +130,11 @@ class ResaleEconomics(unittest.TestCase):
         self.assertEqual(figures[BENCHMARK_CEILING]["amount"], "86.00")
         self.assertNotIn(BENCHMARK_NET, figures)
         self.assertIn("Domestic shipping", figures[BENCHMARK_CEILING]["conditions"])
+
+    def test_unscoped_usd_asking_price_is_an_example_and_keeps_its_currency(self):
+        ask = record("merchant-retail-ask", "16.95", country=None, variant="Example display", unit="one unit")
+        figures = self.benchmark(ask)
+        self.assertEqual(figures[BENCHMARK_CEILING]["amount"], "4.19")
+        self.assertIn("buyer market unspecified", figures[BENCHMARK_CEILING]["marketBasis"])
+        self.assertEqual(figures[BENCHMARK_FEE]["recordUrl"], "https://www.ebay.com/help/selling/fees/fees-sellers?id=4822")
+        self.assertNotIn(BENCHMARK_CEILING, self.benchmark({**ask, "country":"CN"}))

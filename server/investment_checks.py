@@ -35,7 +35,7 @@ UPFRONT_FIELDS = {"quantity", "unitPrice", "fx", "freight", "insurance", "entryC
                   "fees", "dutyRate", "additionalRate", "taxRate", "moq", "tierMin", "tierMax"}
 
 
-def market_offer(row, records, currency, markets, as_of):
+def market_offer(row, records, currency, markets, as_of, *, allow_unscoped_usd=False):
     """Verify the dated offer basis for an illustrative resale scenario."""
     if row.get("crossBorderOffer"):
         return None
@@ -80,7 +80,8 @@ def market_offer(row, records, currency, markets, as_of):
                          and item.get("variant") == row["variant"] and item.get("sku") == row.get("sku")
                          and str(item.get("country") or "").upper() in markets), None)
         country = str((delivery or {}).get("country") or "").upper()
-    if country not in markets and (country or not example):
+    unscoped = allow_unscoped_usd and currency == "USD" and not country and role == "merchant-retail-ask"
+    if country not in markets and not unscoped and (country or not example):
         return None
 
     value = str(row.get("value") or "")

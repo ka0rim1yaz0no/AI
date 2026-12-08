@@ -276,6 +276,10 @@ def build_import_decision(report):
                         (checkpoint("sales", "Completed sale", "Check the documented variant and condition against the purchase option."),),
                         [sale, *([benchmark] if benchmark else [])])
     if benchmark:
+        if calculated_amount(benchmark) < 0:
+            return decision("over-cost-limit", "The scenario price falls short before buying any inventory.",
+                            "Check the actual sale price and outbound shipping before using this result for the product.",
+                            figures=[benchmark])
         return decision("scenario", "The observed price gives this order a cost limit.",
                         "Compare the limit with the delivered cost for the exact product. An asking price shows what a seller requests.",
                         figures=[benchmark])

@@ -38,6 +38,29 @@ class PhotoMarketplaceReferences(unittest.TestCase):
             rows, _ = photos.observations(SUBJECT, "CN_US", lambda *_a, **_k: [], STAMP)
         self.assertEqual(rows, [result])
 
+    def test_white_geometric_star_looks_up_a_possible_catalog_match_without_claiming_brand(self):
+        photo = {"name":CAP, "kind":"photo category",
+                 "photoIdentification":{"name":CAP, "candidates":[], "mark":"outlined white geometric star"}}
+        with patch.object(photos, "read_catalog", side_effect=SourceHTTPError(429)):
+            rows, _ = photos.observations(photo, "CN_US", lambda *_a, **_k: [], STAMP)
+        offer = next(row for row in rows if row["priceRole"] == photos.CANDIDATE)
+        self.assertEqual(offer["recordUrl"], photos.TRIBAL_VARIANT)
+        self.assertFalse(offer["useForCost"])
+
+    def test_a_vision_guess_needs_legible_identity_text(self):
+        from research import inspect_product_image
+
+        observed = {"observedType":CAP, "mark":"white geometric star", "visibleText":"",
+                    "matches":["Unrelated name"], "question":"Side label"}
+        def inspect(fields):
+            response = {"message":{"content":json.dumps(fields)}}
+            with patch("research.image_payload", return_value="demo"), patch("openai_provider.complete", return_value=response):
+                return inspect_product_image("demo")
+
+        self.assertEqual(inspect(observed)["candidates"], [])
+        self.assertEqual(inspect({**observed, "visibleText":"Tribal", "matches":["Tribal T-Star", "Unrelated name"]})["candidates"],
+                         ["Tribal T-Star"])
+
     def test_selects_only_black_adjustable_variant_with_independent_us_market_evidence(self):
         black = "YP Classics Premium Flat Bill Snapback Cap, Black, Adjustable"
         camo = "YP Classics Premium Flat Bill Snapback Cap, Black/Camo, Adjustable"

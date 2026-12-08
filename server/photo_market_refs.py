@@ -148,8 +148,11 @@ def observations(subject, direction, discover, as_of):
     black_cap = bool(BLACK_CAP.search(name))
     tasks = []
     tribal = next((value for value in hypotheses if TRIBAL_CANDIDATE.search(value)), None)
-    if black_cap and tribal:
-        tasks.append((tribal, CANDIDATE, TRIBAL, lambda item: words(item["name"]) == {"t", "star", "white", "on", "black", "snapback"}))
+    mark = words((subject.get("photoIdentification") or {}).get("mark"))
+    similar_graphic = {"white", "star"} <= mark and bool(mark & {"angular", "geometric", "outlined", "outline", "stylized"})
+    if black_cap and (tribal or similar_graphic):
+        tasks.append((tribal or "Tribal T-Star snapback", CANDIDATE, TRIBAL,
+                      lambda item: words(item["name"]) == {"t", "star", "white", "on", "black", "snapback"}))
     tasks.extend((value, CANDIDATE, None, None) for value in hypotheses if value != tribal or not black_cap)
     if black_cap or comparable_terms(name):
         pinned = BLANK_CAP if black_cap and direction == "CN_US" else None
