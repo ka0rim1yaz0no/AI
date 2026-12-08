@@ -243,7 +243,7 @@ function completeFigure(metric, figure) {
     (figure.row.priceRole === 'merchant-retail-ask' && figure.row.crossBorderOffer && figure.row.shipsFromCountry === 'CN')
   if (metric === 'price') return !['county-catalog-price', 'merchant-comparable-ask', 'merchant-photo-candidate-ask'].includes(figure.row.priceRole)
   if (metric === 'sales') return figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
-  if (metric === 'delivery') return !['china-domestic-shipping', 'merchant-photo-candidate-shipping'].includes(figure.row.priceRole)
+  if (metric === 'delivery') return figure.row.priceRole !== 'china-domestic-shipping'
   if (metric === 'freight') return figure.row.label === 'International freight per order' || figure.row.priceRole === 'exact-international-freight'
   if (metric === 'tax') return figure.row.label === 'Combined entry charges for this order quantity' || figure.row.priceRole === 'seller-prepaid-import-charges'
   if (metric === 'landed') return figure.row.label === 'Projected landed cash cost' || figure.row.priceRole === 'merchant-delivered-landed-cost'

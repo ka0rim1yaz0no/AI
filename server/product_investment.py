@@ -831,10 +831,6 @@ def product_overview(report, product, zh):
     from site_products import boundary
 
     overview = {"name": product["name"]}
-    if product.get("kind")=="photo category":
-        return {**overview, "assessment": (
-            "根据照片识别到的商品类型研究同类商品。照片中的品牌、型号和材质仍需核对。" if zh else
-            "Photo-based comparison. The photo gives us a product type. Brand, model and material still need a product record or label.")}
     clock = boundary(report.get("checkedAt"))
     state = report.get("investmentContext") or {}
     rows = [row for group in report.get("sections", []) for row in group.get("items", [])]
@@ -843,6 +839,15 @@ def product_overview(report, product, zh):
         return next((row for row in rows if row.get("priceRole") == role and row.get("status") == status
                      and row.get("value") and row.get("recordUrl") and row.get("recordLocator")
                      and clock and fresh(row, clock)), None)
+
+    if product.get("kind")=="photo category":
+        if (match := finding("merchant-photo-candidate-ask", "sourced")) and match.get("variant"):
+            assessment = (f"可能匹配：{match['variant']}。商家公布标价 {match['value']}，照片中的具体型号仍需核对。" if zh else
+                          f"Possible catalog match: {match['variant']}. The store lists {match['value']}. The photo leaves the exact variant open.")
+            return {**overview, "assessment":assessment, "recordUrl":match["recordUrl"], "sourceName":match.get("sourceName")}
+        return {**overview, "assessment": (
+            "根据照片识别到的商品类型研究同类商品。照片中的品牌、型号和材质仍需核对。" if zh else
+            "Photo-based comparison. The photo gives us a product type. Brand, model and material still need a product record or label.")}
 
     def with_source(row, assessment):
         return {**overview, "assessment": assessment, "recordUrl": row["recordUrl"], "sourceName": row.get("sourceName")}

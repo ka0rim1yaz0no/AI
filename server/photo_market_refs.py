@@ -1,6 +1,7 @@
 """Reopen public catalog references for tentative photo identities and comparable items."""
 
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
@@ -137,6 +138,39 @@ def checked_tribal_snapshot(as_of):
     ]
 
 
+def tribal_delivery(offer, as_of):
+    """Read the store’s Western US rate for one cap on its own policy page."""
+    from evidence_prices import WEB_ERRORS, fact
+    from sources import Page, now, read_public
+
+    def same_policy(url):
+        if url != TRIBAL_POLICY:
+            raise SourceError("The seller redirected away from its shipping policy.")
+
+    try:
+        _, html = read_public(TRIBAL_POLICY, guard=same_policy, until=time.monotonic()+3, limit=1_000_000)
+    except WEB_ERRORS:
+        return next((row for row in checked_tribal_snapshot(as_of) if row["priceRole"] == CANDIDATE_DELIVERY), None)
+    page = Page()
+    page.feed(html)
+    body = " ".join(" ".join(page.parts).split())
+    region = re.search(r"\bWestern USA\b(.*?)\bEastern USA\b", body, re.I)
+    if not region or not re.search(r"\bAll prices in US Dollars\b", body, re.I) or "OREGON" not in region[1].upper():
+        return None
+    base = re.search(r"\bCaps:\s*\$([0-9]+(?:\.[0-9]{1,2})?)\s*\+\s*\$[\d.]+\s*for each additional item", region[1], re.I)
+    threshold = re.search(r"Free Shipping on USA orders \$([\d.]+) or greater", region[1], re.I)
+    price = amount_key(offer.get("amount"))
+    minimum = amount_key(threshold[1]) if threshold else None
+    if not base or not minimum or not price or offer.get("currency") != "USD":
+        return None
+    amount = amount_key(base[1]) if price < minimum else amount_key(0)
+    return fact("Photo candidate U.S. retail delivery", f"USD {amount:.2f}", TRIBAL_POLICY,
+                "Shipping Information › Western USA (includes Oregon) › Caps", now(), CANDIDATE_DELIVERY,
+                f"Published first-cap retail shipping to Western USA. Free on eligible orders of USD {minimum:.2f} or more.",
+                amount=str(amount), unit="delivery for 1 cap", currency="USD", country="US", quantity=1,
+                variant=offer["variant"], displayOnly=True)
+
+
 def observations(subject, direction, discover, as_of):
     """Look for the hypothesized style and a candidate from an independent public storefront."""
     from evidence_prices import WEB_ERRORS, checked, comparable_terms, merchant_host, merchant_url
@@ -183,6 +217,9 @@ def observations(subject, direction, discover, as_of):
 
         if known:
             if rows := inspect(known, title_check):
+                if known == TRIBAL and rows[0].get("availabilityStatus") == "reported-available":
+                    if rate := tribal_delivery(rows[0], as_of):
+                        rows.append(rate)
                 return rows, attempts
             if known == TRIBAL:
                 denied = any(item["status"] in ("blocked", "unavailable") for item in attempts)

@@ -38,6 +38,19 @@ class PhotoMarketplaceReferences(unittest.TestCase):
             rows, _ = photos.observations(SUBJECT, "CN_US", lambda *_a, **_k: [], STAMP)
         self.assertEqual(rows, [result])
 
+    def test_shipping_uses_the_western_us_policy_even_when_other_regions_differ(self):
+        policy = """<title>Shipping policy</title><p>All prices in US Dollars.</p>
+        <h4>Western USA</h4><p>OREGON, WASHINGTON</p><p>Free Shipping on USA orders $100.00 or greater</p>
+        <p>Caps: $7 + $2 for each additional item</p><h4>Eastern USA</h4>
+        <p>Caps: $8 + $2 for each additional item</p><h4>Canada</h4><p>Caps: $25 + $2 for each additional item</p>"""
+        offer = {"variant":"Test cap", "amount":"45.00", "currency":"USD"}
+        with patch("sources.read_public", return_value=(photos.TRIBAL_POLICY, policy)):
+            delivery = photos.tribal_delivery(offer, STAMP)
+            free = photos.tribal_delivery({**offer, "amount":"100.00"}, STAMP)
+        self.assertEqual((delivery["value"], delivery["country"], delivery["recordUrl"]), ("USD 7.00", "US", photos.TRIBAL_POLICY))
+        self.assertEqual(free["value"], "USD 0.00")
+        self.assertFalse(delivery["useForCost"])
+
     def test_white_geometric_star_looks_up_a_possible_catalog_match_without_claiming_brand(self):
         photo = {"name":"hat", "kind":"photo category",
                  "photoIdentification":{"name":"hat", "candidates":[], "mark":"white star"}}
