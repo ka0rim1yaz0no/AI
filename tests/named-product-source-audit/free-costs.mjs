@@ -56,6 +56,9 @@ async function check({ name, reverse }) {
       await expect(table.getByText(offer.value, { exact: true }).first()).toBeVisible()
       assert.equal(figures.some(row => row.priceRole === 'china-us-origin-surcharge-scenario'), false)
     }
+    if (name === 'Allagash White 6-Pack' || name === 'Smirnoff Vodka 750 mL') {
+      assert.equal(figures.some(row => /carrier-|USPS published small-parcel/.test(row.shippingRole || row.label)), false)
+    }
     if (name === 'Pololu 2133') {
       assert.ok(subtotal?.calculationInputs.length >= 2)
       const landed = table.getByRole('row', { name: /^Landed cost/ })

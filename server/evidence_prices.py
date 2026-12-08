@@ -616,7 +616,12 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
                                      " This listing is a specific example within the requested category."}
                                     for row in site_observations(report,item.get("sku") or title,clock))
             continue
-        prices.extend(site_observations(report,item.get("sku") or item["name"],clock))
+        catalog={}
+        if len(gtins)==1 and None not in gtins:
+            catalog["gtin"]=next(iter(gtins))
+        if len(brands)==1 and len(codes)==1:
+            catalog.update(brand=next(iter(brands)),mpn=next(iter(codes)))
+        prices.extend({**row,**catalog} for row in site_observations(report,item.get("sku") or item["name"],clock))
         offer_page=product_url(item.get("productUrl"))
         exact_title=identity(name) in {identity(item["name"]),*(identity(brand+" "+item["name"]) for brand in brands),
                                       *(identity(brand+" "+code) for brand in brands for code in codes)}

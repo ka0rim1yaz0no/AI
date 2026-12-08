@@ -24,7 +24,7 @@ class PublishedDeliveredOffers(unittest.TestCase):
                     "shippingDestination":{"@type":"DefinedRegion","addressCountry":target,"postalCode":"200001" if target=="CN" else "90012"},
                     "eligibleQuantity":{"@type":"QuantitativeValue","value":1,"unitCode":"C62"},
                     "description":TERMS, **updates}
-        product = {"@type":"Product","name":NAME,"sku":"LM-01","url":URL,
+        product = {"@type":"Product","name":NAME,"sku":"LM-01","gtin12":"036000291452","url":URL,
                    "offers":{"@type":"Offer","price":"14.25","priceCurrency":currency,
                              "availability":"https://schema.org/InStock","shippingDetails":shipping}}
         pages={SHOP+"/robots.txt":"User-agent: *\nAllow: /",
@@ -49,13 +49,14 @@ class PublishedDeliveredOffers(unittest.TestCase):
                 resale={"label":"Independent retail listing","priceRole":"merchant-retail-ask","status":"sourced",
                         "recordUrl":"https://independent.example/products/larch-mug","recordLocator":"offers.price",
                         "variant":NAME,"currency":currency,"value":currency+" 16.00","country":country,"unit":"listed offer",
-                        "checkedAt":now(),"observationDate":now()[:10]}
+                        "checkedAt":now(),"observationDate":now()[:10],"gtin":delivered["gtin"]}
                 report={"direction":direction,"checkedAt":now(),"economicInputs":{"quantity":1},
                         "sections":[{"items":[*rows,resale]}]}
                 add_delivered_spread(report)
                 spread=report["sections"][-1]["items"][0]
                 self.assertEqual((spread["priceRole"],spread["value"]),(SPREAD,currency+" -2.75"))
-                for different in ({**resale,"variant":NAME+" replacement lid"},{**resale,"recordUrl":URL}):
+                for different in ({**resale,"variant":NAME+" replacement lid"},{**resale,"recordUrl":URL},
+                                  {**resale,"gtin":"0021299044430"},{**resale,"packQuantity":6}):
                     report["sections"]=[{"items":[*rows,different]}]
                     add_delivered_spread(report)
                     self.assertEqual(len(report["sections"]),1)

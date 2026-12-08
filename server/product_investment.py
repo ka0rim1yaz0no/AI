@@ -1073,7 +1073,10 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     report=add_cost_checks(report,payload)
     has_delivery=any(row.get("priceRole")=="exact-international-freight"
                      for section in report["sections"] for row in section["items"])
-    if not postage and not has_delivery and q == 1 and "freight" not in fields:
+    from county_sales import eligible as beverage_pack
+
+    beverage=beverage_pack(name) or any(row.get("priceRole","").startswith("county-") for row in dossier.get("facts",[]))
+    if not postage and not has_delivery and not beverage and q == 1 and "freight" not in fields:
         from postal_rates import lookup_usps_benchmark
         from sf_rates import lookup_sf_benchmark
 

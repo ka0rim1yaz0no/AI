@@ -80,6 +80,7 @@ def bind_delivery(records, direction):
         total = value + amount
         offered = {**freight, "value": cash(currency, total), "amount": str(total), "status": "calculated",
                    "unit": currency + " per delivered order", "route": direction, "conditional": True,
+                   **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity") if price.get(key)},
                    "formula": f"{cash(currency, value)} goods + {cash(currency, amount)} delivery = {cash(currency, total)}"}
         if (not locality or not DDP.search(terms) or not SELLER_PAID.search(description)
                 or BUYER_EXCEPTION.search(terms + " " + description)):
@@ -119,6 +120,7 @@ def add_delivered_spread(report):
         trades = [offer for row in rows
                   if row.get("priceRole") == "merchant-retail-ask" and row.get("variant") == cost["variant"]
                   and row.get("recordUrl") != cost.get("recordUrl")
+                  and same_catalog_item(cost, row)
                   and (offer := market_offer(row, rows, currency, {market}, as_of))]
         if not trades:
             continue
@@ -134,3 +136,12 @@ def add_delivered_spread(report):
         report["sections"].append({"title": "Published delivered offer and resale scenario", "items": [spread]})
         break
     return report
+
+
+def same_catalog_item(cost, resale):
+    if (cost.get("packQuantity") or 1) != (resale.get("packQuantity") or 1):
+        return False
+    if cost.get("gtin") and resale.get("gtin"):
+        return cost["gtin"] == resale["gtin"]
+    return all(cost.get(key) and str(cost[key]).strip().casefold() == str(resale.get(key)).strip().casefold()
+               for key in ("brand", "mpn"))
