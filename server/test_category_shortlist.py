@@ -19,6 +19,8 @@ class CategoryShortlistTests(unittest.TestCase):
             self.assertTrue(row["reason"])
         self.assertEqual(result["economicInputs"], {})
         self.assertIsNone(result["investmentContext"]["selected"])
+        self.assertEqual(result["categoryShortlist"]["recommendedIndex"], 0)
+        self.assertTrue(result["answer"].startswith("Start with " + choices[0]["name"]))
 
     def test_no_price_redating(self):
         with patch("category_shortlist.now", return_value="2026-12-09T09:00:00+00:00"):
@@ -53,8 +55,23 @@ class CategoryShortlistTests(unittest.TestCase):
 
     def test_intent_boundaries(self):
         self.assertEqual(category_for("请推荐值得投资的箱包产品"), "bags")
+        self.assertEqual(category_for("Recommend a bag before the table"), "bags")
         for query in ("how to sew a bag", "what is a bag?", "what are bags?", "What is the duty on a Prada bag?",
                       "Is this Prada bag worth investing in?", "bags trending today", "what is the top seller on ebay in bags?",
-                      "tea bags", "Baggu Medium Nylon Crescent Bag", "tote bag product 2"):
+                      "tea bags", "Baggu Medium Nylon Crescent Bag", "tote bag product 2", "Pick the first product",
+                      "Do not recommend a product", "Translate recommend a product", "Which product did we choose?",
+                      "What is an import?", "Show me how to import"):
             with self.subTest(query=query):
                 self.assertIsNone(category_for(query))
+
+    def test_open_ended_requests_give_a_concrete_recommendation_and_cross_category_options(self):
+        for query in ("Suggest a product to import", "Recommend a product before the table",
+                      "Which product should I import from China?", "Give me a product suggestion", "What should I import?",
+                      "make it will suggest a product first before giving table"):
+            with self.subTest(query=query):
+                report = analyze({"query": query, "direction": "CN_US"})
+                choices = candidate_rows(report)
+                self.assertEqual(choices[report["categoryShortlist"]["recommendedIndex"]]["sku"], "B-455")
+                self.assertEqual(len(choices), 3)
+                self.assertIn("Measuring Spoons", [row["name"] for row in choices])
+                self.assertEqual(report["economicInputs"], {})

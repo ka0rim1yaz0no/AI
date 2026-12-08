@@ -83,8 +83,14 @@ for _label, (_, en, zh) in MORE_FAMILIES.items():
     ALIASES[_label] = tuple({_label, en, zh})
 
 EXCLUDE = re.compile(r"\b(?:top\s*\d*|trending|rank\w*|best[- ]sell\w*|most[- ](?:bought|sold)|today|newest|latest|released?|ebay|taobao|tmall|jd|amazon|duty|tax|freight|shipping|sew|repair)\b|热销|排名|销量|最新|关税|怎么做")
-REQUEST_WORDS = frozenset("a the an is it its what's what which are would be you i we my me us can could please show tell give suggest recommend recommendations shortlist list ideas some good best better most promising opportunities worth investing investment invest in into on to for of with from and or products product goods items item type types start business stock sell selling sales resell reselling resale import importing as at category categories sector looking considering consider should choose buy source sourcing china mainland usa america united states chinese american dollars dollar cny rmb usd budget have under up profitable profit margin target percent market options find that that's do make money more like much return how quantity order units pieces".split())
+REQUEST_WORDS = frozenset("a the an is it its what's what which are would will be you u i we my me us can could please show tell give suggest suggestion recommend recommendation recommendations propose pick shortlist list idea ideas something some one first good best better most promising opportunities worth investing investment invest in into on to for of with from and or products product goods items item type types start business stock sell selling sales resell reselling resale import importing as at category categories sector looking considering consider should choose buy source sourcing china mainland usa america united states chinese american dollars dollar cny rmb usd budget have under up profitable profit margin target percent market options find that that's do make money more like much return how quantity order units pieces".split())
 INTENT = re.compile(r"\b(?:suggest|recommend\w*|shortlist|ideas?|list|worth|invest\w*|which|what|sell\w*|resell\w*|import\w*|source|sourcing|options|promising)\b|值得|投资|推荐|选品|进口|卖什么")
+TABLE_SUFFIX = re.compile(r"\s+(?:first\s+)?before\s+(?:(?:giving|showing|displaying)\s+(?:me\s+)?)?(?:(?:the|a)\s+)?(?:(?:data|cost)\s+)?table[.?!]*$")
+TABLE_REQUEST = re.compile(r"(?:\s*[,;]\s*|\s+)(?:and\s+(?:then\s+)?|then\s+)(?:show|give|open|display)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:data|cost)\s+)?table[.?!]*$")
+PICK_WORD = re.compile(r"\b(?:suggest|suggestion|recommend|recommendation|recommendations|propose|pick|shortlist|ideas?)\b")
+PRODUCT_WORD = re.compile(r"\b(?:products?|items?|goods|something)\b")
+OPEN_TRADE_QUERY = re.compile(r"\b(?:what|which|give me|show me)\b.*\b(?:import(?:ing)?|resell(?:ing)?|invest(?:ing)?|sell(?:ing)?)\b")
+REFERENCED_PRODUCT = re.compile(r"\b(?:my|our|this|that|the same|selected|first)\s+(?:product|item)\b|\bfrom the shortlist\b")
 ZH_DISCOURSE = re.compile(r"有哪些|哪几款|哪种|哪些|哪个|有没有|值得|投资|推荐|选品|产品|商品|品类|类目|类别|种类|进口|出口|销售|适合|美国|中国|从|到|请问|请|你|我|给|帮|做|的|有什么|有什么|什么|吗|呢|卖|可以|考虑|几个|几款")
 
 
@@ -92,6 +98,7 @@ def category_for(query):
     raw = normalized(query)
     if len(raw) > 275 or EXCLUDE.search(raw) or re.fullmatch(r"(?:what(?:'s| is)|what are|define|explain)\s+(?:a |an |the )?[\w -]+[?!.]*", raw) and not re.search(r"\b(?:worth|sell|invest|good|promising|import|options|ideas)\w*\b", raw):
         return None
+    raw = TABLE_SUFFIX.sub("", TABLE_REQUEST.sub("", raw))
     raw = re.sub(r"(?<!\w)(?:us\$|usd|cny|rmb|[$¥])\s*\d[\d,.]*|\b\d+(?:\.\d+)?\s*%", " ", raw)
     raw = re.sub(r"\b\d+\s+(?=units?\b|pieces?\b)|\bquantity\s*[:=]?\s*\d+\b", " ", raw)
     clean = " ".join(re.findall(r"[\w']+", raw))
@@ -108,6 +115,11 @@ def category_for(query):
             residual = ZH_DISCOURSE.sub("", remainder).split()
             if INTENT.search(clean) and all(word in REQUEST_WORDS for word in residual):
                 return label
+    if all(word in REQUEST_WORDS for word in clean.split()) and not REFERENCED_PRODUCT.search(clean):
+        product_scope = PRODUCT_WORD.search(clean)
+        trade_scope = product_scope or re.search(r"\b(?:what to|(?:should|can|could|would) (?:i|we))\b", clean)
+        if (PICK_WORD.search(clean) and product_scope) or (OPEN_TRADE_QUERY.search(clean) and trade_scope):
+            return "general"
     return None
 
 
@@ -164,7 +176,7 @@ def family_types(root):
 
 
 def analyze(payload):
-    from product_investment import destination_for, field_matches
+    from product_investment import analyze as estimate_product, destination_for, field_matches
 
     query = payload.get("query", "")
     label = category_for(query)
@@ -174,14 +186,20 @@ def analyze(payload):
     chat_direction = payload.get("direction") or "CN_US"
     destination = destination_for(query, "China" if chat_direction == "US_CN" else "USA")
     direction = "US_CN" if destination == "China" else "CN_US"
-    if label in ("bags", "backpacks", "handbags"):
+    if label == "general":
+        # Start from an identified listing. The others are specific sourcing types from different departments.
+        candidates = [bag_seller("B-455", stamp)] if direction == "CN_US" else us_bags()[:1]
+        entries = entries_by_id()
+        for department in ("kitchen", "tools"):
+            key, reason = PICKS[department][0]
+            if key in entries:
+                candidates.append(taxonomy_candidate(entries[key], reason))
+    elif label in ("bags", "backpacks", "handbags"):
         models = {"bags": ("B-455", "B-76", "B-171"), "backpacks": ("B-455", "B-440"), "handbags": ("B-76", "B-171")}
         if direction == "CN_US":
             candidates = [bag_seller(model, stamp) for model in models[label]]
-            lead = "Start with the " + candidates[0]["name"] + ". Its seller offers single pieces from Guangzhou, so you can price a one-unit trial. The options below serve different buyers."
         elif label == "bags":
             candidates = us_bags()
-            lead = "Compare these two named bags in the US retail market before choosing an export product. Both have an exact manufacturer identifier."
         else:
             entries = catalog_index()
             # A retail reference must fit both the requested direction and the bag subtype.
@@ -190,26 +208,33 @@ def analyze(payload):
                 return None
             options = family_types(family["id"]) or [family]
             candidates = [taxonomy_candidate(entry, "Compare capacity, outer material and packed dimensions.") for entry in options]
-            lead = "Start by comparing these product types against offers from US suppliers."
     elif label in PICKS:
         entries = entries_by_id()
         candidates = [taxonomy_candidate(entries[key], reason) for key, reason in PICKS[label] if key in entries]
-        lead = "These product types give you specific variants to price for a trial order."
     else:
         options = family_types(MORE_FAMILIES[label][0])
         candidates = [taxonomy_candidate(entry, "Compare the exact model, material, pack size and delivery terms.") for entry in options]
-        lead = "These are specific product types to compare for a trial order."
     if not candidates:
         return None
-    answer = lead + f" To judge whether to invest, compare delivered cost with completed sales in {destination} and selling fees. Choose a product below to run that check."
+    recommended = candidates[0]
+    guidance = f"Check delivered cost against matching completed sales in {destination} and selling fees before ordering."
+    answer = f"Start with {recommended['name']}. {recommended['reason']} {guidance}"
     next_step = "Select a candidate to check delivered cost, completed sales and potential margin for its exact variant."
-    name = label.capitalize() + " to investigate"
+    name = "Products to investigate" if label == "general" else label.capitalize() + " to investigate"
     report = result({**payload, "direction": direction}, name, answer, [], stamp, next_step)
     fields = {key: value for key, value in field_matches(query).items() if key in ("quantity", "budget", "target")}
-    report.update(categoryShortlist={"label": name}, productCandidates=candidates,
+    report.update(categoryShortlist={"label": name, "recommendedIndex": 0, "guidance": guidance}, productCandidates=candidates,
                   investmentContext={"candidates": candidates, "selected": None, "destination": destination,
                                      "goal": "profit", "chatDirection": chat_direction, "fields": fields})
     report["sources"] = [{"url": c["recordUrl"], "title": c.get("sourceName", c["name"]) + " · " + c["recordLocator"],
                           "recordLocator": c["recordLocator"], "checkedAt": c["checkedAt"], "evidenceRole": "record" if c["kind"] == "record" else "guidance"}
                          for c in candidates]
+    if TABLE_REQUEST.search(normalized(query)):
+        # Apply the same explicit selection path as the recommendation button.
+        estimate = estimate_product({**payload, "query": f"Estimate import cost and profit for item 1 from the shortlist to {destination}."}, report)
+        if estimate and (overview := estimate.get("productOverview")):
+            estimate["query"] = query
+            if overview["assessment"] != recommended["reason"]:
+                overview["assessment"] = f"{recommended['reason']} {overview['assessment']}"
+            return estimate
     return report

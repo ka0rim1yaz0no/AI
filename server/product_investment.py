@@ -64,6 +64,9 @@ EARLIER_POSTAGE=re.compile(r"\b(?:published|earlier|previous|same|listed) USPS (
 ORDER_COST_FOLLOWUP=re.compile(r"^(?:(?:and|please)\s+)?(?:what about|how much (?:is|for)|show me|give me|check|estimate|what (?:are|is))\s+(?:the |its )?"
                                r"(?:import tax|tax(?:es)?|dut(?:y|ies)|customs (?:charges|fees)|(?:import )?shipping|freight|landed cost)\b",re.I)
 FOLLOWUP_CHOICE=re.compile(r"^(?:please\s+)?(?:do|run|use)\s+(?:the\s+)?same\b",re.I)
+SHOW_RECOMMENDATION_TABLE=re.compile(r"^(?:(?:please|now)\s+)?(?:show|give|open|display)(?: me)?\s+(?:the\s+)?(?:cost\s+|data\s+)?table[.?! ]*$",re.I)
+RECOMMENDED_ITEM=re.compile(r"\b(?:(?:your|the) recommendation|(?:your|the) recommended (?:product|item|one)|the product you recommended)\b",re.I)
+RECOMMENDATION_ACTION=re.compile(r"\b(?:analy[sz]e|check|choose|use|pick|estimate|calculate|cost|profit|go with)\b",re.I)
 ORDINAL_WORDS={s:i for i,row in enumerate((("first","一"),("second","二"),("third","三"),("fourth","四"),("fifth","五")),1) for s in row}
 START_COST=re.compile(r"\b(?:costs?|profits?|profitable|landed|import(?:ing)?|margins?|how much (?:i|we) could make)\b|成本|利润|进口|盈利",re.I)
 ASK_TO_START=re.compile(
@@ -621,8 +624,15 @@ def analyze(payload,previous=None):
     index=selection_index(q) if not named_products else None
     cost_ask=bool(COST_QUESTION.search(q) and not COST_INTENT.search(q))
     candidates=candidate_rows(previous)
+    shortlist=(previous or {}).get("categoryShortlist")
+    use_recommendation=(bool(shortlist) and index is None and not named_products and not REQUEST_LESSON.search(q)
+                        and (SHOW_RECOMMENDATION_TABLE.fullmatch(q) or RECOMMENDED_ITEM.search(q) and RECOMMENDATION_ACTION.search(q)))
+    if use_recommendation:
+        recommended=shortlist.get("recommendedIndex",0)
+        if type(recommended) is int and 0<=recommended<len(candidates):
+            index=recommended+1
     profit_followup=(active or candidates) and SCENARIO_PROFIT.search(q.replace("’","'")) and not REQUEST_LESSON.search(q)
-    asks=bool(cost_ask or named_products or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
+    asks=bool(cost_ask or named_products or use_recommendation or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
     category_rank=((previous or {}).get("marketplace") or {}).get("categoryRanking")
     if choice and (len(candidates)>1 and not category_rank or re.search(r"\b(?:product|item|option)\b|^(?:choose|select|pick|go with)\b",choice[0],re.I)):
         asks=True

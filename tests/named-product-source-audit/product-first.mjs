@@ -56,35 +56,46 @@ async function expectProductFirst(turn, name) {
   }))
 }
 
+async function expectRecommendation(turn, report) {
+  const recommended = report.productCandidates[report.categoryShortlist.recommendedIndex]
+  assert.ok(recommended?.name)
+  assert.equal(report.investmentContext.selected, null)
+  const heading = turn.getByRole('heading', { name: recommended.name, exact: true, level: 2 })
+  await expect(heading).toBeVisible({ timeout: 30000 })
+  await expect(turn.locator('.answer-body h2').first()).toHaveText(recommended.name)
+  await expect(turn.getByText(recommended.reason, { exact: true })).toBeVisible()
+  await expect(turn.getByRole('table', { name: 'Product data' })).toHaveCount(0)
+  return recommended
+}
+
 try {
   const results = await Promise.allSettled([
     withChat(async ({ page, ask, send, lastTurn }) => {
       const report = await ask('give me the worth it to invest in bag category')
-      assert.ok(report.categoryShortlist?.label)
       const choices = report.productCandidates
       assert.ok(choices.length >= 2)
-      assert.equal(report.investmentContext.selected, null)
       const first = lastTurn()
-      await expect(first.getByRole('table', { name: 'Product data' })).toHaveCount(0)
-      for (const { name, reason } of choices) {
-        await expect(first.getByRole('heading', { name, exact: true, level: 3 })).toBeVisible()
-        await expect(first.getByText(reason, { exact: true })).toBeVisible()
-      }
-      const selected = choices[1].name
-      const followup = await send(() => first.getByRole('button', { name: `Estimate cost and profit for ${selected}`, exact: true }).click())
+      const recommended = await expectRecommendation(first, report)
+      const alternatives = first.locator('.product-shortlist-alternatives')
+      const selected = choices.find(candidate => candidate.name !== recommended.name).name
+      const alternative = first.getByRole('button', { name: `Estimate cost and profit for ${selected}`, exact: true })
+      await expect(alternative).toBeHidden()
+      await alternatives.getByText('Other products to compare', { exact: true }).click()
+      await expect(alternative).toBeVisible()
+      const followup = await send(() => alternative.click())
       assert.equal(followup.productOverview.name, selected)
       await expectProductFirst(lastTurn(), selected)
       await page.reload()
       await expectProductFirst(lastTurn(), selected)
-      console.log(JSON.stringify({ category: report.categoryShortlist.label, choices, selected, direction: followup.direction }))
+      console.log(JSON.stringify({ category: report.categoryShortlist.label, recommended: recommended.name, selected }))
     }),
     withChat(async ({ ask, lastTurn }) => {
-      const report = await ask('Recommend products to invest in the kitchen category')
-      assert.ok(report.categoryShortlist?.label)
-      assert.ok(report.productCandidates.length >= 2)
-      await expect(lastTurn().getByRole('table', { name: 'Product data' })).toHaveCount(0)
-      await expect(lastTurn().getByRole('heading', { name: report.productCandidates[0].name, exact: true, level: 3 })).toBeVisible()
-      console.log(JSON.stringify({ category: report.categoryShortlist.label, choices: report.productCandidates.map(row => row.name) }))
+      const report = await ask('Suggest a product to import from China')
+      const recommended = await expectRecommendation(lastTurn(), report)
+      const followup = await ask('Show me the table')
+      assert.equal(followup.productOverview.name, recommended.name)
+      await expectProductFirst(lastTurn(), recommended.name)
+      console.log(JSON.stringify({ openEndedPrompt: true, recommended: recommended.name, tableAfterRequest: true }))
     }),
     withChat(async ({ ask, lastTurn }) => {
       const report = await ask('MoveArtly Wavecrest wooden whale automaton')
@@ -92,7 +103,11 @@ try {
       assert.match(name, /Wavecrest/)
       assert.ok(!report.categoryShortlist)
       await expectProductFirst(lastTurn(), name)
-      console.log(JSON.stringify({ named: name, assessment: report.productOverview.assessment }))
+      const combined = await ask('Recommend a product first and then show me the table')
+      assert.match(combined.productOverview.name, /B-455/)
+      assert.match(combined.productOverview.assessment, /laptop sleeve/)
+      await expectProductFirst(lastTurn(), combined.productOverview.name)
+      console.log(JSON.stringify({ named: name, oneTurnRecommendation: combined.productOverview.name }))
     }),
   ])
   for (const result of results) if (result.status === 'rejected') console.error(result.reason)

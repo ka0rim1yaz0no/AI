@@ -1,4 +1,4 @@
-import { ArrowUpRight, FileText, Globe2, LoaderCircle, RefreshCw } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, FileText, Globe2, LoaderCircle, RefreshCw } from 'lucide-react'
 import WebsiteEvidence from './WebsiteEvidence'
 import { EvidencePanel, chinaCheckTime, verifiedURL } from './EvidencePanel'
 import SourceQuality from './SourceQuality'
@@ -56,34 +56,62 @@ function ProductIntro({overview,direction}) {
   </header>
 }
 
+function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
+  const {candidate,index} = entry
+  const name = textValue(candidate.name)
+  const reason = textValue(candidate.reason)
+  const caution = textValue(candidate.caution)
+  const listing = verifiedURL(candidate.productUrl)
+  const observation = candidate.observedPrice
+  const priceSource = verifiedURL(observation?.recordUrl || observation?.sourceUrl) || listing
+  const price = priceSource && (textValue(observation?.value) || textValue(observation))
+  const date = textValue(observation?.observationDate || observation?.checkedAt).slice(0,10)
+  const priceLabel = /\basking price\b/i.test(textValue(observation?.conditions)) ? 'Observed asking price' : 'Observed price'
+  const showListing = listing && (!price || listing !== priceSource)
+  return <>
+    <Heading className={featured ? 'product-shortlist-lead-title' : 'product-shortlist-item-title'}>{name}</Heading>
+    {reason && <p><Inline text={reason}/></p>}
+    {price && <p className="product-shortlist-price">
+      <a href={priceSource} target="_blank" rel="noreferrer">{priceLabel} <b>{price}</b> <ArrowUpRight size={13} aria-hidden="true"/></a>
+      {date && <> · <time dateTime={date}>{date}</time></>}
+    </p>}
+    {caution && <p className="product-shortlist-note"><Inline text={caution}/></p>}
+    {(onEstimate || showListing) && <div className="product-shortlist-actions">
+      {onEstimate && <button type="button" className={featured ? 'chat-action product-shortlist-primary' : 'chat-action'}
+        disabled={busy} aria-label={`Estimate cost and profit for ${name}`} onClick={()=>onEstimate(index+1)}>
+        {featured ? 'Check landed cost and profit' : 'Estimate cost and profit'} <ArrowUpRight size={13} aria-hidden="true"/>
+      </button>}
+      {showListing && <a href={listing} target="_blank" rel="noreferrer">Open product listing <ArrowUpRight size={13} aria-hidden="true"/></a>}
+    </div>}
+  </>
+}
+
 export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
   const candidates = (report.productCandidates || []).map((candidate,index)=>({candidate,index})).filter(({candidate})=>textValue(candidate?.name))
+  const lead = candidates.find(({index})=>index === report.categoryShortlist.recommendedIndex) || candidates[0]
   const heading = textValue(report.categoryShortlist.label) || 'Product shortlist'
   const Heading = standalone ? 'h1' : 'h2'
-  const ItemHeading = standalone ? 'h2' : 'h3'
-  return <section className="product-shortlist" aria-label={heading}>
+  if (!lead) return <section className="product-shortlist" aria-label={heading}>
     <Heading>{heading}</Heading>
     {report.answer && <Answer value={report.answer}/>}
-    {candidates.length > 0 && <ul className="product-shortlist-list">
-      {candidates.map(({candidate,index})=>{
-        const listing = verifiedURL(candidate.productUrl)
-        const observation = candidate.observedPrice
-        const priceSource = verifiedURL(observation?.recordUrl || observation?.sourceUrl) || listing
-        const price = priceSource && (textValue(observation?.value) || textValue(observation))
-        const date = textValue(observation?.observationDate || observation?.checkedAt).slice(0,10)
-        const showListing = listing && (!price || listing !== priceSource)
-        return <li key={`${candidate.name}-${index}`}>
-          <ItemHeading className="product-shortlist-item-title">{candidate.name}</ItemHeading>
-          {candidate.reason && <p><Inline text={textValue(candidate.reason)}/></p>}
-          {candidate.caution && <p className="product-shortlist-note"><Inline text={textValue(candidate.caution)}/></p>}
-          {price && <p className="product-shortlist-price"><a href={priceSource} target="_blank" rel="noreferrer">Observed price <b>{price}</b> <ArrowUpRight size={13} aria-hidden="true"/></a>{date && <> · <time dateTime={date}>{date}</time></>}</p>}
-          {(onEstimate || showListing) && <div className="product-shortlist-actions">
-            {onEstimate && <button type="button" className="chat-action" disabled={busy} aria-label={`Estimate cost and profit for ${candidate.name}`} onClick={()=>onEstimate(index+1)}>Estimate cost and profit <ArrowUpRight size={13} aria-hidden="true"/></button>}
-            {showListing && <a href={listing} target="_blank" rel="noreferrer">Open product listing <ArrowUpRight size={13} aria-hidden="true"/></a>}
-          </div>}
-        </li>
-      })}
-    </ul>}
+  </section>
+
+  const alternatives = candidates.filter(({index})=>index !== lead.index)
+  const ItemHeading = standalone ? 'h2' : 'h3'
+  const guidance = textValue(report.categoryShortlist.guidance)
+  return <section className="product-shortlist" aria-label="Product recommendation">
+    <article className="product-shortlist-lead">
+      <ShortlistProduct entry={lead} Heading={Heading} onEstimate={onEstimate} busy={busy} featured/>
+    </article>
+    {alternatives.length > 0 && <details className="product-shortlist-alternatives">
+      <summary>Other products to compare <ChevronDown size={15} aria-hidden="true"/></summary>
+      <ul className="product-shortlist-list">
+        {alternatives.map(entry=><li key={entry.index}>
+          <ShortlistProduct entry={entry} Heading={ItemHeading} onEstimate={onEstimate} busy={busy}/>
+        </li>)}
+      </ul>
+    </details>}
+    {guidance && <Answer value={guidance}/>}
   </section>
 }
 
