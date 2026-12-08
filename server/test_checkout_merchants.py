@@ -14,7 +14,8 @@ TEST_LIFE_POLICY = """<h2>For United States customers:</h2><h3>For China direct 
 TEST_MOVE_DETAIL = """<p>Shopping from United States, prices in USD.</p><h1>Wavecrest</h1>
 <p>Christmas Sale 2026 ends Fri, Dec 25</p><p>Christmas Sale price <b>$140.80</b> Was <s>$160</s></p>
 <button>Add to cart · $140.80</button><p>Shipping was $28.08 now $7.95</p>
-<b>Christmas Sale price · until Dec 25</b><p>Made in our partner workshop in China.</p>"""
+<b>Christmas Sale price · until Dec 25</b><p>Made in our partner workshop.</p>
+<p>MoveArtly is the automata line from 9spaceX.</p>"""
 TEST_MOVE_POLICY = """<p>Standard US shipping is $7.95 per order.</p>
 <p><strong>Duties:</strong> to US addresses, import duties and customs fees are prepaid (DDP), so nothing is charged at your door.
 To Canada, tax may be due on delivery.</p>"""
@@ -113,4 +114,6 @@ class MerchantOffers(unittest.TestCase):
                     merchant.fetch_record(target, 9_999_999_999)
         read.assert_called_once()
         self.assertEqual(read.call_args.kwargs["user_agent"], "Agent/AISSISTLY")
+        self.assertTrue(read.call_args.kwargs["json_data"])
+        self.assertIn("text/javascript", read.call_args.kwargs["json_media_types"])
         self.assertEqual(merchant._retry_delay("720"), 720)

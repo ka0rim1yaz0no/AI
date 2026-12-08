@@ -111,7 +111,7 @@ def clipped(text, length):
 
 def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_000, until=None,
                 on_bytes=None, on_headers=None, socket_timeout=5, csv_data=False, pdf_data=False,
-                user_agent="AISSISTLY/1.0 (local product research)"):
+                user_agent="AISSISTLY/1.0 (local product research)", json_media_types=()):
     """Resolve each hop once and connect to the validated address; preserve TLS SNI."""
     for _ in range(redirects + 1):
         if guard:
@@ -164,7 +164,8 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
                                and mime == "application/octet-stream" and res.headers.get_filename()=="htsdata.json")
             if pdf_data and mime != "application/pdf":
                 raise SourceError("The publisher did not return a PDF.")
-            if not pdf_data and mime not in ("text/html", "application/xhtml+xml", "text/plain", "text/xml", "application/xml", "application/rss+xml", "application/atom+xml") and not (json_data and mime == "application/json") and not (csv_data and mime == "text/csv") and not json_attachment:
+            json_response = json_data and (mime == "application/json" or mime in json_media_types)
+            if not pdf_data and mime not in ("text/html", "application/xhtml+xml", "text/plain", "text/xml", "application/xml", "application/rss+xml", "application/atom+xml") and not json_response and not (csv_data and mime == "text/csv") and not json_attachment:
                 raise SourceError("This source requires a text or HTML version.")
             deadline = min(time.monotonic() + 8,until if until is not None else float("inf"))
             raw = bytearray()

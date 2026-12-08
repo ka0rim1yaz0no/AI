@@ -147,9 +147,11 @@ def _move_delivery(price, detail, policy, origin, terms, stamp, query):
     _, policy_text = _page_text(policy)
     _, origin_text = _page_text(origin)
     _, terms_text = _page_text(terms)
+    partner_item = ("Made in our partner workshop in China" in detail or
+                    "Made in our partner workshop." in detail and "MoveArtly is the automata line from 9spaceX" in detail)
     if (MOVE_DESTINATION not in detail or MOVE_COVERAGE not in policy_text
             or "ships under our Shipping Policy" not in origin_text or "partner workshops in China" not in origin_text
-            or "Made in our partner workshop in China" not in detail
+            or not partner_item
             or re.search(r"\b(?:Alaska|Hawaii|Puerto Rico|APO|FPO|DPO|P\.?O\.? box)\b", query, re.I)):
         raise SourceError("The exact merchandise and domestic address scope were not supported for this import option.")
     if ("These policies are part of these terms:" not in terms_text or
@@ -191,8 +193,11 @@ def fetch_record(url, deadline, *, robots=None):
         pace(f"https://{host}", max(.4, robots.delay if robots else .4), deadline)
 
     try:
-        return read_public(url, guard=guard, limit=1_800_000, until=deadline, json_data=url.endswith(".js"),
-                           user_agent=USER_AGENT)[1]
+        catalog_json = url.endswith(".js")
+        # Shopify's documented catalog endpoint can label its JSON as JavaScript.
+        # The caller still requires a plain JSON object and never executes the body.
+        return read_public(url, guard=guard, limit=1_800_000, until=deadline, json_data=catalog_json,
+                           user_agent=USER_AGENT, json_media_types=("text/javascript", "application/javascript") if catalog_json else ())[1]
     except SourceHTTPError as exc:
         if exc.status == 429:
             _backoff[host] = time.monotonic() + _retry_delay(exc.retry_after)
