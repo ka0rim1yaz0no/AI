@@ -53,12 +53,14 @@ def add_published_costs(report):
             if state.get("goal") != "landed-cost":
                 thresholds = []
                 for row in delivered_offers:
-                    if row["priceRole"] != "merchant-delivered-landed-cost":
-                        continue
-                    thresholds.append({**row, "label": DELIVERED_MINIMUM, "priceRole": "published-cost-resale-floor",
-                                       "unit": row["currency"] + " per unit sold", "displayOnly": True, "useForCost": False,
-                                       "formula": f"{row['value']} delivered purchase ÷ 1 unit sold = {row['value']} per unit",
-                                       "conditions": row["conditions"] + " This is the minimum resale before selling fees, outbound fulfillment and any local sales tax."})
+                    landed = row["priceRole"] == "merchant-delivered-landed-cost"
+                    label = DELIVERED_MINIMUM if landed else MINIMUM
+                    expenses = "selling fees, outbound fulfillment and any local sales tax" if landed else (
+                        "any buyer-paid import charges, local sales tax and selling expenses")
+                    thresholds.append({**row, "label": label, "priceRole": "published-cost-resale-floor",
+                                       "unit": row["currency"] + " per order unit sold", "displayOnly": True, "useForCost": False,
+                                       "formula": f"{row['value']} ÷ 1 order unit sold = {row['value']} per order unit",
+                                       "conditions": f"{row['conditions']} This is the minimum resale before {expenses}."})
                 if thresholds:
                     sections.append({"title": "Delivered purchase and resale threshold", "items": thresholds})
             return report

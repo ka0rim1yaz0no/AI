@@ -32,7 +32,10 @@ class AutomaticEconomicsTests(unittest.TestCase):
         self.assertIn("before selling fees", threshold["conditions"])
         self.assertEqual(case["economicInputs"], {"quantity": 1})
         before_import = {**cost, "priceRole": "merchant-price-and-international-delivery"}
-        for other in (report("CN_US", before_import), report("US_CN", cost), report("CN_US", cost, quantity=2)):
+        partial, = add_published_costs(report("CN_US", before_import))["sections"][-1]["items"]
+        self.assertEqual(partial["label"], MINIMUM)
+        self.assertIn("any buyer-paid import charges", partial["conditions"])
+        for other in (report("US_CN", cost), report("CN_US", cost, quantity=2)):
             self.assertEqual(len(add_published_costs(other)["sections"]), 1)
 
     def test_published_parcel_is_conditional_and_keeps_both_exact_sources(self):

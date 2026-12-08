@@ -779,27 +779,42 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if os.getenv("AISSISTLY_OFFLINE","").lower() in {"1","true","yes"} or abs((clock-datetime.now(timezone.utc)).total_seconds())>300:
         return dossier
 
-    def merchant_task(url):
-        return urlsplit(url).hostname,url,"merchant",lambda:(destination_observations(merchant_record(url,name,direction),direction),[])
-
-    from checkout_merchants import eligible as checkout_eligible, lookup_public_merchant_offer
+    from checkout_merchants import eligible as checkout_eligible, lookup_public_merchant_offer, publisher_host
     from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
 
-    def checkout_records():
-        offer = lookup_public_merchant_offer(checkout_subject, direction, as_of=stamp, order_text=order_text) or {}
+    def checkout_records(candidate, *, discovered=False):
+        offer = lookup_public_merchant_offer(candidate, direction, as_of=stamp, order_text=order_text) or {}
         records = offer.get("rows", [])
+        attempts = offer.get("attempts", [])
+        if discovered and not any(row.get("priceRole") == "merchant-retail-ask" and
+                (identity(row.get("sku")) == identity(name) or acceptable_model(name, row["variant"])) for row in records):
+            return [], attempts
         delivery = bind_delivery(records, direction)
         prices = [{**row, "crossBorderOffer": True, "displayOnly": True, "useForCost": False}
                   for row in records if row.get("priceRole") == "merchant-retail-ask"]
-        return [*prices, *delivery], offer.get("attempts", [])
+        return [*prices, *delivery], attempts
+
+    def merchant_task(url):
+        def read():
+            if checkout_eligible(url, direction):
+                return checkout_records(url, discovered=True)
+            return destination_observations(merchant_record(url, name, direction), direction), []
+
+        return urlsplit(url).hostname, url, "merchant", read
 
     deadline=time.monotonic()+9
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
+    from oshpark_shipping import PRODUCT as OSHPARK_PROJECT, eligible as oshpark_eligible, observations as oshpark_observations
+
+    if oshpark_eligible(name, direction):
+        tasks.insert(0, ("OSH Park fabrication and shipping", OSHPARK_PROJECT, "merchant",
+                         lambda: oshpark_observations(name, direction, as_of=stamp)))
     checkout_subject = next((candidate for candidate in original_product_urls(previous, name)
                              if checkout_eligible(candidate, direction)), name)
-    if checkout_eligible(checkout_subject, direction):
-        tasks.insert(0, ("Published seller delivery", None, "merchant", checkout_records))
+    checkout_host = publisher_host(checkout_subject, direction)
+    if checkout_host:
+        tasks.insert(0, ("Published seller delivery", None, "merchant", lambda: checkout_records(checkout_subject)))
     import hardware_supply
     hardware=hardware_supply.eligible(name)
     if hardware:
@@ -818,6 +833,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
     if term:=sales_search_identity(subject):
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
+        if checkout_host:
+            primary_hosts=(*primary_hosts, checkout_host)
         tasks.append(("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts)))
         from woo_products import observations as woo_observations, stores as woo_stores
         buyer_market="US" if direction=="CN_US" else "CN"
@@ -833,7 +850,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     scanned=previous.get("websiteScan") or {}
     scanned_urls={product_url(page.get("url")) for page in scanned.get("pages",[])
                   if (checked_at:=boundary(page.get("checkedAt"))) and 0<=(clock-checked_at).total_seconds()<=86400}
-    tasks.extend(merchant_task(url) for url in links[:2] if refresh or product_url(url) not in scanned_urls)
+    tasks.extend(merchant_task(url) for url in links[:2] if urlsplit(url).hostname != checkout_host
+                 and (refresh or product_url(url) not in scanned_urls))
     from ebay_auto import configured as browse_configured
     if direction=="CN_US" and browse_configured() and merchant_search_identity(name):
         tasks.append(("eBay Browse listings",EBAY,"facts",lambda:browse_offers(name)))
@@ -958,7 +976,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         def task(url):
             return urlsplit(url).hostname,url,"facts",lambda:offer_rows(url)
 
-        return search_merchants("US_CN",task,{"china-seller-ask"},china_sellers=True)
+        return search_merchants("US_CN",task,{"china-seller-ask"},excluded=(checkout_host,) if checkout_host else (),china_sellers=True)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         for key,rows,attempts in pool.map(probe,tasks):

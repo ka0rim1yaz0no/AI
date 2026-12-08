@@ -79,6 +79,11 @@ def eligible(name, direction):
     return _candidate(name, direction) is not None
 
 
+def publisher_host(name, direction):
+    candidate = _candidate(name, direction)
+    return urlsplit(candidate[1]).hostname if candidate else ""
+
+
 def _page_text(html):
     page = Page()
     page.feed(html)
@@ -275,7 +280,8 @@ def lookup_public_merchant_offer(query, direction, variant=None, *, as_of=None, 
     identity = {"sourceName": merchant, "seller": merchant, "currency": "USD", "checkedAt": stamp,
                 "observationDate": stamp[:10], "variant": variant_name, "sku": sku, "variantId": str(variant_id),
                 "quantity": 1, "packQuantity": 1, "country": "US", "shipsFromCountry": "CN", "status": "sourced",
-                "destinationRegion": locality, "offerRecordUrl": product_url, "expiresAt": expiry}
+                "shippingOrigin": "China", "destinationRegion": locality, "offerRecordUrl": product_url,
+                "expiresAt": expiry}
     if life:
         identity["fulfillmentOriginUrl"] = LIFE_ORIGIN
     result["rows"] = [
