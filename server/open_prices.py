@@ -108,7 +108,13 @@ def open_json(path, deadline, **params):
     url = API + path
     if params:
         url += "?" + urlencode(params)
-    final_url, body = read_public(url, redirects=0, json_data=True, until=deadline, limit=192_000, socket_timeout=6.5)
+    for attempt in range(2):
+        try:
+            final_url, body = read_public(url, redirects=0, json_data=True, until=deadline, limit=192_000, socket_timeout=4)
+            break
+        except TimeoutError:
+            if attempt or deadline - time.monotonic() < 1:
+                raise
     if final_url != url:
         raise SourceError("Open Prices changed the evidence endpoint.")
     result = json.loads(body, parse_float=Decimal)
@@ -297,7 +303,7 @@ def observations(subject, direction, as_of=None):
     pack = packages(given_pack[1]) if given_pack else frozenset()
     if given_pack:
         name = name[:given_pack.start()].rstrip(" ,-")
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 12
     stamp = now()
     rows = []
     try:

@@ -1,5 +1,6 @@
 import copy
 import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -47,6 +48,12 @@ class OpenPrices(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"AISSISTLY_OFFLINE": "0"}))
         self.enterContext(patch.object(open_prices, "now", return_value=STAMP))
+
+    def test_transient_timeout_reopens_the_same_public_record(self):
+        url = open_prices.API + "/prices/372590"
+        with patch.object(open_prices, "read_public", side_effect=[TimeoutError("timed out"), (url, '{"id":372590}')]) as fetch:
+            self.assertEqual(open_prices.open_json("/prices/372590", time.monotonic() + 10), {"id":372590})
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [url, url])
 
     def test_exact_barcode_receipt_and_package_from_name(self):
         with patch.object(open_prices, "open_json", side_effect=responses([product()], [receipt()])) as opened:
