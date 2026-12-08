@@ -3,7 +3,7 @@ import WebsiteEvidence from './WebsiteEvidence'
 import SourceQuality from './SourceQuality'
 import ProductDataTable from './ProductDataTable'
 import ImportDecision from './ImportDecision'
-import {legacyCategoryPlaceholder, ProductShortlist, ProductSourceLink, selectedProductOverview} from './Conversation'
+import {legacyCategoryPlaceholder, ProductComparison, ProductShortlist, ProductSourceLink, selectedProductOverview} from './Conversation'
 import OfferComparison from './OfferComparison'
 import CompetitorAnalysis from './CompetitorAnalysis'
 import SupplierRequest from './SupplierRequest'
@@ -176,6 +176,13 @@ function exportReport(report,decision) {
 export default function Report({report,direction='CN_US',onChange,onSave,onRefresh,onCalculator,onEstimate,busy}) {
   const [editing,setEditing]=useState('');
   if (!report) return <div className="ec-empty"><FileSearch/><h2>Product report</h2><p>Research a product in Chat to open its report.</p></div>;
+  if (report.productReports) return <article className="ec-page ec-report">
+    <header className="ec-head"><div><div className="ec-imprint">AI/SSISTLY <span>Product report</span></div><h1>{report.title}</h1></div>
+      <div className="ec-actions">{onSave && <button className="ec-primary" onClick={()=>onSave(report)}><Save size={16}/>Save report</button>}
+        {onRefresh && <button disabled={busy} onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}</div>
+    </header>
+    <ProductComparison reports={report.productReports}/>
+  </article>;
   const legacyCategory = legacyCategoryPlaceholder(report);
   if (report.categoryShortlist || legacyCategory) return <article className="ec-page ec-report">
     <div className="ec-imprint">AI/SSISTLY <span>Product shortlist</span></div>
@@ -191,6 +198,8 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
         {onRefresh && <button disabled={busy} onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}</div>
     </header>
     <ProductDataTable report={report}/>
+    <CompetitorAnalysis analysis={report.competitorAnalysis} product={overview.name} expanded={report.competitorAnalysis?.sellerCount > 0}
+      attempts={report.productEvidence?.attempts}/>
     {report.productQueryScope.metric === 'completed' && <ReferenceChecks report={report} onChange={onChange}/>}
   </article>;
   const hasImportDecision=Boolean(overview && report.importDecision && !report.economics);
@@ -218,7 +227,7 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
     {hasImportDecision && <ImportDecision report={report} standalone/>}
     {overview && <ProductDataTable report={report}/>}
-    <CompetitorAnalysis analysis={report.competitorAnalysis} expanded={report.competitorRequested || report.competitorAnalysis?.sellerCount > 1}
+    <CompetitorAnalysis analysis={report.competitorAnalysis} product={overview?.name} expanded={report.competitorRequested || report.competitorAnalysis?.sellerCount > 0}
       attempts={report.productEvidence?.attempts} busy={busy}/>
     {report.websiteScan && <section className="ec-panel"><h2>{report.websiteScan.language==='zh'?'网站商品分析':'Website findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p><WebsiteEvidence report={report} coverageOnly/></section>}
     {report.chinaTrend && <section className="ec-panel"><h2>Product ranking</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p></section>}
@@ -228,7 +237,7 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     {results.maxFreight!==null && <section className="ec-panel"><h3>Maximum freight at target margin</h3><p>{results.maxFreight<0?'The target margin is missed even with zero freight.':`${currencyText(results.maxFreight,inputs.currency)} per shipment at a ${results.target}% target margin.`}</p><FigureEvidence name="Maximum freight at target margin" report={report} direction={direction}/></section>}
     <Conflicts report={report} direction={direction} onChange={onChange}/>
     <Findings report={report} inputs={inputs}/>
-    <OfferComparison comparison={report.offerComparison} hideAutomatic={Boolean(report.competitorAnalysis)}/>
+    <OfferComparison comparison={report.offerComparison} hideAutomatic={Boolean(report.competitorAnalysis?.currencyGroups?.length)}/>
     <PlatformCoverage entries={report.platformCoverage}/>
     <SupplierRequest report={report}/>
     <Opportunity report={report} economics={econ} results={results} onChange={onChange}/>

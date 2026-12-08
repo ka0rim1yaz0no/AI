@@ -13,7 +13,8 @@ if [[ ! -x $dst/bin/ollama ]]; then
 fi
 install -m 644 "$(dirname "$0")/aissistly-vision.service" /etc/systemd/system/aissistly-vision.service
 systemctl daemon-reload
-systemctl enable --now aissistly-vision.service
+systemctl enable aissistly-vision.service
+systemctl restart aissistly-vision.service
 for _ in {1..20}; do
     if curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then break; fi
     sleep 1

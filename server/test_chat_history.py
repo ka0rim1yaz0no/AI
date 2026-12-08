@@ -316,7 +316,7 @@ class ChatHistoryTests(unittest.TestCase):
                 if label == "A":
                     first_in.set()
                     self.assertTrue(first_out.wait(timeout=5))
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with patch.object(sources, "MODEL_SLOT", threading.BoundedSemaphore(1)), ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(run, "A")
             self.assertTrue(first_in.wait(timeout=5))
             b = pool.submit(run, "B")
@@ -328,3 +328,25 @@ class ChatHistoryTests(unittest.TestCase):
             a.result()
             b.result()
         self.assertLess(phases.index(("A","research")), phases.index(("B","generating")))
+
+    def test_two_inference_slots_allow_overlap_and_hold_the_third(self):
+        both_running = threading.Barrier(3)
+        finish = threading.Event()
+
+        def run():
+            with sources.model_slot():
+                both_running.wait(timeout=5)
+                self.assertTrue(finish.wait(timeout=5))
+
+        with patch.object(sources, "MODEL_SLOT", threading.BoundedSemaphore(2)), ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.submit(run), pool.submit(run)
+            try:
+                both_running.wait(timeout=5)
+                with self.assertRaises(sources.SourceError), sources.model_slot(wait=0):
+                    self.fail("A third model call entered before a slot opened")
+            finally:
+                finish.set()
+            first.result()
+            second.result()
+            with sources.model_slot(wait=0):
+                pass

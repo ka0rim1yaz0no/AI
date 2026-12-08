@@ -58,6 +58,21 @@ function ProductIntro({overview,direction}) {
   </header>
 }
 
+export function ProductComparison({reports}) {
+  return <section aria-label="Product comparison" className="product-shortlist">
+    {reports.map(report=>{
+      const overview = selectedProductOverview(report)
+      return <details key={report.title} className="product-shortlist-alternatives" open>
+        <summary>{overview?.name || report.title}<ChevronDown size={15} aria-hidden="true"/></summary>
+        {overview?.assessment && <p>{overview.assessment}</p>}
+        <ProductDataTable report={report}/>
+        <CompetitorAnalysis analysis={report.competitorAnalysis} product={overview?.name || report.title}
+          expanded={report.competitorAnalysis?.sellerCount > 0} attempts={report.productEvidence?.attempts}/>
+      </details>
+    })}
+  </section>
+}
+
 function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
   const {candidate,index} = entry
   const name = textValue(candidate.name)
@@ -373,7 +388,7 @@ function InvestmentEvidence({report}) {
     </details>}
   </div>
 }
-function ResearchActions({turn,onReport,onEvidence,onRecheck,onCompare,busy}) {
+function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
   const result=turn.result
   const focused = result.productQueryScope
   const category = result.categoryShortlist || legacyCategoryPlaceholder(result)
@@ -384,8 +399,6 @@ function ResearchActions({turn,onReport,onEvidence,onRecheck,onCompare,busy}) {
       {!focused && supplierSearch?.startsWith('https://www.made-in-china.com/') && <a className="chat-action" href={supplierSearch} target="_blank" rel="noreferrer">Find suppliers on Made-in-China<ArrowUpRight size={14}/></a>}
       {(result.offerComparison || result.marketplaceResearch?.route==='made-in-china') && <a className="chat-action" download href="/AISSISTLY-offer-template.csv"><FileText size={14}/>Download offer template</a>}
       {(unbackedMarketClaim(result) || result.investmentContext?.selected!=null || result.referenceTopics?.length>0 || result.trendRoundup || result.chinaTrend || result.pendingChart || result.launchSearch || result.marketplace?.modes?.length || result.websiteScan || result.sources?.some(s=>s.evidenceRole==='record')) && <button className="chat-action" disabled={busy} onClick={()=>onRecheck(turn)}><RefreshCw size={14}/>Recheck sources</button>}
-      {!focused && !result.competitorAnalysis && selectedProductOverview(result) && onCompare &&
-        <button className="chat-action" disabled={busy} onClick={()=>onCompare(turn)}>Compare sellers</button>}
     {(!focused || focused.metric === 'completed') && openCheck && <button className="chat-action" onClick={()=>onEvidence(turn,openCheck)}><FileText size={14}/>Add a source record</button>}
     {!focused && <Sources items={result.sources}/>}
   </div>
@@ -397,35 +410,35 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
       const legacyCategory = turn.result && legacyCategoryPlaceholder(turn.result)
       const showProductData = Boolean(overview)
       const focused = Boolean(turn.result?.productQueryScope)
-      const showComparisonFirst = turn.result?.competitorRequested ||
-        turn.result?.competitorAnalysis?.currencyGroups?.some(group=>group.offers.some(offer=>offer.landedRecord))
+      const showComparisonFirst = !focused && (turn.result?.competitorRequested ||
+        turn.result?.competitorAnalysis?.currencyGroups?.some(group=>group.offers.some(offer=>offer.landedRecord)))
+      const comparison = overview && <CompetitorAnalysis analysis={turn.result.competitorAnalysis} product={overview.name}
+        expanded={showComparisonFirst || turn.result.competitorAnalysis?.sellerCount > 0}
+        attempts={turn.result.productEvidence?.attempts} busy={busy} onRecheck={onCompare && (()=>onCompare(turn))}/>
       return <article key={turn.id} className="chat-turn" aria-label="Conversation turn">
       <div className="user-message">{turn.attachment&&<div className="chat-file">{turn.attachment.data?<img alt={turn.attachment.name||'Uploaded photo'} src={turn.attachment.data}/>:<><FileText size={16}/>{turn.attachment.name}</>}</div>}{turn.query&&<p>{turn.query}</p>}</div>
       <div className="assistant-message"><img className="chat-avatar" src="/AISSISTLY.svg" alt=""/><div className="answer-body"><strong className="speaker">AI/SSISTLY</strong>
-        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.categoryShortlist?<ProductShortlist report={turn.result} busy={busy} onEstimate={onEstimate && (number=>onEstimate(turn,number))}/>:showProductData?<>
+        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.productReports?<ProductComparison reports={turn.result.productReports}/>:turn.result.categoryShortlist?<ProductShortlist report={turn.result} busy={busy} onEstimate={onEstimate && (number=>onEstimate(turn,number))}/>:showProductData?<>
           {focused ? <header className="chat-product-overview"><h2>{overview.name}</h2></header> :
             <ProductIntro overview={overview} direction={turn.result.direction || turn.direction}/>}
-          {!focused && showComparisonFirst && <CompetitorAnalysis analysis={turn.result.competitorAnalysis} expanded
-            attempts={turn.result.productEvidence?.attempts} busy={busy} onRecheck={onCompare && (()=>onCompare(turn))}/>}
+          {showComparisonFirst && comparison}
           {!focused && <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>}
           <ProductDataTable report={turn.result}/>
-          {!focused && !showComparisonFirst && <CompetitorAnalysis analysis={turn.result.competitorAnalysis}
-            expanded={turn.result.competitorAnalysis?.sellerCount > 1} attempts={turn.result.productEvidence?.attempts}
-            busy={busy} onRecheck={onCompare && (()=>onCompare(turn))}/>}
+          {!showComparisonFirst && comparison}
           {!focused && <details className="product-data-details"><summary>Analysis details and source checks</summary>
             <SavedAnswer report={turn.result}/>
             <InvestmentEvidence report={turn.result}/>
           </details>}
         </>:legacyCategory?<Answer value="Recheck sources for product options in this category."/>:turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
           {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>}
-          {turn.result.offerComparison && <OfferComparison comparison={turn.result.offerComparison} hideAutomatic={Boolean(turn.result.competitorAnalysis)}/>}
+          {turn.result.offerComparison && <OfferComparison comparison={turn.result.offerComparison} hideAutomatic={Boolean(turn.result.competitorAnalysis?.currencyGroups?.length)}/>}
           {turn.result.platformCoverage && <PlatformCoverage entries={turn.result.platformCoverage}/>}
           {turn.result.inlineEstimate && !turn.result.categoryShortlist && !legacyCategory && <Answer value={turn.result.inlineEstimate}/>}
           {turn.result.marketplace?.platform==='eBay'&&turn.result.marketplace.status==='pending'&&turn.result.marketplace.marketTimeZone==='Asia/Shanghai'&&<button className="chat-action" disabled={busy} onClick={()=>onChinaProducts(turn)}>See today’s Taobao, Tmall and JD products <ArrowUpRight size={12}/></button>}
           {turn.result.launchResearch && !turn.result.marketplace && <MarketplaceEvidence market={{highlights:turn.result.launchResearch.records,attempts:turn.result.launchResearch.attempts}}/>}
           {turn.result.websiteScan && <WebsiteEvidence report={turn.result} coverageOnly={turn.result.websiteScan.rankOnly} busy={busy} onContinue={()=>onScanMore(turn)}/>}
           {turn.result.chinaTrend?.measurementStatus==='today' && turn.result.sections?.[0]?.items?.[0] && <EvidencePanel item={turn.result.sections[0].items[0]}/>}
-          {!showProductData&&<SourceQuality report={turn.result}/>}<ResearchActions turn={turn} onReport={onReport} onEvidence={onEvidence} onRecheck={onRecheck} onCompare={onCompare} busy={busy}/></>:<p className="thinking job-status" role="status"><LoaderCircle size={15} className="spin"/>{queue||'Analyzing…'}</p>}
+          {!showProductData&&<SourceQuality report={turn.result}/>}<ResearchActions turn={turn} onReport={onReport} onEvidence={onEvidence} onRecheck={onRecheck} busy={busy}/></>:<p className="thinking job-status" role="status"><LoaderCircle size={15} className="spin"/>{queue||'Analyzing…'}</p>}
       </div></div>
     </article>})}
   </section>

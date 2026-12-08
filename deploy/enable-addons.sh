@@ -28,12 +28,15 @@ matches, question = identify_image("data:image/webp;base64," + base64.b64encode(
 print("Vision check:", matches, question)
 assert matches, "No visual match returned for the authored container asset"
 PY
-    sed -i '/^AISSISTLY_VISION=/d; /^AISSISTLY_CHAT_MODEL=/d; /^AISSISTLY_VISION_MODEL=/d; /^AISSISTLY_MODEL_TIMEOUT=/d; /^AISSISTLY_CHAT_CONTEXT=/d' "$envfile"
+    pid=$(systemctl show aissistly-vision.service -p MainPID --value)
+    parallel=$(tr '\000' '\n' <"/proc/$pid/environ" | sed -n -E 's/^OLLAMA_NUM_PARALLEL=([12])$/\1/p')
+    sed -i '/^AISSISTLY_VISION=/d; /^AISSISTLY_CHAT_MODEL=/d; /^AISSISTLY_VISION_MODEL=/d; /^AISSISTLY_MODEL_TIMEOUT=/d; /^AISSISTLY_CHAT_CONTEXT=/d; /^AISSISTLY_MODEL_CONCURRENCY=/d' "$envfile"
     echo 'AISSISTLY_VISION=on' >>"$envfile"
     echo 'AISSISTLY_CHAT_MODEL=qwen3.5:2b' >>"$envfile"
     echo 'AISSISTLY_VISION_MODEL=qwen3.5:2b' >>"$envfile"
     echo 'AISSISTLY_MODEL_TIMEOUT=240' >>"$envfile"
     echo 'AISSISTLY_CHAT_CONTEXT=2048' >>"$envfile"
+    echo "AISSISTLY_MODEL_CONCURRENCY=${parallel:-1}" >>"$envfile"
     ;;
   *) echo 'Choose search or vision' >&2; exit 2 ;;
 esac

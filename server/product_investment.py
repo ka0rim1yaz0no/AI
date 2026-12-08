@@ -145,6 +145,19 @@ def photo_research_request(query):
         refers_to_estimate(query) or START_COST.search(query) or ORDER_COST_FOLLOWUP.search(query)
         or REFER.search(query) and COMMERCIAL_CHECK.search(query))
 
+INTEREST_REQUEST = re.compile(
+    r"^(?:(?:yes|now|so|and|then)[, ]+)?(?:(?:i(?: am|'m)|we(?: are|'re))\s+)?"
+    r"(?:really\s+)?interested(?:\s+in\s+(?P<english>[^\n]+?))?[.?! ]*$"
+    r"|^(?:我|我们)?对(?P<chinese>[^\n]+?)感兴趣[。？！ ]*$", re.I)
+
+
+def interest_subject(query):
+    match = INTEREST_REQUEST.fullmatch(query.strip().replace("’", "'"))
+    if match:
+        return (match["english"] or match["chinese"] or "it").strip()
+    return ""
+
+
 def identity(value):
     return " ".join(str(value or "").casefold().split())
 
@@ -189,7 +202,7 @@ def refers_to_estimate(query):
 
 
 def keeps_product_context(query):
-    return bool(refers_to_estimate(query) or selection_index(query) or re.search(r"\b(?:gross profit|net profit|mark[ -]?up|profit margin|break[- ]even|show (?:me )?(?:the )?(?:formula|evidence)|how (?:is|do you) (?:that )?calculat|check it|are you sure|verify again)\b|利润率|毛利|加价率",query,re.I) or
+    return bool(interest_subject(query) or refers_to_estimate(query) or selection_index(query) or re.search(r"\b(?:gross profit|net profit|mark[ -]?up|profit margin|break[- ]even|show (?:me )?(?:the )?(?:formula|evidence)|how (?:is|do you) (?:that )?calculat|check it|are you sure|verify again)\b|利润率|毛利|加价率",query,re.I) or
                 REFER.search(query) and re.search(r"\b(?:quote|supplier|price|cost|freight|duty)\b|报价|供应商|运费",query,re.I))
 
 

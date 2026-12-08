@@ -117,30 +117,32 @@ function ComparisonGroup({group}) {
   </tbody>
 }
 
-export default function CompetitorAnalysis({analysis, attempts = [], expanded = false, onRecheck, busy}) {
+export default function CompetitorAnalysis({analysis, product, attempts = [], expanded = false, onRecheck, busy}) {
   const [filter, setFilter] = useState('all')
-  if (!analysis) return null
-  const groups = analysis.currencyGroups || []
-  const conflicts = analysis.conflicts || []
-  if (!groups.length && !conflicts.length && !expanded) return null
+  if (!analysis && !product) return null
+  const groups = analysis?.currencyGroups || []
+  const conflicts = analysis?.conflicts || []
   const sources = checkedSources(attempts)
   const offers = groups.flatMap(group=>group.offers)
-  const sellerCount = analysis.sellerCount ?? new Set(offers.map(offer=>offer.seller)).size
+  const sellerCount = analysis?.sellerCount ?? new Set(offers.map(offer=>offer.seller)).size
   const rankable = groups.filter(group=>group.bestOffer || group.bestDeliveredOffer || group.offers.some(offer=>offer.itemPriceRank))
   const alternatives = groups.filter(group=>group.offers.every(offer=>offer.alternativeBundle))
   const filters = [{id:'all', label:'All offers', groups}, ...(rankable.length && rankable.length !== groups.length ?
     [{id:'ranked', label:'Comparable sellers', groups:rankable}] : []), ...(alternatives.length && alternatives.length !== groups.length ?
     [{id:'alternate', label:'Other variants', groups:alternatives}] : [])]
   const active = filters.find(option=>option.id===filter) || filters[0]
-  const checked = checkDate(analysis.asOf)
+  const checked = checkDate(analysis?.asOf)
+  const coverage = !analysis ? 'No comparison saved' : sellerCount ?
+    `${sellerCount} verified ${sellerCount === 1 ? 'seller' : 'sellers'} · ${offers.length} ${offers.length === 1 ? 'offer' : 'offers'}` :
+    'No verified offers'
   return <details className="competitor-panel" open={expanded || undefined}>
     <summary><Store size={18} aria-hidden="true"/><span>Competitor analysis</span>
-      <small>{sellerCount} {sellerCount === 1 ? 'seller' : 'sellers'} · {offers.length} {offers.length === 1 ? 'offer' : 'offers'}</small>
+      <small>{coverage}</small>
       <ChevronDown size={16} className="competitor-chevron" aria-hidden="true"/>
     </summary>
     <div className="competitor-body">
       <div className="competitor-brief">
-        <div>{analysis.summary && <p>{analysis.summary}</p>}{checked && <small>Research checked {checked}</small>}</div>
+        <div><p>{analysis?.summary || 'This report has no saved seller comparison.'}</p>{checked && <small>Research checked {checked}</small>}</div>
         {onRecheck && <button type="button" className="chat-action" disabled={busy} onClick={onRecheck}>Recheck sellers</button>}
       </div>
       {filters.length > 1 && <div className="competitor-filters" role="group" aria-label="Filter competitor offers">

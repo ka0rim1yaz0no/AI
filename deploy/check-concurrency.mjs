@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
 
 const address = process.env.AISSISTLY_CHECK_SITE || 'https://aissistly.srv1624366.hstgr.cloud';
+const expectedModelConcurrency = Number(process.env.AISSISTLY_CHECK_MODEL_CONCURRENCY || 2);
 const browser = await chromium.launch({
   executablePath: process.env.AISSISTLY_CHROME || undefined,
   headless: true,
@@ -39,7 +40,7 @@ try {
   const configs = await Promise.all(clients.map(client => json(client, '/api/status')));
   for (const config of configs) {
     assert.equal(config.researchWorkers, 3);
-    assert.equal(config.modelConcurrency, 1);
+    assert.equal(config.modelConcurrency, expectedModelConcurrency);
   }
   const [a, b] = pages;
   const submissions = await Promise.all(pages.map((page, i) => send(page, quotes[i])));

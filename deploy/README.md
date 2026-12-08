@@ -7,9 +7,9 @@ The website uses the existing Hostinger VPS, nginx installation and Let's Encryp
 | Component | Address and storage | Capacity and behavior at the limit |
 | --- | --- | --- |
 | Website | nginx serves the built files from `/opt/aissistly/current/dist`. Only the app hostname receives this virtual host. | HTTP redirects to HTTPS. certbot renews via the hostname's HTTP challenge directory. |
-| App | The `aissistly` systemd unit runs one Gunicorn process with six HTTP threads on `127.0.0.1:8786`. SQLite stores private conversations, reports and the workspace signing secret under `/var/lib/aissistly`. | Three research workers share twelve waiting slots. Each browser workspace can run three jobs, with one pending turn per conversation. Model inference uses one slot while other workers can make source requests. The app has a 512 MiB ceiling. Saving a report accepts 12 MiB. Other request paths accept 6 MiB. |
+| App | The `aissistly` systemd unit runs one Gunicorn process with six HTTP threads on `127.0.0.1:8786`. SQLite stores private conversations, reports and the workspace signing secret under `/var/lib/aissistly`. | Three research workers share twelve waiting slots. Each browser workspace can run three jobs, with one pending turn per conversation. Up to two workers can request model inference at once. The app has a 512 MiB ceiling. Saving a report accepts 12 MiB. Other request paths accept 6 MiB. |
 | Search | The `aissistly-search` unit runs SearXNG under a separate user, on `127.0.0.1:8888`, with a private secret and JSON enabled. | A 512 MiB ceiling and 60% of one CPU core limit the service. Engines can block queries independently. The app retains source dates and reports missing evidence. |
-| Local inference | The `aissistly-vision` unit runs Ollama on `127.0.0.1:11434`. A dedicated user owns the model under `/var/lib/aissistly-vision`. | Qwen 3.5 2B handles chat and photos in the same model slot. This unit can use up to 6.5 GiB RAM and two CPU cores. An idle model expires after ten minutes. First replies after an idle period can take longer while the model reloads. |
+| Local inference | The `aissistly-vision` unit runs Ollama on `127.0.0.1:11434`. A dedicated user owns the model under `/var/lib/aissistly-vision`. | One Qwen 3.5 2B instance processes up to two chat or photo requests. This unit can use up to 6.5 GiB RAM and 2.5 CPU cores. An idle model expires after ten minutes. First replies after an idle period can take longer while the model reloads. |
 
 The search and model downloads use upstream public sources. The deployment pins the SearXNG revision and verifies the uv and Ollama release archives by SHA-256. Search uses an isolated CPython 3.13 runtime. The web service uses the existing system Python. [SearXNG installation](https://docs.searxng.org/admin/installation-searxng.html) · [Ollama Linux](https://docs.ollama.com/linux) · [Qwen 3.5 2B](https://ollama.com/library/qwen3.5:2b) · [uv installation](https://docs.astral.sh/uv/getting-started/installation/)
 
@@ -24,7 +24,7 @@ npm ci
 
 Use `-UpdateService` when releasing a change to `deploy/aissistly.service`. The publisher installs that unit after the staging checks pass. The unit allows up to 96 processes and threads within the existing 512 MiB memory limit so simultaneous product searches can contact independent publishers.
 
-The helper creates a unique release, switches the `current` link and checks the app through Gunicorn. If a later release fails this check, it restores the previous release. Existing browser sessions retain their reports, chats and signing secret. Interrupted chat turns resume from their saved input after a process restart. Standalone research jobs use an in-memory queue and may need to be resubmitted after an update. Keep Gunicorn at one process so the three background workers share the queue and the local model slot.
+The helper creates a unique release, switches the `current` link and checks the app through Gunicorn. If a later release fails this check, it restores the previous release. Existing browser sessions retain their reports, chats and signing secret. Interrupted chat turns resume from their saved input after a process restart. Standalone research jobs use an in-memory queue and may need to be resubmitted after an update. Keep Gunicorn at one process so the three background workers share the queue and inference limit.
 
 A browser workspace can store up to 100 conversations and 600 turns. A conversation accepts up to 80 turns. New submissions also check the stored payload size against 24 MiB per conversation and 96 MiB per workspace. The app offers deletion of completed chats to reclaim their space. Clearing the workspace cookie removes the browser's access to its saved data.
 
@@ -39,7 +39,7 @@ bash vision.sh
 bash enable-addons.sh vision
 ```
 
-The search activation checks English and Chinese results. The vision activation first warms the model, checks the app's own container artwork through the image-identification function, and then enables the model settings.
+The search activation checks English and Chinese results. The vision activation warms the model, checks the app's container artwork and sets `AISSISTLY_MODEL_CONCURRENCY` from the running Ollama service. The public status endpoint reports the app's configured inference limit. Standalone installations default to one request.
 
 ## Operate the public site
 

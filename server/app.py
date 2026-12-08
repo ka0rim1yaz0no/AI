@@ -29,7 +29,7 @@ import county_sales_cache
 from evidence import annotate_report
 import openai_provider
 import trend_roundup
-from sources import model_progress, now
+from sources import MODEL_CONCURRENCY, model_progress, now
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -284,21 +284,23 @@ def worker():
             if external["status"]:
                 result["externalAIStatus"]=external["status"]
                 result["modelProvider"]="openai" if external["status"]=="used" else "local-fallback"
-            if result.get("kind") != "general":
-                previous_evidence(job["owner"], result, job.get("chatId"))
-                result = annotate_report(result)
-                if focus := result.get("productQueryScope"):
+            for report in (*result.get("productReports", ()), result):
+                if report.get("kind") == "general":
+                    continue
+                previous_evidence(job["owner"], report, job.get("chatId"))
+                annotate_report(report)
+                if focus := report.get("productQueryScope"):
                     excluded = {"future", "expired", "unverified", "directory", "date-unknown"}
                     if focus["metric"] == "price":
                         excluded.update(("stale", "historical", "cached"))
                     focus["items"] = [row for row in focus["items"] if row.get("status") == "sourced" and
                                       row.get("quality", {}).get("status") not in excluded]
-                    result["answer"] = focus["summary"] if focus["items"] else focus["empty"]
-                elif result.get("productOverview"):
+                    report["answer"] = focus["summary"] if focus["items"] else focus["empty"]
+                elif report.get("productOverview"):
                     from import_decision import build_import_decision
 
-                    if decision := build_import_decision(result):
-                        result["importDecision"] = decision
+                    if decision := build_import_decision(report):
+                        report["importDecision"] = decision
             finish_job(job, result)
         except Exception:
             logging.exception("Research worker interrupted")
@@ -398,7 +400,7 @@ def api(method, path, owner, env):
     if method == "GET" and path == "/api/status":
         offline = os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "yes", "true")
         return 200, {"searchConfigured": not offline, "searchProvider": "SearXNG" if os.getenv("AISSISTLY_SEARXNG_URL") else "DuckDuckGo HTML",
-                     "researchWorkers": WORKER_COUNT, "maxWaitingJobs": WAITING_LIMIT, "modelConcurrency": 1,**openai_provider.availability(),
+                     "researchWorkers": WORKER_COUNT, "maxWaitingJobs": WAITING_LIMIT, "modelConcurrency": MODEL_CONCURRENCY,**openai_provider.availability(),
                      "chatConfigured":os.getenv("AISSISTLY_CHAT","on").lower()!="off",
                      "visionConfigured": not HOSTED and os.getenv("AISSISTLY_VISION", "on").lower() != "off", "hosted": HOSTED}
     if method == "POST" and path == "/api/research":

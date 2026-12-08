@@ -822,6 +822,41 @@ def selected_table_product(*contexts):
     return None, None
 
 
+def compare_named_products(payload):
+    """Run the same evidence checks for each explicitly named product."""
+    query = payload["query"].strip()
+    if len(query) > 900 or WRITING.search(query) or research.URL.search(query) or precludes_product_command(query):
+        return None
+    if set(product_investment.field_matches(query)) - {"target"}:
+        return None
+    names = product_investment.requested_names(query)
+    if len(names) < 2:
+        plain = PRODUCT_REQUEST_LEAD.sub("", query)
+        table = PRODUCT_TABLE.fullmatch(plain)
+        label = table["label"] if table else product_investment.interest_subject(query)
+        label = label or re.sub(rf"^(?:compare|analy[sz]e|research)\s+(?:(?:the\s+)?{PRODUCT_METRIC}\s+(?:of|for)\s+)?"
+                                r"|^products?\s*[:：]\s*", "", plain, flags=re.I)
+        names = re.split(r"\s+(?:and|or|versus|vs\.?)\s+|,\s+|\s*[;、，]\s*", label, flags=re.I)
+    if len(names) < 2:
+        return None
+    products = {}
+    for raw in names:
+        name = catalog_subject(raw)
+        if not name or not (known_product_name(name) or longer_product_label(name)):
+            return None
+        products.setdefault(product_investment.identity(name), {"name":name, "kind":"user-named"})
+    if len(products) < 2:
+        return None
+    candidates = list(products.values())
+    reports = [product_look(payload, None, product, category=category_hint(product["name"])) for product in candidates]
+    zh = marketplace.chinese(query)
+    title = "商品比较" if zh else "Product comparison"
+    answer = f"已核查 {len(candidates)} 款商品。" if zh else f"Research checked {len(candidates)} products."
+    report = product_investment.result(payload, title, answer, [], now(), answer)
+    state = {**estimate_state(payload, None), "candidates":candidates, "fields":{}}
+    return {**report, "productReports":reports, "productCandidates":candidates, "investmentContext":state}
+
+
 def prior_table_subject(previous, messages):
     """Recover the user's product label from a legacy table exchange without its assistant figures."""
     questions = [m.get("content", "").strip() for m in reversed(messages) if m.get("role") == "user"]
@@ -843,7 +878,8 @@ def product_table_reply(payload, previous, messages, *, allow_context=True):
     query = payload.get("query", "").strip()
     match = PRODUCT_TABLE.fullmatch(query)
     investing = INVEST_SELECTED.fullmatch(query)
-    if not match and not investing:
+    interest = product_investment.interest_subject(query)
+    if not (match or investing or interest):
         return None
     selected, context = selected_table_product(previous, payload.get("_investmentReference")) if allow_context else (None, None)
     name = table_subject(query, identify=True) if match else None
@@ -852,16 +888,38 @@ def product_table_reply(payload, previous, messages, *, allow_context=True):
                 "answer":"Is this a product? Send the model or listing so I can check the right records.",
                 "sources":[], "warnings":[], "clarifications":[]}
     refers = bool(investing or match and (not match["label"] or TABLE_REFERENCE.fullmatch(TABLE_OPTIONS.sub("", match["label"]))))
+    number = None
+    if interest:
+        if product_investment.SHORT.fullmatch(interest):
+            number = product_investment.selection_index(interest)
+            context = previous if product_investment.candidate_rows(previous) else payload.get("_investmentReference")
+            choices = product_investment.candidate_rows(context) if allow_context else []
+            selected = choices[number - 1] if number and 0 < number <= len(choices) else None
+            refers = True
+        elif TABLE_REFERENCE.fullmatch(interest) or interest in {"它", "这个", "这款", "那款", "这个产品", "这款产品", "这个商品"}:
+            refers = True
+        else:
+            name = catalog_subject(interest)
+            if not name:
+                return None
+            same_name = selected and product_investment.identity(selected["name"]) == product_investment.identity(name)
+            if not (same_name or known_product_name(name) or longer_product_label(name)):
+                try:
+                    kind, _ = interpret_name(name)
+                except SourceError:
+                    return None
+                if kind != "product":
+                    return None
     if name:
         if not selected or product_investment.identity(selected["name"]) != product_investment.identity(name):
             pending = previous if (previous or {}).get("investmentContext", {}).get("awaitingProduct") else None
             selected, context = {"name":name, "kind":"user-named"}, pending
-    elif refers and allow_context and not selected:
+    elif refers and allow_context and not selected and number is None:
         if name := prior_table_subject(previous, messages):
             selected = {"name":name, "kind":"user-named"}
             context = None
     if not selected or not (name or refers):
-        if not selected and match and match["metric"] and refers:
+        if not selected and refers and (interest or match and match["metric"]):
             return {"kind":"general", "title":"Product table", "query":query, "checkedAt":now(), "direction":payload["direction"],
                     "answer":"Which product should I check? Send its name, model or listing.", "sources":[], "warnings":[], "clarifications":[]}
         return None
@@ -1424,6 +1482,8 @@ def respond(payload,previous=None):
         old = (previous or {}).get("investmentContext") or {}
         keep = {key: old[key] for key in ("destination", "deliveryDestination", "channel") if old.get(key)}
         return named_command_report(payload, {"investmentContext":{"awaitingProduct":True, **keep}}, name)
+    if not image and (comparison := compare_named_products(payload)):
+        return comparison
     if not image and (table := product_table_reply(payload, previous, messages, allow_context=not clear_context)):
         return table
     if not image and (worksheet := practice_response(payload)):

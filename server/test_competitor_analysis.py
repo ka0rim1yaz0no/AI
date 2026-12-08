@@ -41,6 +41,40 @@ def delivered(asking, freight, *, postal="97201", tax="No general sales tax", tr
 
 
 class CompetitorAnalysisTests(unittest.TestCase):
+    def test_product_overview_always_includes_seller_coverage(self):
+        result = {"title":PRODUCT, "productOverview":{"name":PRODUCT}, "checkedAt":STAMP, "sections":[]}
+        analysis = attach_competitor_analysis(result)["competitorAnalysis"]
+        self.assertEqual(analysis["subject"], PRODUCT)
+        self.assertEqual(analysis["sellerCount"], 0)
+        self.assertIn("No current seller offer", analysis["summary"])
+
+    def test_named_comparison_gives_each_product_its_own_report(self):
+        names = ["AeroPress Original", "iFixit Mako Driver Kit"]
+        payload = {"query":"Compare " + " and ".join(names), "direction":"CN_US"}
+        def lookup(_payload, previous, product, **_):
+            self.assertIsNone(previous)
+            return {"title":product["name"], "productOverview":product, "checkedAt":STAMP, "sections":[]}
+
+        with patch.object(conversation, "product_look", side_effect=lookup):
+            reply = conversation.respond(payload)
+        self.assertEqual([report["title"] for report in reply["productReports"]], names)
+        self.assertEqual([product["name"] for product in reply["investmentContext"]["candidates"]], names)
+        self.assertIsNone(reply["investmentContext"]["selected"])
+        self.assertIsNone(conversation.compare_named_products({**payload, "query":"Compare gross profit and markup"}))
+
+    def test_interest_in_a_name_or_prior_choice_opens_its_metrics_automatically(self):
+        names = ["AeroPress Original", "iFixit Mako Driver Kit"]
+        choices = [{"name":name, "kind":"user-named"} for name in names]
+        for query, selected in (("I'm interested in it.", 1), ("I'm interested in product 2.", None),
+                                ("I'm interested in iFixit Mako Driver Kit.", 0)):
+            with self.subTest(query=query):
+                previous = {"direction":"CN_US", "investmentContext":{"candidates":choices, "selected":selected}}
+                payload = {"query":query, "direction":"CN_US"}
+                result = {"title":names[1], "productOverview":{"name":names[1]}}
+                with patch.object(conversation, "product_look", return_value=result) as lookup:
+                    self.assertIs(conversation.respond(payload, previous), result)
+                self.assertEqual(lookup.call_args.args[2]["name"], names[1])
+
     def test_explicit_chat_keeps_empty_comparison_and_researches_the_named_product(self):
         payload = {"query":f"Competitor analysis for {PRODUCT}", "direction":"CN_US"}
         result = {"title":PRODUCT, "checkedAt":STAMP, "sections":[]}

@@ -218,11 +218,11 @@ def create_turn(db, owner, data, payload, capacity):
 
 
 def wants_product_memory(query):
-    from product_investment import ORDER_COST_FOLLOWUP, REQUEST_LESSON, refers_to_estimate, selection_index
+    from product_investment import ORDER_COST_FOLLOWUP, REQUEST_LESSON, interest_subject, refers_to_estimate, selection_index
 
     if RESET_TOPIC.search(query) or REQUEST_LESSON.search(query):
         return False
-    return bool(refers_to_estimate(query) or ORDER_COST_FOLLOWUP.search(query) or
+    return bool(interest_subject(query) or refers_to_estimate(query) or ORDER_COST_FOLLOWUP.search(query) or
                 PRODUCT_TOPIC.search(query) and (PRODUCT_REFERENCE.search(query) or selection_index(query) is not None) or
                 re.search(r"\b(?:do|use) the same\b",query,re.I) and selection_index(query) is not None)
 

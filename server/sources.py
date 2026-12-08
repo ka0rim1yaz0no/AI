@@ -345,7 +345,8 @@ def open_source(url, subject=""):
             "availabilityPassage":clipped(" ".join(launch_passages[:3]),800)}
 
 
-MODEL_SLOT = threading.BoundedSemaphore(1)
+MODEL_CONCURRENCY = 2 if os.getenv("AISSISTLY_MODEL_CONCURRENCY") == "2" else 1
+MODEL_SLOT = threading.BoundedSemaphore(MODEL_CONCURRENCY)
 MODEL_PROGRESS = ContextVar("aissistly_model_progress", default=None)
 
 

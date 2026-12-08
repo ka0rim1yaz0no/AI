@@ -409,7 +409,7 @@ def attach_competitor_analysis(report):
     disputed = [{"seller":next(iter(versions.values()))["seller"], "recordUrl":scope[0], "recordLocator":scope[1],
                  "amounts":[row["price"] for row in versions.values()]} for scope, versions in by_listing.items() if len(versions) > 1]
     offers = unique_checkout_offers([next(iter(versions.values())) for versions in by_listing.values() if len(versions) == 1])
-    if not offers and not disputed and not report.get("competitorRequested"):
+    if not offers and not disputed and not (report.get("competitorRequested") or report.get("productOverview")):
         return report
     shipping = [row for row in rows if row.get("priceRole") in SHIPPING_ROLES]
     route = report.get("direction")
