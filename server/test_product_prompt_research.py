@@ -58,6 +58,16 @@ class ProductPromptResearch(unittest.TestCase):
         report = self.ask("What about size 8.5?", original)
         self.assertEqual(report["productEvidence"]["subject"], "Adidas Samba OG B75806 size 8.5")
         self.assertNotIn("unitPrice", report["economicInputs"])
+        switched = self.ask("What about an OXO Good Grips Swivel Peeler instead?", original)
+        self.assertEqual(switched["productEvidence"]["subject"], "OXO Good Grips Swivel Peeler")
+        self.assertNotIn("unitPrice", switched["economicInputs"])
+
+    def test_table_followup_and_item_switch_keep_explicit_delivery_destination(self):
+        initial = self.ask("How much is OXO Good Grips Swivel Peeler delivered to California?")
+        for query in ("Show me the table for it", "What about Adidas Samba instead?"):
+            with self.subTest(query=query):
+                report = self.ask(query, initial)
+                self.assertEqual(report["investmentContext"]["deliveryDestination"], "California")
 
     def test_local_product_extractor_can_only_return_a_verbatim_public_label(self):
         query = "Any room for arbitrage? Margin is the concern. Knipex Cobra XS 87 00 100 is the candidate."

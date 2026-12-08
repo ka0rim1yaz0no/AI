@@ -191,6 +191,7 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
         {onRefresh && <button disabled={busy} onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}</div>
     </header>
     <ProductDataTable report={report}/>
+    {report.productQueryScope.metric === 'completed' && <ReferenceChecks report={report} onChange={onChange}/>}
   </article>;
   const hasImportDecision=Boolean(overview && report.importDecision && !report.economics);
   const results=calculate(inputs);

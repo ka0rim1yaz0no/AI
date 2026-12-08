@@ -1259,7 +1259,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
     declared_delivery = requested_delivery(query)
     prior_scope = (dossier or {}).get("scope") or {}
     remembered_delivery = prior_scope.get("deliveryDestination") if prior_scope.get("direction") == route else None
-    delivery_destination = declared_delivery or remembered_delivery
+    delivery_destination = declared_delivery or state.get("deliveryDestination") or remembered_delivery
     delivery_text = f"{query}\nDestination: {delivery_destination}" if delivery_destination and not declared_delivery else query
     if delivery_destination:
         scope["deliveryDestination"] = delivery_destination

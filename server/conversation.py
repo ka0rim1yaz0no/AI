@@ -509,6 +509,8 @@ def estimate_state(payload, previous, product=None):
     goal="profit" if COST_INTENT.search(q) else "landed-cost" if COST_QUESTION.search(q) else (old.get("goal") if same_scope else None) or "profit"
     state={"candidates":[product] if product else [],"selected":0 if product else None,"destination":target,
            "fields":{**fields,**field_matches(q)},"chatDirection":payload["direction"],"goal":goal,"channel":channel}
+    if carries and target == old.get("destination") and old.get("deliveryDestination"):
+        state["deliveryDestination"] = old["deliveryDestination"]
     if product and product.get("kind")=="photo category" and product.get("photoIdentification"):
         state.update(photoIdentification=product["photoIdentification"],choices=old.get("choices") or [])
     return state
@@ -747,11 +749,17 @@ def named_command_report(payload, previous, name):
     return report
 
 
-def changed_product_variant(query, previous):
-    """Start a separate variant lookup so an earlier SKU or quote cannot follow it."""
-    match = VARIANT_CHANGE.fullmatch(query)
+def changed_product_subject(query, previous):
+    """Recognize a follow-up that switches a product or one of its identifying details."""
     product, _ = selected_table_product(previous)
-    if not (match and product) or product.get("kind") in ("photo candidate", "photo category"):
+    if not product or product.get("kind") in ("photo candidate", "photo category"):
+        return ""
+    match = VARIANT_CHANGE.fullmatch(query)
+    if not match:
+        replacement = re.fullmatch(r"(?:what|how) about\s+(.+?)(?:\s+instead)?[?.! ]*", query, re.I)
+        if replacement and (name := catalog_subject(replacement[1])) and (known_product_name(name) or longer_product_label(name)):
+            if product_investment.identity(name) != product_investment.identity(product["name"]):
+                return name
         return ""
     detail = match[1].casefold()
     name = product["name"]
@@ -1412,13 +1420,10 @@ def respond(payload,previous=None):
 
         if wants_product_memory(q) and not product_investment.candidate_rows(previous):
             previous=reference
-    if not image and not clear_context and (variant := changed_product_variant(q, previous)):
+    if not image and not clear_context and (name := changed_product_subject(q, previous)):
         old = (previous or {}).get("investmentContext") or {}
-        direction = "US_CN" if old.get("destination") == "China" else payload["direction"]
-        result = named_command_report({**payload,"direction":direction}, None, variant)
-        if state := result.get("investmentContext"):
-            state["chatDirection"] = payload["direction"]
-        return result
+        keep = {key: old[key] for key in ("destination", "deliveryDestination", "channel") if old.get(key)}
+        return named_command_report(payload, {"investmentContext":{"awaitingProduct":True, **keep}}, name)
     if not image and (table := product_table_reply(payload, previous, messages, allow_context=not clear_context)):
         return table
     if not image and (worksheet := practice_response(payload)):

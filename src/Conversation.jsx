@@ -386,7 +386,7 @@ function ResearchActions({turn,onReport,onEvidence,onRecheck,onCompare,busy}) {
       {(unbackedMarketClaim(result) || result.investmentContext?.selected!=null || result.referenceTopics?.length>0 || result.trendRoundup || result.chinaTrend || result.pendingChart || result.launchSearch || result.marketplace?.modes?.length || result.websiteScan || result.sources?.some(s=>s.evidenceRole==='record')) && <button className="chat-action" disabled={busy} onClick={()=>onRecheck(turn)}><RefreshCw size={14}/>Recheck sources</button>}
       {!focused && !result.competitorAnalysis && selectedProductOverview(result) && onCompare &&
         <button className="chat-action" disabled={busy} onClick={()=>onCompare(turn)}>Compare sellers</button>}
-    {!focused&&openCheck&&<button className="chat-action" onClick={()=>onEvidence(turn,openCheck)}><FileText size={14}/>Add a source record</button>}
+    {(!focused || focused.metric === 'completed') && openCheck && <button className="chat-action" onClick={()=>onEvidence(turn,openCheck)}><FileText size={14}/>Add a source record</button>}
     {!focused && <Sources items={result.sources}/>}
   </div>
 }
