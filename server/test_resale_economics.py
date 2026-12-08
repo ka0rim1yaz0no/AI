@@ -4,9 +4,10 @@ from unittest.mock import patch
 from marketplace_fee_sources import observations
 from resale_economics import (
     ALTERNATE_PROCEEDS, BENCHMARK_CEILING, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE, BENCHMARK_RESALE_FLOOR,
-    COMPLETED_SPREAD, PRICE_PARITY_NET, PROJECTED_NET,
-    TRANSACTION_FEE, add_completed_resale, add_public_resale_scenario,
+    COMPLETED_SPREAD, DOCUMENTED_SALES, PRICE_PARITY_NET, PROJECTED_NET,
+    TRANSACTION_FEE, add_completed_resale, add_public_resale_scenario, documented_sale_counts,
 )
+from site_products import boundary
 
 
 STAMP = "2026-12-08T15:00:00+00:00"
@@ -45,6 +46,25 @@ def figures(*records):
 
 
 class ResaleEconomics(unittest.TestCase):
+    def test_documented_sale_counts_deduplicate_and_stay_within_variant_scope(self):
+        first = sale(variant="Example T12, US 6.5", observationDate="2026-12-01")
+        second = sale(variant=first["variant"], transactionId="sale-2", recordLocator="Sale record 2")
+        conflict = sale(variant=first["variant"], transactionId="sale-3")
+        lost = {**conflict, "amount":"90.00"}
+        other_variant = sale(variant="Example T12, US 7.5", transactionId="sale-4", recordLocator="Sale record 4")
+        outdated = sale(variant=first["variant"], transactionId="sale-5", observationDate="2026-08-01")
+        comparable = {**sale(variant=first["variant"], transactionId="sale-6"), "priceRole":"marketplace-comparable-sale"}
+        first_group, second_group = documented_sale_counts(
+            [first, first, second, conflict, lost, other_variant, outdated, comparable], boundary(STAMP)
+        )
+        self.assertEqual(first_group["priceRole"], DOCUMENTED_SALES)
+        self.assertEqual(first_group["value"], "2 documented sales")
+        self.assertEqual((first_group["periodStart"], first_group["periodEnd"]), ("2026-12-01", "2026-12-08"))
+        self.assertEqual(len(first_group["calculationInputs"]), 2)
+        self.assertTrue(first_group["displayOnly"])
+        self.assertFalse(first_group["useForCost"])
+        self.assertEqual((second_group["variant"], second_group["value"]), (other_variant["variant"], "1 documented sale"))
+
     def setUp(self):
         self.buyer_shipping = charge("marketplace-sale-buyer-shipping", "10.00")
         self.buyer_tax = charge("marketplace-sale-buyer-tax", "8.00")

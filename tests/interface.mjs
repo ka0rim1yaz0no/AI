@@ -285,7 +285,9 @@ try {
   await expect(quoteData.getByRole('row',{name:/^Projected profit\b/})).toContainText('Profit not calculated')
   const quoteLanded=quoteData.getByRole('row',{name:/^Landed cost\b/})
   await expect(quoteLanded).toContainText('USD 35.00')
-  await expect(quoteLanded.locator('.product-data-figure + .product-data-pending')).toContainText('Full landed cost unavailable')
+  await expect(quoteLanded.locator('.product-data-figure').filter({hasText:'Known upfront cost per purchased unit'})).toContainText('USD 2.92')
+  await expect(quoteLanded.locator('.product-data-figure + .product-data-pending')).toContainText('Uncovered freight, insurance and import charges')
+  await expect(quoteLanded).not.toContainText('Full landed cost unavailable')
   await expect(quoteData).not.toContainText('Pending verification')
   pass('A readiness question stays in chat and the product and quote follow-ups estimate the same order after reload')
   await button(a,'New chat').click()
@@ -337,14 +339,15 @@ try {
   await expect(assumedQuantity.getByText('1 unit',{exact:true})).toBeVisible()
   await expect(assumedQuantity.getByText('Assumed',{exact:true})).toBeVisible()
   for(const [metric, message] of Object.entries({'Buyer shipping':'No buyer shipping rate found',
-    'Import duty and tax':'Shipment charges unavailable','Landed cost':'Full landed cost unavailable',
-    'Projected profit':'Profit not calculated'})){
+    'Landed cost':'Full landed cost unavailable'})){
     const row=alternateData.getByRole('row',{name:new RegExp('^'+metric+'\\b')})
     await expect(row.getByText(message,{exact:true})).toBeVisible()
   }
   await expect(alternateData).not.toContainText('Pending verification')
   await expect(alternateData.getByRole('row',{name:/^Price\b/}).getByText(/13\.49/).first()).toBeVisible()
   const alternateProfit=alternateData.getByRole('row',{name:/^Projected profit\b/})
+  await expect(alternateProfit).toContainText('Net profit needs a matched resale')
+  await expect(alternateProfit).not.toContainText('Profit not calculated')
   const ceiling=alternateProfit.locator('.product-data-figure').filter({hasText:'Break-even ceiling at the observed price'})
   await expect(ceiling.getByText('USD 13.49',{exact:true})).toBeVisible()
   await expect(ceiling.getByText('Conditional calculation',{exact:true})).toBeVisible()

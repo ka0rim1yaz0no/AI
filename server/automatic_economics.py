@@ -99,6 +99,7 @@ def add_published_costs(report):
     sections = report["sections"]
     rows = [row for section in sections for row in section["items"]]
     target = fields.get("target")
+    direct_goods = []
     if quantity == 1:
         delivered_offers = [row for row in rows if row.get("priceRole") in {
             DELIVERED, "merchant-price-and-international-delivery"}
@@ -121,10 +122,8 @@ def add_published_costs(report):
                 if thresholds:
                     sections.append({"title": "Delivered purchase and resale threshold", "items": thresholds})
             return report
-        if report["direction"] == "CN_US" and state.get("goal") != "landed-cost" and target:
-            direct_offers = [row for row in rows if is_exact_single_piece_goods(row, checked)]
-            if len(direct_offers) == 1 and (floor := margin_floor(direct_offers[0], target, goods_only=True)):
-                sections.append({"title": "Goods price and target margin", "items": [floor]})
+        if report["direction"] == "CN_US":
+            direct_goods = [row for row in rows if is_exact_single_piece_goods(row, checked)]
     parts = []
     included = []
 
@@ -150,6 +149,15 @@ def add_published_costs(report):
         terms = ("Uses the lowest reopened one-unit US retail offer for the exact variant. " +
                  ("Postage assumes the parcel meets the cited weight, size and service conditions. " if len(parts) > 1 else "") +
                  "Entry charges, optional services and other transport costs are outside this subtotal.")
+    elif len(direct_goods) == 1:
+        offer = direct_goods[0]
+        goods = amount_key(offer.get("amount"))
+        if goods is None or goods <= 0:
+            return report
+        parts.append(goods)
+        included.append(offer)
+        terms = ("Uses the published one-piece China seller price for this exact variant. International delivery to "
+                 "the buyer, duty, tax and entry fees remain separate.")
     else:
         for row in rows:
             if (row.get("priceRole") == "china-goods-scenario" and row.get("status") == "calculated"
@@ -190,7 +198,7 @@ def add_published_costs(report):
             "displayOnly": True, "useForCost": False}
     figures = []
     # The existing China goods row already displays the acquisition-only figure.
-    if report["direction"] == "US_CN" or len(parts) > 1:
+    if report["direction"] == "US_CN" or len(parts) > 1 or len(direct_goods) == 1:
         figures.append({**base, "label": PARTIAL, "priceRole": "published-cost-subtotal", "formula": formula})
     if state.get("goal") != "landed-cost":
         per_unit = (subtotal / quantity).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -198,6 +206,8 @@ def add_published_costs(report):
                         "value": money(per_unit), "unit": "USD per unit sold",
                         "formula": f"{money(subtotal)} ÷ {quantity} units = {money(per_unit)} per unit",
                         "conditions": terms + " Assumes every ordered unit sells and applies before selling fees."})
+        if len(direct_goods) == 1 and target and (floor := margin_floor(direct_goods[0], target, goods_only=True)):
+            figures.append(floor)
     if figures:
         sections.append({"title": "Automatic import scenario", "items": figures})
     return report

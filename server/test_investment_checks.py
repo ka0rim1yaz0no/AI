@@ -1,7 +1,9 @@
 import os
 import unittest
+from datetime import date
 from unittest.mock import patch
 
+import county_sales
 import investment_checks as checks
 
 
@@ -266,3 +268,55 @@ class CostChecks(unittest.TestCase):
         self.assertEqual(report["economicInputs"],{"quantity":3})
         for name in ("Smirnoff Vodka 1.75 L", "Smirnoff Spicy Tamarind 750 mL", "Smirnoff No. 57 Vodka 750 mL"):
             self.assertFalse(checks.us_excise.eligible({**report,"description":name}))
+
+    def test_county_beer_pack_calculates_only_the_standard_excise_component(self):
+        item = {":id":"row-4dqa-jbgk~ztn2", ":updated_at":"2026-12-08T13:00:37.194Z", "code":"10112",
+                "description":"ALLAGASH WHITE 4/6 NR - 12.0Z (6-Pack)", "category":"DOMESTIC BOTTLE BEER",
+                "size":"6pk", "totalinventory":"4944", "price":"12.99"}
+        stamp = "2026-12-08T15:00:00Z"
+        url = county_sales.INVENTORY + "?%24where=code+%3D+%2710112%27"
+        catalog = county_sales.catalog_price(item, url, stamp, date(2026, 12, 8))
+        report = {**self.market_report(catalog), "description":"Allagash White 6-Pack", "direction":"CN_US"}
+        published = (
+            "$16.00BEER – General Tax Rate on Domestic Removals or ImportsBeer removed by:Standard U.S. importerAll Barrels(Rate per Barrel)$18.00WINE",
+            "One barrel equals 31 U.S. gallons.",
+            "3.785 liters = 1 gallon1 gallon = 128 fluid ounces1 pound",
+        )
+        with (patch.dict(os.environ, {"AISSISTLY_OFFLINE":"0"}), patch.object(checks,"lookup", return_value=([], None)),
+              patch.object(checks.us_excise, "official_text", return_value=published) as official):
+            checks.add_cost_checks(report, {"query":report["description"]})
+        official.assert_called_once_with(checks.us_excise.RATES, checks.us_excise.BEER_BARREL, checks.us_excise.LIQUID_GALLON)
+        row = report["sections"][0]["items"][0]
+        self.assertEqual((row["priceRole"], row["value"]), ("us-beer-excise", "USD 0.33"))
+        self.assertIn("6 × 12 U.S. fl oz", row["formula"])
+        self.assertEqual(row["calculationInputs"][0]["recordUrl"], url)
+        self.assertTrue(row["displayOnly"])
+        self.assertFalse(row["useForCost"])
+        self.assertEqual(report["economicInputs"], {"quantity":1})
+
+        for invalid in (
+            {**catalog, "variant":"ALLAGASH WHITE 6/4 NR - 12.0Z (6-Pack)"},
+            {**catalog, "variant":"ALLAGASH WHITE 4/6 NR (6-Pack)"},
+            {**catalog, "countyCategory":"NON ALCOHOLIC BEER"},
+            {**catalog, "observationDate":"2026-10-01"},
+            {**catalog, "recordUrl":"https://example.org/catalog"},
+        ):
+            self.assertFalse(checks.us_excise.eligible({**report, "productEvidence":{"facts":[invalid]}}))
+        conflict = {**catalog, "variant":"ALLAGASH WHITE 4/6 NR - 16 FL OZ (6-Pack)"}
+        self.assertFalse(checks.us_excise.eligible({**report, "productEvidence":{"facts":[catalog, conflict]}}))
+        self.assertFalse(checks.us_excise.eligible({**report, "direction":"US_CN"}))
+        self.assertFalse(checks.us_excise.eligible({**report, "investmentContext":{
+            "destination":"USA", "fields":{"quantity":{"text":"Quantity: one case"}},
+        }}))
+
+    def test_different_county_beer_uses_its_own_pack_size(self):
+        item = {":id":"row-2abc-1234~ab98", ":updated_at":"2026-12-08T13:00:00Z", "code":"12345",
+                "description":"EXAMPLE BEER 6/4 CAN - 16 FL OZ (4-Pack)", "category":"IMPORTED CAN BEER",
+                "size":"4pk", "totalinventory":"100", "price":"14.99"}
+        url = county_sales.INVENTORY + "?%24where=code+%3D+%2712345%27"
+        catalog = county_sales.catalog_price(item, url, "2026-12-08T16:00:00Z", date(2026, 12, 8))
+        report = {**self.market_report(catalog, quantity=3), "description":"Example Beer 4-Pack", "direction":"CN_US"}
+        published = ("Beer – General Tax Rate on Domestic Removals or Imports All Barrels (Rate per Barrel) $18.00",
+                     "One barrel equals 31 U.S. gallons.", "1 gallon = 128 fluid ounces")
+        with patch.object(checks.us_excise, "official_text", return_value=published):
+            self.assertEqual(checks.us_excise.amount(report)["value"], "USD 0.87")

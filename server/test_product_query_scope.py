@@ -5,6 +5,7 @@ from unittest.mock import patch
 from conversation import product_record_request, respond
 from product_investment import dossier_is_current
 from product_query_scope import completed_sale_window, filter_completed_sales, focus_product_report
+from resale_economics import DOCUMENTED_SALES
 from site_products import boundary
 
 
@@ -47,6 +48,15 @@ class ProductQueryScopeTests(unittest.TestCase):
         latest = row("merchant-reported-sold-units", periodStart="2026-12-01", periodEnd="2026-12-07")
         result = focus_product_report(report([old, newer, latest]), "Latest sold count", "sales")["productQueryScope"]
         self.assertEqual(result["items"], [latest])
+
+    def test_documented_sample_is_partial_and_respects_market_and_period(self):
+        sample = row(DOCUMENTED_SALES, host="ebay.com", status="calculated", marketplace="ebay-us",
+                     periodStart="2026-11-02", periodEnd="2026-11-08")
+        focused = focus_product_report(report([sample]), "How many sold last month on eBay?", "sales")["productQueryScope"]
+        self.assertEqual(focused["items"], [sample])
+        self.assertIn("Total sales", focused["summary"])
+        for query in ("How many sold today on eBay?", "How many sold last month on Mercari?"):
+            self.assertFalse(focus_product_report(report([sample]), query, "sales")["productQueryScope"]["items"])
 
     def test_current_price_rejects_reopened_old_offer_and_out_of_scope_sales_amount(self):
         old = row("merchant-retail-ask", host="ebay.com", observationDate="2026-12-07")

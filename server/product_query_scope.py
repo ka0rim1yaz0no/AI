@@ -3,6 +3,7 @@ import re
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
+from resale_economics import DOCUMENTED_SALES
 from site_products import boundary
 
 
@@ -170,15 +171,18 @@ def focus_product_report(report, query, metric, *, checked_at=None):
     seen = set()
     for group in report.get("sections", []):
         for row in group.get("items", []):
-            if (row.get("status") != "sourced" or not row.get("recordUrl") or not row.get("recordLocator")
+            role = row.get("priceRole")
+            sample = metric == "sales" and role == DOCUMENTED_SALES and row.get("status") == "calculated"
+            if ((row.get("status") != "sourced" and not sample) or not row.get("recordUrl") or not row.get("recordLocator")
                     or not country_matches(row, country) or not channel_matches(row, channel)):
                 continue
-            role = row.get("priceRole")
             if metric == "sales":
                 start, end = dated(row.get("periodStart")), dated(row.get("periodEnd"))
-                if role not in SALES_ROLES or not start or not end or not start <= end <= today:
+                if (role not in SALES_ROLES and not sample) or not start or not end or not start <= end <= today:
                     continue
-                if period and (start, end) != period or not period and (today - end).days > 31:
+                if sample and period and not period[0] <= start <= end <= period[1]:
+                    continue
+                if not sample and (period and (start, end) != period or not period and (today - end).days > 31):
                     continue
             elif metric == "completed":
                 from resale_economics import usable_completed_sale
@@ -229,6 +233,8 @@ def focus_product_report(report, query, metric, *, checked_at=None):
     empty = f"The sources checked did not establish a {what} for {scope_text} in this period."
     available = {"sales":"sales figures", "completed":"completed sale prices"}.get(metric, "asking prices")
     answer = f"The table shows the published {available} for the requested scope. Each figure covers its named source." if rows else empty
+    if rows and all(row.get("priceRole") == DOCUMENTED_SALES for row in rows):
+        answer = "The table counts the completed transactions I could verify. Total sales for the requested market and period remain unverified."
     report["productQueryScope"] = {"metric": metric, "scope": scope, "window": window, "timeZone": zone, "checkedAt": checked_at or report["checkedAt"],
                                    "summary": answer, "empty": empty, "items": rows}
     report["answer"] = answer

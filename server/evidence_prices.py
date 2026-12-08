@@ -1,5 +1,5 @@
 """Carry literal merchant asking prices into a scenario as display-only evidence."""
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import http.client
 import os
 import re
@@ -259,7 +259,7 @@ def catalog_followup(offers, attempts, name, direction, checked_at, deadline):
 
 
 def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,china_sellers=False,us_sellers=False,plain_fallback=False,
-                   catalog_id=None,competitor=False,on_failure=None):
+                   catalog_id=None,competitor=False,on_failure=None,deadline=None):
     """Discover candidates from a short catalog identity. Each result still requires an opened offer."""
     name=subject_name(subject).strip()
     if not sales and (direct:=ADAFRUIT_ID.fullmatch(name)):
@@ -301,14 +301,21 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
         queries.insert(0, (f'{catalog_id} {"ships from China US duties included" if china_sellers else "price in stock"} {exclusions}', "en-US"))
     results=[]
     failures=[]
-    with ThreadPoolExecutor(max_workers=len(queries)) as pool:
+    pool = ThreadPoolExecutor(max_workers=len(queries))
+    try:
         search_options={"limit": 18} if plain_fallback else {"limit": 8} if sales else {}
         searches=[pool.submit(discover,query,market,**search_options) for query,market in dict.fromkeys(queries)]
+        done, _ = wait(searches, timeout=None if deadline is None else max(0, deadline - time.monotonic()))
         for search in searches:
-            try:results.append(search.result())
+            try:
+                if search not in done:
+                    raise SourceError("This public search did not finish within the discovery budget.")
+                results.append(search.result())
             except WEB_ERRORS as exc:
                 failures.append(exc)
                 results.append([])
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     if not any(results) and len(failures)==len(searches):raise failures[0]
     if on_failure and failures:
         on_failure(failures[0])
@@ -377,6 +384,8 @@ GIZTOP = "https://www.giztop.com/huawei-mate-60-pro.html"
 XTECHZ = "https://www.xtechzplus.com/products/huawei-mate-60-pro-5g-dual-sim-12gb-512gb-china-version"
 EBAY = "https://www.ebay.com/sch/i.html"
 WEB_ERRORS = (SourceError, OSError, ValueError, UnicodeError, http.client.HTTPException)
+MERCHANT_LOOKUP_SECONDS = 9
+PRODUCT_LOOKUP_GRACE_SECONDS = 6
 MATE = re.compile(r"(?:huawei\s*|华为\s*)?mate\s*60\s*pro(?![+\w])", re.I)
 SIZES = re.compile(r"(\d+)\s*(GB|TB)\b", re.I)
 RESTRICTED_MERCHANTS = {
@@ -1162,18 +1171,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
+    market_tasks = []
     if term and not photo:
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
         primary_hosts=(*primary_hosts, *sorted(seller_hosts))
-        discovery = ("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts))
-        if competitor or eligible_equipment_sellers(subject, direction):
-            tasks.insert(0, discovery)
-        else:
-            tasks.insert(2, discovery)
+        market_tasks.append(("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts)))
         if direction=="CN_US" and isinstance(subject,dict):
-            tasks.insert(3, ("Mainland China seller search",None,"facts",lambda:china_merchants()))
+            market_tasks.append(("Mainland China seller search",None,"facts",lambda:china_merchants()))
         if direction=="US_CN":
-            tasks.insert(3, ("US retail source-market search",None,"facts",lambda:us_merchants()))
+            market_tasks.append(("US retail source-market search",None,"facts",lambda:us_merchants()))
         from woo_products import observations as woo_observations, stores as woo_stores
         buyer_market="US" if direction=="CN_US" else "CN"
         for origin in [origin for origin,market in woo_stores().items() if market==buyer_market][:2]:
@@ -1234,24 +1240,44 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 re.search(r"\bHTTP (?:401|429|451)\b|robots|crawl policy|challenge", item.get("reason",""),re.I))
 
     def read_independent(urls, task, coverage, min_seller_hosts, seller_roles, prior_rows):
-        remaining=list(dict.fromkeys(urls))[:6]
-        blocked=set()
-        observations,attempts=[],[]
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            while remaining:
-                distinct={}
-                for url in remaining:
-                    distinct.setdefault(merchant_host(url),url)
-                batch=list(distinct.values())[:2]
-                for url,(_,rows,details) in zip(batch,pool.map(probe,(task(url) for url in batch))):
+        remaining = dict(enumerate(list(dict.fromkeys(urls))[:6]))
+        blocked, pending, findings = set(), {}, {}
+        observations = list(prior_rows)
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            while remaining or pending:
+                busy = {merchant_host(url) for _, url in pending.values()}
+                for index, url in list(remaining.items()):
+                    if len(pending) == 2 or time.monotonic() >= deadline:
+                        break
+                    host = merchant_host(url)
+                    if host in blocked:
+                        remaining.pop(index)
+                    elif host not in busy:
+                        pending[pool.submit(probe, task(url))] = (index, url)
+                        busy.add(host)
+                        remaining.pop(index)
+                if not pending:
+                    break
+                done, _ = wait(pending, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+                if not done:
+                    for index, url in pending.values():
+                        findings[index] = [], [checked(merchant_host(url), url, "unavailable",
+                                                       "The publisher did not finish within this product lookup.")]
+                    break
+                for job in done:
+                    index, url = pending.pop(job)
+                    _, rows, details = job.result()
+                    findings[index] = rows, details
                     observations.extend(rows)
-                    attempts.extend(details)
                     if any(refused_access(item) for item in details):
                         blocked.add(merchant_host(url))
-                if coverage_found([*prior_rows,*observations], coverage, min_seller_hosts, seller_roles) or time.monotonic() >= deadline:
+                if coverage_found(observations, coverage, min_seller_hosts, seller_roles):
                     break
-                remaining=[url for url in remaining if url not in batch and merchant_host(url) not in blocked]
-        return observations,attempts
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        ordered = [findings[index] for index in sorted(findings)]
+        return [row for rows, _ in ordered for row in rows], [detail for _, details in ordered for detail in details]
 
     def search_merchants(market,task,coverage,*,excluded=(),min_seller_hosts=0,
                          seller_roles=("merchant-retail-ask",),prior_rows=(),enrich_identity=False,**options):
@@ -1275,8 +1301,12 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             def record_failure(exc):
                 attempts.append(checked(label,None,"unavailable",exc))
             try:
+                # Leave time to open product records even when one search provider stalls.
+                time_left = max(0, deadline - time.monotonic())
+                search_deadline = deadline - min(2.5, time_left / 2)
                 urls=discover_exact(subject,market,excluded_hosts=tuple(sorted(seen)),sales=True,
-                                    on_failure=record_failure,**options,**({"plain_fallback":True} if plain else catalog_search))
+                                    on_failure=record_failure,deadline=search_deadline,**options,
+                                    **({"plain_fallback":True} if plain else catalog_search))
             except WEB_ERRORS as exc:
                 record_failure(exc)
                 continue
@@ -1358,12 +1388,14 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                                 excluded=(checkout_host,) if checkout_host else (),china_sellers=True,
                                 min_seller_hosts=2,seller_roles=("china-seller-ask","merchant-retail-ask",DELIVERED))
 
-    deadline=time.monotonic()+9
-    request_deadline=deadline+6
+    deadline=time.monotonic()+MERCHANT_LOOKUP_SECONDS
+    request_deadline=deadline+PRODUCT_LOOKUP_GRACE_SECONDS
     from domestic_delivery_lookup import discover_checkout, supported_name as delivery_name
 
     if not photo and (delivery_subject := delivery_name(subject, direction, quantity, order_text)):
         tasks.insert(0, ("Live delivered seller comparison", None, "merchant", lambda:discover_checkout(delivery_subject, request_deadline)))
+    # Start the separate source and destination markets even if a specialist source is slow.
+    tasks = market_tasks + tasks
     if tasks:
         pool = ThreadPoolExecutor(max_workers=4)
         try:

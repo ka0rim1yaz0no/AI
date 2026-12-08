@@ -61,7 +61,7 @@ async function check({ name, direction, seller, auction, feeReference, wholesale
       const record = rows.find(row => row.generalReference && row.priceRole === 'marketplace-fee-schedule')
       assert.ok(record?.useForCost === false && record.observationDate)
       await expect(table.getByRole('row', { name: /^Selling fees/ })).toContainText('Published schedule')
-      await expect(table.getByRole('row', { name: /^Selling fees/ })).toContainText('Actual fees unavailable')
+      await expect(table.getByRole('row', { name: /^Selling fees/ })).toContainText('The fee total still depends on the transaction')
       assert.ok(!rows.some(row => row.priceRole === 'completed-resale-projected-net'))
     }
     if (wholesale) {

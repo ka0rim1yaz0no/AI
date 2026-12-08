@@ -37,7 +37,11 @@ PRODUCT = re.compile(
 )
 PRIVATE = re.compile(r"\b(?:my|our|your|supplier|quote|order|address|checkout|password|customer|ebay|amazon|"
                      r"shipping|freight|cost|profit|contact|invoice|phone|email)\b", re.I)
-BEER_PACK_SUFFIX = re.compile(r"\s+\d{1,3}/\d{1,3}\s+(?:NR|CAN|BTL|BOTTLE)\b(?:\s*[-–]\s*\d{1,3}(?:\.\d+)?\s*(?:[O0]Z|\.0Z))?$", re.I)
+BEER_PACK_SUFFIX = re.compile(
+    r"\s+\d{1,3}/(?P<count>\d{1,3})\s+(?:NR|CANS?|BTL|BOTTLES?)\b"
+    r"(?:\s*[-–]\s*(?P<volume>\d{1,3}(?:\.\d{1,3})?)\s*(?:FL\s*\.?\s*OZ|[O0]Z|(?<=\d)Z))?$", re.I,
+)
+NON_ALCOHOLIC = re.compile(r"\b(?:non[- ]?alcoholic|alcohol[- ]?free|n/?a|zero alcohol|0\.0+\s*%?)\b", re.I)
 ROW_ID = re.compile(r"row-[A-Za-z0-9_.~-]{12,45}")
 CODE = re.compile(r"\d{3,10}")
 SALES_FIELDS = ":id,calendar_year,cal_month_num,item_code,item_description,item_type,rtl_sales,whs_sales"
@@ -97,6 +101,23 @@ def exact_inventory(requested, item):
             return False
         description = description[:declared_pack.start()]
     return words(description) == name
+
+
+def beer_pack(item):
+    """Read the container count and fluid ounces from the county's labeled retail pack."""
+    description, category, listed_size = (str(item.get(key) or "") for key in ("description", "category", "size"))
+    if not re.search(r"\bbeer\b", category, re.I) or NON_ALCOHOLIC.search(f"{category} {description}"):
+        return None
+    declared = PACKAGE.search(description)
+    listed = re.fullmatch(MEASURE, listed_size.strip(), re.I)
+    if not declared or not listed or not (size := package_size(listed["number"], listed["unit"])):
+        return None
+    suffix = BEER_PACK_SUFFIX.search(description[:declared.start()].rstrip(" -")) if size[0] == "pack" else None
+    if (not suffix or not suffix["volume"] or Decimal(suffix["count"]) != size[1]
+            or package_size(declared["number"], declared["unit"]) != size):
+        return None
+    volume = Decimal(suffix["volume"])
+    return (int(size[1]), volume) if 1 <= size[1] <= 48 and 0 < volume <= 64 else None
 
 
 def open_record(url, deadline, policy=None, retry=True):
@@ -195,6 +216,7 @@ def catalog_price(item, url, stamp, day):
         "value": f"USD {price:,.2f}",
         "amount": str(price), "currency": "USD", "unit": "listed bottle or pack", "observationDate": observed.isoformat(),
         "priceRole": "county-retail-ask" if current else "county-catalog-price", "availabilityStatus": availability,
+        "countyCategory": item.get("category"),
         "conditions": ("County ABS inventory and price for the exact catalog item. Store availability, promotions, tax and delivery are separate."
                        if current else "Price in the dated county catalog. This record does not establish a currently available offer."),
     }

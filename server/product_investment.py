@@ -1394,10 +1394,11 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
             report.setdefault("costSourceChecks",[]).extend(attempts)
     from automatic_economics import add_published_costs, add_freight_screen
     from delivered_offers import add_delivered_spread
-    from resale_economics import COMPLETED_SPREAD, add_completed_resale, add_public_resale_scenario
+    from resale_economics import COMPLETED_SPREAD, add_completed_resale, add_documented_sale_counts, add_public_resale_scenario
 
     report=add_published_costs(report)
     report=add_completed_resale(report)
+    report=add_documented_sale_counts(report)
     if not any(row.get("priceRole") == COMPLETED_SPREAD for section in report["sections"] for row in section["items"]):
         report=add_delivered_spread(report)
     if not cost_only:

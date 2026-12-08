@@ -22,9 +22,9 @@ const priceRoles = new Map([
   ['marketplace-comparable-sale', 'completed'],
   ['merchant-declared-origin', 'origin'],
   ['merchant-order-minimum', 'orderMinimum'], ['merchant-minimum-order', 'orderMinimum'],
-  ['merchant-packaging-spec', 'itemSpecs'], ['merchant-dispatch-terms', 'freight'],
+  ['merchant-packaging-spec', 'itemSpecs'], ['merchant-packaged-weight', 'itemSpecs'], ['merchant-dispatch-terms', 'freight'],
   ['alternate-seller-availability', 'alternateSellers'], ['alternate-listing-gross-weight', 'alternateSellers'],
-  ['alternate-seller-delivery-policy', 'alternateSellers'], ['alternate-seller-shipping-rate', 'alternateSellers'],
+  ['alternate-seller-delivery-policy', 'alternateSellers'], ['alternate-seller-shipping-rate', 'delivery'],
   ['merchant-comparable-ask', 'price'], ['merchant-photo-candidate-ask', 'price'], ['merchant-photo-candidate-shipping', 'delivery'],
   ['china-seller-ask', 'chinaPrice'], ['china-price-reference', 'chinaPrice'],
   ['us-source-retail-ask', 'usPrice'],
@@ -32,9 +32,12 @@ const priceRoles = new Map([
   ['open-prices-receipt', 'completed'], ['open-prices-shelf-tag', 'price'], ['captured-ebay-ask', 'price'],
   ['historical-manufacturer-rrp', 'price'], ['previous-merchant-observation', 'price'],
   ['merchant-reported-sold-units', 'sales'], ['county-reported-sold-units', 'sales'], ['municipal-sold-lots', 'sales'],
-  ['captured-ebay-listed-sold', 'sales'], ['merchant-buyer-shipping', 'delivery'], ['captured-ebay-buyer-shipping', 'delivery'],
-  ['merchant-checkout-delivered-price', 'retailDelivered'],
-  ['published-cost-subtotal', 'landed'], ['published-cost-resale-floor', 'profit'], ['us-distilled-spirits-excise', 'tax'],
+  ['captured-ebay-listed-sold', 'sales'], ['documented-completed-sales', 'sales'],
+  ['merchant-buyer-shipping', 'delivery'], ['captured-ebay-buyer-shipping', 'delivery'],
+  ['marketplace-sale-buyer-shipping', 'delivery'], ['marketplace-sale-fulfillment', 'outbound'],
+  ['merchant-checkout-delivered-price', 'retailDelivered'], ['alternate-domestic-delivered-price', 'retailDelivered'],
+  ['published-cost-subtotal', 'landed'], ['published-cost-resale-floor', 'profit'],
+  ['us-distilled-spirits-excise', 'tax'], ['us-beer-excise', 'tax'], ['market-break-even', 'profit'],
   ['exact-international-freight', 'freight'], ['seller-prepaid-import-charges', 'tax'],
   ['buycn-freight-estimate', 'freight'],
   ['merchant-delivered-landed-cost', 'landed'], ['merchant-delivered-gross-spread', 'profit'],
@@ -56,17 +59,24 @@ const figureLabels = new Map([
   ['International freight per order', 'freight'], ['USPS published base postage', 'freight'],
   ['USPS published small-parcel postage benchmark', 'freight'],
   ['Base duty per order', 'tax'], ['Additional tariffs per order', 'tax'], ['Import tax per order', 'tax'],
+  ['Base duty rate', 'tax'], ['Additional tariff rate', 'tax'], ['Import tax rate', 'tax'], ['Other entry fees per order', 'tax'],
   ['Combined duties, taxes and entry fees per order', 'tax'], ['Combined entry charges for this order quantity', 'tax'],
   ['Order cash for base duty', 'tax'], ['Order cash for additional tariffs', 'tax'], ['Order cash for import tax', 'tax'],
   ['USITC published General column', 'tax'], ['General-column duty scenario', 'tax'], ['Import VAT valuation provision', 'tax'],
   ['China standard goods VAT rate', 'tax'],
-  ['Projected landed cash cost', 'landed'], ['Known upfront subtotal', 'landed'], ['Goods plus published USPS base postage', 'landed'],
+  ['Projected landed cash cost', 'landed'], ['Landed cost per purchased unit', 'landed'], ['Goods cost', 'landed'],
+  ['Known upfront subtotal', 'landed'], ['Known upfront cost per purchased unit', 'landed'], ['Goods plus published USPS base postage', 'landed'],
+  ['Selling fee on gross sales', 'sellingFees'], ['Flat selling fee per sale', 'sellingFees'],
+  ['Fixed selling and fulfillment cost per sale', 'sellingFees'], ['Projected selling and fulfillment charges', 'sellingFees'],
   ['Projected order contribution', 'profit'], ['Room for remaining costs before break-even', 'profit'],
+  ['Break-even selling price per sale', 'profit'], ['Per-unit room for uncounted costs', 'profit'],
   ['Break-even ceiling at the observed price', 'profit'], ['Remaining cost allowance at the observed price', 'profit'],
 ])
 
 const referenceTax = new Set(['USITC published General column', 'General-column duty scenario', 'Import VAT valuation provision', 'China standard goods VAT rate'])
-const conditionalFigures = new Set(['Break-even ceiling at the observed price', 'Remaining cost allowance at the observed price'])
+const conditionalFigures = new Set(['Break-even ceiling at the observed price', 'Remaining cost allowance at the observed price',
+  'Room for remaining costs before break-even', 'Per-unit room for uncounted costs'])
+const excludedQuality = new Set(['expired', 'future', 'directory'])
 const scenarioFields = new Map([
   ['Supplier cost per purchased unit', 'unitPrice'], ['Expected US-dollar selling price per sale', 'sellingPrice'],
   ['International freight per order', 'freight'],
@@ -88,6 +98,14 @@ const missingFigures = {
   landed: ['Full landed cost unavailable', 'The full total depends on supplier cost, freight and entry charges.'],
   sellingFees: ['Actual fees unavailable', 'The fee depends on the selling venue, seller plan and transaction.'],
   profit: ['Profit not calculated', 'Net profit needs a matched resale, landed cost, selling fees and fulfillment charges.'],
+}
+
+const partialGaps = {
+  delivery: 'A current buyer rate needs a matching destination and shipment.',
+  freight: 'A rate for the packed parcel and delivery address is still needed.',
+  tax: 'The total still needs any duties, taxes and entry fees outside these records.',
+  landed: 'Uncovered freight, insurance and import charges can still change the full landed total.',
+  sellingFees: 'The fee total still depends on the transaction and the applicable selling terms.',
 }
 
 const evidenceStates = {
@@ -122,7 +140,8 @@ function stateFor(row) {
   if (evidenceStates[quality?.status]) return evidenceStates[quality.status]
   if (row.status === 'user-provided') return 'User-provided'
   if (row.status === 'calculated') return row.conditional || conditionalFigures.has(row.label) ||
-    ['china-goods-scenario', 'us-distilled-spirits-excise'].includes(row.priceRole) ? 'Conditional calculation' : 'Calculated'
+    ['china-goods-scenario', 'us-distilled-spirits-excise', 'us-beer-excise', 'market-break-even'].includes(row.priceRole) ?
+    'Conditional calculation' : 'Calculated'
   if (['marketplace-fee-schedule', 'marketplace-withdrawal-fee-reference'].includes(row.priceRole)) return 'Published schedule'
   if (row.priceRole === 'buycn-freight-estimate' && row.status === 'sourced') return 'Published freight estimate'
   if (row.label === 'USPS published small-parcel postage benchmark' || row.shippingRole === 'carrier-shipping-benchmark') return 'Published benchmark'
@@ -164,6 +183,15 @@ function scopeFor(row) {
   }
   if (['merchant-comparable-ask', 'merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) ||
     row.priceRole === 'marketplace-comparable-sale' || row.comparableExample) scope.unshift(row.variant)
+  if (row.priceRole === 'documented-completed-sales') {
+    scope.unshift(row.variant)
+    scope.push(row.market || row.country, row.condition)
+  }
+  if (row.priceRole === 'alternate-seller-shipping-rate') scope.unshift(row.variant)
+  if (['marketplace-sale-buyer-shipping', 'marketplace-sale-fulfillment'].includes(row.priceRole)) {
+    scope.unshift(row.variant)
+    scope.push(row.marketplace || row.market)
+  }
   if (row.marketBasis) scope.unshift(row.marketBasis)
   if (row.marketplaceName) scope.unshift(row.marketplaceName)
   if (row.priceRole === 'merchant-photo-candidate-ask') {
@@ -172,7 +200,11 @@ function scopeFor(row) {
     else scope.push('Stock unconfirmed')
   }
   if (['china-seller-ask', 'china-price-reference', 'us-source-retail-ask'].includes(row.priceRole)) scope.unshift(row.variant)
-  if (metricFor(row) === 'retailDelivered') scope.unshift(row.variant)
+  if (metricFor(row) === 'retailDelivered') {
+    scope.unshift(row.variant)
+    scope.push(row.destinationRegion || [row.country, row.postalCode].filter(Boolean).join(' '))
+    if (Number(row.quantity) > 0) scope.push(row.quantity + (Number(row.quantity) === 1 ? ' unit' : ' units'))
+  }
   if (row.priceRole === 'merchant-retail-ask' && row.crossBorderOffer && row.shipsFromCountry === 'CN') {
     scope.unshift(row.variant)
     if (row.availabilityStatus === 'reported-available') scope.push('Seller reports in stock')
@@ -217,29 +249,40 @@ function displayValue(row, report) {
 
 function productFigures(report, inputs, result) {
   const rows = (report.sections || []).flatMap(group => group.items || [])
-  const alternateMarket = rows.find(row => row.priceRole === 'benchmark-marketplace-fee' && row.marketplaceName)?.marketplace
+  const feeMarkets = new Set(rows.filter(row => ['marketplace-completed-sale', 'marketplace-completed-sale-fee',
+    'benchmark-marketplace-fee'].includes(row.priceRole) && row.marketplace && ['sourced', 'calculated'].includes(row.status) &&
+    !excludedQuality.has((row.quality || row.evidence?.quality)?.status)).map(row => row.marketplace))
   const blocked = [
     ...inputs.blockedFields.map(field=>({field})),
     ...(report.sourceQuality?.excludedInputs || []),
     ...(report.evidenceConflicts || []).filter(conflict => conflict.material !== false),
   ]
   const landedBlocked = blocked.some(({field}) => landedFields.has(field))
-  const profitBlocked = landedBlocked || blocked.some(({field}) => sellingFields.has(field))
+  const goodsBlocked = blocked.some(({field}) => ['quantity', 'unitPrice', 'supplierCurrency', 'fx'].includes(field))
+  const sellingBlocked = blocked.some(({field}) => sellingFields.has(field))
+  const profitBlocked = landedBlocked || sellingBlocked
   const ceilingBlocked = blocked.some(({field}) => field === 'quantity' || field === 'sellable' || field === 'sellingPrice')
   const taxBlocked = blocked.some(({field}) => customsFields.has(field))
   const figures = new Map()
   const seen = new Set()
   const scenarioMetrics=new Map([['Projected landed cash cost',['landed','Upfront cash',result.upfront]],['Projected order contribution',['profit','Order profit',result.orderProfit]]]);
   for (const row of rows) {
-    if (scenarioMetrics.has(row.label)) continue;
-    if (alternateMarket && row.priceRole === 'marketplace-fee-schedule' && row.marketplace !== alternateMarket) continue
+    if (scenarioMetrics.has(row.label) || excludedQuality.has((row.quality || row.evidence?.quality)?.status)) continue
+    if (feeMarkets.size && row.priceRole === 'marketplace-fee-schedule' && !feeMarkets.has(row.marketplace)) continue
     if (Number(inputs.quantity) !== 1 && ['exact-international-freight', 'seller-prepaid-import-charges',
       'merchant-delivered-landed-cost', 'merchant-price-and-international-delivery', 'merchant-delivered-gross-spread',
       'completed-resale-item-spread', 'completed-resale-projected-net'].includes(row.priceRole)) continue;
     const metric = metricFor(row)
-    const profitFigureBlocked = row.label === 'Break-even ceiling at the observed price' ? ceilingBlocked : profitBlocked
-    if (!metric || row.value == null || row.value === '' || (landedBlocked && metric === 'landed') ||
-      (profitFigureBlocked && metric === 'profit') || (taxBlocked && metric === 'tax' && !referenceTax.has(row.label))) continue
+    if (!metric || row.value == null || row.value === '') continue
+    if (row.source === 'Scenario calculation') {
+      if (report.economics) continue
+      if (metric === 'landed' && (row.label === 'Goods cost' ? goodsBlocked : landedBlocked)) continue
+      if (metric === 'profit' && profitBlocked) continue
+      if (metric === 'tax' && taxBlocked) continue
+      if (metric === 'sellingFees' && sellingBlocked) continue
+    }
+    if (row.label === 'Break-even ceiling at the observed price' && ceilingBlocked) continue
+    if (row.label === 'Remaining cost allowance at the observed price' && profitBlocked && !row.calculationInputs?.length) continue
     const key = JSON.stringify([metric, row.label, row.value, row.recordUrl || row.source, row.recordLocator])
     if (seen.has(key)) continue
     const status = stateFor(row)
@@ -267,17 +310,21 @@ function completeFigure(metric, figure) {
     (figure.row.priceRole === 'merchant-retail-ask' && figure.row.crossBorderOffer && figure.row.shipsFromCountry === 'CN')
   if (metric === 'price') return !['county-catalog-price', 'merchant-comparable-ask', 'merchant-photo-candidate-ask'].includes(figure.row.priceRole)
   if (metric === 'completed') return figure.row.priceRole !== 'marketplace-comparable-sale'
-  if (metric === 'sales') return figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
-  if (metric === 'delivery') return figure.row.priceRole !== 'china-domestic-shipping'
+  if (metric === 'sales') return figure.row.priceRole !== 'documented-completed-sales' &&
+    figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
+  if (metric === 'delivery') return !['china-domestic-shipping', 'merchant-photo-candidate-shipping',
+    'marketplace-sale-buyer-shipping', 'alternate-seller-shipping-rate'].includes(figure.row.priceRole)
   if (metric === 'freight') return figure.row.label === 'International freight per order' || figure.row.priceRole === 'exact-international-freight'
   if (metric === 'tax') return figure.row.label === 'Combined entry charges for this order quantity' || figure.row.priceRole === 'seller-prepaid-import-charges'
-  if (metric === 'landed') return figure.row.label === 'Projected landed cash cost' || figure.row.priceRole === 'merchant-delivered-landed-cost'
-  if (metric === 'sellingFees') return ['marketplace-completed-sale-fee', 'benchmark-marketplace-fee'].includes(figure.row.priceRole)
+  if (metric === 'landed') return ['Projected landed cash cost', 'Landed cost per purchased unit'].includes(figure.row.label) ||
+    figure.row.priceRole === 'merchant-delivered-landed-cost'
+  if (metric === 'sellingFees') return ['marketplace-completed-sale-fee', 'benchmark-marketplace-fee'].includes(figure.row.priceRole) ||
+    figure.row.label === 'Projected selling and fulfillment charges'
   if (metric === 'profit') return figure.row.label === 'Projected order contribution' || netProfitRoles.has(figure.row.priceRole)
   return true
 }
 
-function missingFigure(report, metric) {
+function missingFigure(report, metric, figures) {
   const attempts = report.productEvidence?.attempts || []
   const rows = (report.sections || []).flatMap(section => section.items || [])
   if (metric === 'completed' && rows.some(row => row.priceRole === 'marketplace-comparable-sale')) {
@@ -303,6 +350,9 @@ function missingFigure(report, metric) {
     return ['No destination resale price verified', 'The available records do not establish a Chinese resale price for this exact item.']
   }
   if (metric === 'sales') {
+    if (figures.some(({row}) => row.priceRole === 'documented-completed-sales')) {
+      return ['Total volume unpublished', 'These records show documented sales. Total marketplace volume was not published.']
+    }
     const lookup = attempts.find(check => check.sourceName === 'Public product-page discovery')
     if (lookup?.status === 'unavailable') return ['Sales lookup interrupted', 'The automatic check could not finish.']
     if (lookup?.status === 'confirmed' || lookup?.status === 'opened-no-match') {
@@ -330,7 +380,8 @@ function Figure({figure,report}) {
       {!narrative && <p>{row.label}</p>}
       {scope && <small>{scope}</small>}
     </div>
-    {row.proof?<FigureEvidence name={row.proof} report={report} direction={report.direction}/>:<EvidencePanel item={row}/>}
+    {row.proof?<FigureEvidence name={row.proof} report={report} direction={report.direction}/>:<EvidencePanel item={row}
+      ariaLabel={'View evidence for ' + row.label}/>}
   </div>
 }
 
@@ -358,11 +409,12 @@ export default function ProductDataTable({report}) {
           'auctionReference', 'cameraArchive', 'retailDelivered'].includes(metric) && !items.length) return null
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
-        const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)
+        const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric,items)
         return <tr key={metric}><th scope="row">{label}</th><td>
           {items.map(figure=><Figure key={figure.key} figure={figure} report={report}/>)}
           {missing && <div className="product-data-pending">
-            <strong>{missing[0]}</strong><p className="product-data-note">{missing[1]}</p>
+            {!items.length && <strong>{missing[0]}</strong>}
+            <p className="product-data-note">{(items.length && partialGaps[metric]) || missing[1]}</p>
           </div>}
         </td></tr>
       })}
@@ -373,7 +425,8 @@ export default function ProductDataTable({report}) {
 function FocusedProductData({scope}) {
   const price = scope.metric === 'price'
   const title = price ? 'Current asking prices' : scope.metric === 'completed' ? 'Completed sale prices' : 'Sold count'
-  const records = (scope.items || []).filter(row => row.status === 'sourced' &&
+  const records = (scope.items || []).filter(row => (row.status === 'sourced' ||
+    scope.metric === 'sales' && row.priceRole === 'documented-completed-sales' && row.status === 'calculated') &&
     !['Future-dated', 'Expired', 'Unconfirmed record', 'Conflicting reports', 'Research reference'].includes(stateFor(row)) &&
     (!price || !uncertainStates.has(stateFor(row))))
   return <section className="product-query-scope" aria-label={title}>

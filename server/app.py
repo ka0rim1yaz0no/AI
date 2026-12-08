@@ -29,6 +29,7 @@ import county_sales_cache
 from evidence import annotate_report
 import openai_provider
 import trend_roundup
+from resale_economics import DOCUMENTED_SALES
 from sources import MODEL_CONCURRENCY, model_progress, now
 
 
@@ -293,7 +294,9 @@ def worker():
                     excluded = {"future", "expired", "unverified", "directory", "date-unknown"}
                     if focus["metric"] == "price":
                         excluded.update(("stale", "historical", "cached"))
-                    focus["items"] = [row for row in focus["items"] if row.get("status") == "sourced" and
+                    focus["items"] = [row for row in focus["items"] if (row.get("status") == "sourced"
+                                      or focus["metric"] == "sales" and row.get("status") == "calculated"
+                                      and row.get("priceRole") == DOCUMENTED_SALES) and
                                       row.get("quality", {}).get("status") not in excluded]
                     report["answer"] = focus["summary"] if focus["items"] else focus["empty"]
                 elif report.get("productOverview"):

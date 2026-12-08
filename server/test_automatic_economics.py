@@ -94,7 +94,9 @@ class AutomaticEconomicsTests(unittest.TestCase):
         price = goods_offer()
         target = {"amount": "30", "currency": "%"}
         case = add_published_costs(report("CN_US", price, target=target))
-        floor, = case["sections"][-1]["items"]
+        subtotal, break_even, floor = case["sections"][-1]["items"]
+        self.assertEqual((subtotal["label"], subtotal["value"]), (PARTIAL, "USD 19.00"))
+        self.assertEqual((break_even["label"], break_even["value"]), (MINIMUM, "USD 19.00"))
         self.assertEqual((floor["label"], floor["value"]), (GOODS_TARGET_MINIMUM, "USD 27.15"))
         self.assertEqual(floor["priceRole"], "published-cost-resale-floor")
         self.assertEqual(floor["status"], "calculated")
@@ -121,9 +123,21 @@ class AutomaticEconomicsTests(unittest.TestCase):
                 self.assertEqual(len(case["sections"]), 1)
         for case in (
             report("US_CN", price, target=target), report("CN_US", price, quantity=2, target=target),
-            report("CN_US", price), report("CN_US", price, {**price, "amount": "23.00"}, target=target),
+            report("CN_US", price, {**price, "amount": "23.00"}, target=target),
         ):
             self.assertEqual(len(add_published_costs(case)["sections"]), 1)
+
+    def test_exact_goods_price_without_delivery_appears_in_cost_estimates(self):
+        price = goods_offer()
+        case = report("CN_US", price)
+        case["investmentContext"]["goal"] = "landed-cost"
+        add_published_costs(case)
+        subtotal, = case["sections"][-1]["items"]
+        self.assertEqual((subtotal["label"], subtotal["value"]), (PARTIAL, "USD 19.00"))
+        self.assertEqual(subtotal["calculationInputs"][0]["recordUrl"], price["recordUrl"])
+        self.assertIn("duty, tax and entry fees remain separate", subtotal["conditions"])
+        self.assertFalse(subtotal["useForCost"])
+        self.assertEqual(case["economicInputs"], {"quantity": 1})
 
     def test_published_parcel_is_conditional_and_keeps_both_exact_sources(self):
         price = record("US retail asking price", "15.95", priceRole="us-source-retail-ask", country="US")

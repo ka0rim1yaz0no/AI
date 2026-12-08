@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from delivery_scope import PORTLAND_ZIP, portland_applies, requested_delivery
 from delivered_offers import DELIVERED, ROUTES, cash, components, current_offer, fresh, same_catalog_item, valid_on
+from product_variants import VARIANT_FIELDS, normalized
 from site_products import amount_key, boundary
 
 
@@ -17,6 +18,7 @@ BENCHMARK_NET = "benchmark-one-unit-net"
 BENCHMARK_RESALE_FLOOR = "benchmark-resale-floor-after-fees"
 PRICE_PARITY_NET = "benchmark-price-parity-net"
 ALTERNATE_PROCEEDS = "alternate-marketplace-net-proceeds"
+DOCUMENTED_SALES = "documented-completed-sales"
 AUCTION_PRICE_BASIS = "government auction hammer price"
 SALE_WINDOW_DAYS = 90
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
@@ -56,6 +58,59 @@ def usable_completed_sale(row, as_of):
     return bool(observed_sale_time(row, as_of) and exact_record(row) and (
         fresh(row, as_of) or (row.get("evidenceMode") == "manually-reviewed-marketplace-record"
                              and valid_on(row, as_of))))
+
+
+def documented_sale_counts(rows, as_of):
+    """Count distinct, recent completed transaction records within each published variant scope."""
+    scope_fields = ("marketplace", "country", "market", "currency", "variant", "brand", "mpn", "gtin",
+                    "bundleKey", "packQuantity", "condition", *VARIANT_FIELDS)
+    transactions = {}
+    for row in rows:
+        amount = amount_key(row.get("amount"))
+        if (row.get("priceRole") != "marketplace-completed-sale" or row.get("status") != "sourced"
+                or row.get("saleState") != "completed" or row.get("saleMarketType") != "consumer-resale"
+                or row.get("priceBasis") != "item-only" or amount is None or amount <= 0
+                or not all(row.get(key) for key in ("marketplace", "transactionId", "variant", "condition", "packQuantity"))
+                or not usable_completed_sale(row, as_of)):
+            continue
+        observed = observed_sale_time(row, as_of).date().isoformat()
+        scope = tuple(normalized(row.get(key)) for key in scope_fields)
+        key = scope[0], str(row["transactionId"])
+        signature = scope, observed, amount, row.get("quantity")
+        transactions.setdefault(key, {}).setdefault(signature, row)
+    groups = {}
+    for records in transactions.values():
+        if len(records) == 1:
+            (scope, observed, _, _), row = next(iter(records.items()))
+            groups.setdefault(scope, []).append((observed, row))
+    results = []
+    for records in groups.values():
+        ordered = sorted(records, key=lambda entry: entry[0])
+        end, last = ordered[-1]
+        start = ordered[0][0]
+        items = [row for _, row in ordered]
+        count = len(items)
+        result = {key:last[key] for key in ("country", "market", "marketplace", "sourceName", "recordUrl",
+                                            "variant", "condition", "packQuantity") if last.get(key)}
+        results.append({**result, "label":"Completed sales documented", "priceRole":DOCUMENTED_SALES,
+                        "value":f"{count} documented {'sale' if count == 1 else 'sales'}", "amount":str(count),
+                        "unit":"completed transaction records", "checkedAt":as_of.isoformat(timespec="seconds"),
+                        "observationDate":end, "periodStart":start, "periodEnd":end,
+                        "recordLocator":f"Completed sale sample · {last['recordLocator']}",
+                        "status":"calculated", "displayOnly":True, "useForCost":False,
+                        "formula":f"Count of distinct matching transaction IDs = {count}",
+                        "conditions":"Counts the public completed-sale records checked for this marketplace, variant, condition and pack. Marketplace-wide volume and later returns remain unverified.",
+                        "calculationInputs":components(*items)})
+    return results
+
+
+def add_documented_sale_counts(report):
+    as_of = boundary(report.get("checkedAt"))
+    if as_of:
+        rows = [row for section in report.get("sections", []) for row in section.get("items", [])]
+        if counts := documented_sale_counts(rows, as_of):
+            report["sections"].append({"title":"Documented completed sales", "items":counts})
+    return report
 
 
 def applies_to_portland(offer):

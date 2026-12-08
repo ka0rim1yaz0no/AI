@@ -1,6 +1,8 @@
 import json
 import os
+import time
 import unittest
+from threading import Event
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,6 +12,70 @@ from test_site_crawl import Publisher, html
 
 
 class IndependentOfferSearch(unittest.TestCase):
+    def test_discovery_preserves_completed_search_when_another_provider_stalls(self):
+        url = "https://independent.example/products/dewalt-dcd791"
+        stalled, release, finished = Event(), Event(), Event()
+        failures = []
+
+        def find(query, _language, **_):
+            if "retailer buy price" in query:
+                stalled.set()
+                release.wait(3)
+                finished.set()
+                return []
+            return [url]
+
+        with patch.object(ep, "discover", side_effect=find):
+            try:
+                urls = ep.discover_exact("DeWalt DCD791", sales=True, competitor=True,
+                                         deadline=time.monotonic() + 0.25, on_failure=failures.append)
+                self.assertTrue(stalled.is_set())
+                self.assertFalse(finished.is_set())
+            finally:
+                release.set()
+
+        self.assertEqual(urls, [url])
+        self.assertIn("within the discovery budget", str(failures[0]))
+
+    def test_slow_listing_preserves_completed_offer_and_other_publisher_fallback(self):
+        name = "DeWalt DCD791"
+        slow = "https://slow.example/products/dewalt-dcd791"
+        blocked = "https://blocked.example/products/dewalt-dcd791"
+        valid = "https://independent.example/products/dewalt-dcd791"
+        stamp = ep.now()
+        row = {"priceRole":"merchant-retail-ask", "status":"sourced", "variant":name, "value":"USD 20.00",
+               "recordUrl":valid, "recordLocator":"Product.offers.price", "checkedAt":stamp}
+        stalled, release, finished = Event(), Event(), Event()
+        empty = {"rows":[], "attempts":[]}
+
+        def open_listing(url, *_args, **_options):
+            if url == slow:
+                stalled.set()
+                release.wait(3)
+                finished.set()
+                return []
+            if url == blocked:
+                raise sources.SourceHTTPError(403)
+            return [row]
+
+        with patch.dict(os.environ, {"AISSISTLY_OFFLINE":"0"}), \
+                patch.multiple(ep, MERCHANT_LOOKUP_SECONDS=0.4, PRODUCT_LOOKUP_GRACE_SECONDS=0.4), \
+                patch("evidence_prices.discover_exact", return_value=[slow, blocked, valid]), \
+                patch("evidence_prices.merchant_record", side_effect=open_listing), \
+                patch("ebay_auto.configured", return_value=False), \
+                patch("auction_sale_sources.discover_auction_sales", return_value=empty), \
+                patch("pango_sales.lookup_pango_sales", return_value=empty):
+            try:
+                report = ep.product_evidence({}, name, "CN_US", as_of=stamp)
+                self.assertTrue(stalled.is_set())
+                self.assertFalse(finished.is_set())
+            finally:
+                release.set()
+
+        self.assertEqual(report["observations"], [row])
+        self.assertTrue(any(attempt["url"] == blocked and attempt["status"] == "blocked" for attempt in report["attempts"]))
+        self.assertTrue(any(attempt["url"] == slow and attempt["status"] == "unavailable" for attempt in report["attempts"]))
+
     def test_empty_or_interrupted_local_search_uses_public_provider(self):
         url = "https://retail.example/products/folding-laptop-stand"
         response = ("https://html.duckduckgo.com/html/", f'<a class="result__a" href="{url}">Item</a>')
