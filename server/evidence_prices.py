@@ -218,7 +218,7 @@ MATE = re.compile(r"(?:huawei\s*|华为\s*)?mate\s*60\s*pro(?![+\w])", re.I)
 SIZES = re.compile(r"(\d+)\s*(GB|TB)\b", re.I)
 RESTRICTED_MERCHANTS = {
     "abbeybiketools.com","breville.com","bringatrailer.com","kingarthurbaking.com","lego.com","moccamaster.com","pimoroni.com","thermos.com",
-    "crateandbarrel.com","kautschhardware.com","kitchenkapers.com","oxo.com",
+    "crateandbarrel.com","kautschhardware.com","kitchenkapers.com","oxo.com","zanduco.com",
 }
 ADAFRUIT_ID = re.compile(
     r"Adafruit\s+(?:(?:product|SKU|PID)\s*[:#]?\s*|#\s*)?([1-9]\d{0,5})"

@@ -53,9 +53,23 @@ class IndependentOfferSearch(unittest.TestCase):
                     self.assertTrue(any(a.get("url")==blocked and a.get("httpStatus")==403 for a in result["attempts"]))
 
     def test_discovery_filters_restricted_sellers_and_matching_html_path(self):
-        for domain in ("oxo.com","crateandbarrel.com","kitchENkapers.com","kautschhardware.com"):
+        for domain in ("oxo.com","crateandbarrel.com","kitchENkapers.com","kautschhardware.com","zanduco.com"):
             self.assertFalse(ep.merchant_url("https://www."+domain+"/products/oxo-good-grips"))
         target="https://retail.example/oxo-good-grips-swivel-peeler-20081.html"
         with patch("evidence_prices.discover", return_value=[target]) as search:
             self.assertEqual(ep.discover_exact({"name":"OXO Good Grips Swivel Peeler","kind":"user-named"},"CN_US",sales=True,plain_fallback=True),[target])
             search.assert_called_once_with("OXO Good Grips Swivel Peeler","en-US",limit=18)
+
+    def test_china_destination_requires_market_evidence_for_the_same_offer(self):
+        ask = {"priceRole":"merchant-retail-ask","currency":"CNY","variant":"Navy","sku":"NAVY-12",
+               "recordUrl":"https://retailer.example/products/test-model","recordLocator":"Product.offers[0].price"}
+        rate = {**ask,"status":"sourced","priceRole":"merchant-buyer-shipping","country":"CN",
+                "recordLocator":"Product.offers[0].shippingDetails.shippingDestination"}
+        self.assertEqual(ep.destination_observations([ask],"US_CN"),[])
+        for wrong in ({**rate,"recordLocator":"Product.offers[1].shippingDetails.shippingDestination"},
+                      {**rate,"country":"HK"}, {**rate,"sku":"BLUE"}, {**rate,"status":"unverified"}):
+            self.assertFalse(any(r["priceRole"]=="merchant-retail-ask" for r in ep.destination_observations([ask,wrong],"US_CN")))
+        matched=ep.destination_observations([ask,rate],"US_CN")[0]
+        self.assertEqual((matched["country"],matched["marketRecordLocator"]),("CN",rate["recordLocator"]))
+        for wrong in ({**ask,"country":"US"}, {**ask,"currency":"USD"}, {**ask,"country":"CN","currency":"HKD"}):
+            self.assertFalse(any(r["priceRole"]=="merchant-retail-ask" for r in ep.destination_observations([wrong,rate],"US_CN")))
