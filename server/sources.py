@@ -409,11 +409,14 @@ def discover(query, language, *, limit=3):
         params = urlencode({"q": query, "format": "json", "language": language})
         try:
             result = local_json(engine.rstrip("/") + "/search?" + params)
-        except SourceHTTPError as exc:
-            if exc.status != 403:
-                raise
+        except SourceError:
+            pass
         else:
-            return [r.get("url", "") for r in result.get("results", [])[:limit] if isinstance(r, dict)]
+            rows = result.get("results") if isinstance(result, dict) else None
+            if isinstance(rows, list):
+                urls = [r["url"] for r in rows if isinstance(r, dict) and isinstance(r.get("url"), str) and r["url"].startswith(("https://","http://"))]
+                if urls:
+                    return urls[:limit]
     location = "cn-zh" if language.startswith("zh") else "us-en"
     _, body = public("https://html.duckduckgo.com/html/?" + urlencode({"q": query, "kl": location}))
     page = Page()
