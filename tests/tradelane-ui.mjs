@@ -6,7 +6,7 @@ import {resolve,sep,extname} from 'node:path'
 import {chromium,expect} from '@playwright/test'
 
 // A built application with transport fixtures to exercise consent and stop without external calls.
-const dist=resolve('dist')
+const dist=resolve(process.env.TRADELANE_TEST_DIST || 'dist')
 const mime={'.woff2':'font/woff2','.css':'text/css','.js':'application/javascript','.html':'text/html','.svg':'image/svg+xml'}
 const server=createServer(async(req,res)=>{
   try {
@@ -29,6 +29,14 @@ const result={
     {title:'Prices',paragraphs:[{text:'Completed transaction for this test fixture.',citations:[evidence]}]}],
   calculatorInputs:{name:'Test coffee press',unitPrice:20,quantity:2},sourceChecks:[{title:'Merchant',status:'Access blocked',reason:'HTTP 403',checkedAt:ts}],
 }
+const charts=Array.from({length:7},(_,i)=>({product:i===0?'Stainless stockpot':'Chart product '+(i+1),rank:i+1,
+  category:'Kitchen',marketplace:'JD',platform:'Rank publisher',chartUrl:'https://example.org/chart/'+i,
+  recordLocator:'$.items['+i+']',dateLocator:'$.asOf',dateProof:{day:'2026-12-09'},metric:'Category chart',
+  signal:i===0?'4 two-hour affiliate sales':'',period:'Rolling two hours'}))
+const trendResult={...result,title:'Physical products trending in China',report:{trendRoundup:{records:charts}},
+  sections:[result.sections[0],{title:'Product and demand',paragraphs:[{text:'Long duplicated claim about Stainless stockpot.',
+    citations:[{url:charts[0].chartUrl}]},{text:'A separate observation from the analyst.',citations:[]}]},
+    ...['Prices','Landed cost and profit','Competition and risks','Next steps'].map(title=>({title,text:'Data for this section.'}))]}
 try {
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH || (existsSync(chrome)?chrome:undefined)})
   await mkdir('test-results',{recursive:true})
@@ -36,7 +44,7 @@ try {
   const page=await context.newPage(), errors=[], submissions=[], cancelled=[]
   page.on('pageerror',e=>errors.push(e.message))
   page.setDefaultTimeout(10000)
-  let hold=false
+  let hold=false, reply=result
   await context.route('**/api/**',async route=>{
     const req=route.request(),url=new URL(req.url())
     let json={}
@@ -48,7 +56,7 @@ try {
     if(url.pathname==='/api/tradelane/research'){
       submissions.push(req.postDataJSON());json={id:'job-'+submissions.length}
     }
-    if(url.pathname.startsWith('/api/jobs/'))json=hold?{status:'running'}:{status:'done',result}
+    if(url.pathname.startsWith('/api/jobs/'))json=hold?{status:'running'}:{status:'done',result:reply}
     if(req.method()==='DELETE'){cancelled.push(url.pathname);json={status:'stopped'}}
     await route.fulfill({json})
   })
@@ -109,6 +117,24 @@ try {
   }
   await page.getByRole('tab',{name:'Analyst',exact:true}).click()
   await page.screenshot({path:'test-results/AISSISTLY-tradelane-phone.png',fullPage:true})
+  hold=false;reply=trendResult
+  await page.getByRole('button',{name:'Best product trends'}).click()
+  await page.getByRole('button',{name:'Analyze',exact:true}).click()
+  const table=page.getByRole('table',{name:'Dated product rankings'})
+  await expect(table.getByRole('row')).toHaveCount(7)
+  await expect(table.getByRole('rowheader',{name:'Stainless stockpot'})).toBeVisible()
+  const first=table.getByRole('row',{name:/Stainless stockpot/})
+  await expect(first).toContainText('4 two-hour affiliate sales')
+  await expect(first).toContainText('Dec 9, 2026')
+  await expect(first.getByRole('link',{name:'Rank publisher'})).toHaveAttribute('href',charts[0].chartUrl)
+  await first.getByText('View evidence').click()
+  await expect(first).toContainText('$.items[0]')
+  await expect(page.getByText('Long duplicated claim about Stainless stockpot.')).toHaveCount(0)
+  await expect(page.getByText('A separate observation from the analyst.')).toBeVisible()
+  await page.getByRole('button',{name:'Show all 7 products'}).click()
+  await expect(table.getByRole('row')).toHaveCount(8)
+  assert.equal(await page.locator('.tl-answer-section h3').count(),6)
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
   assert.deepEqual(errors,[])
   console.log('PASS TradeLane desktop, mobile dark mode, fonts, free default, follow-up, consent, citation age, cancel, calculator, both routes and directory.')
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve))}

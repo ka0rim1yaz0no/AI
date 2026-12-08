@@ -265,6 +265,7 @@ def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP,
                   "variant":title,"brand":candidate[2],"sku":variant["sku"],"variantId":str(variant["id"]),
                   "packQuantity":1,"route":"CN_US","shipsFromCountry":"CN","country":"US","postalCode":PORTLAND_ZIP,
                   "destinationRegion":"Portland, Oregon","orderCostId":"openelab-"+str(variant["id"])+"-97201",
+                  "matchedSubject":subject,
                   "availabilityStatus":"reported-available","useForCost":False,"displayOnly":True}
         # A seller SKU and manufacturer part number are distinct identifiers.
         for key in ("mpn","gtin","gtin12","gtin13","gtin14"):
@@ -312,11 +313,19 @@ def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP,
                "label":"Oregon general purchase sales tax","priceRole":"merchant-purchase-local-tax","amount":"0",
                "value":"USD 0.00","unit":"USD per order","checkedAt":tax_checked,"observationDate":tax_checked[:10],
                "conditions":"Ordinary electronics delivered to Portland, OR 97201."}
+        operands = components(goods,shipping,customs,tax)
+        # These two standing merchant terms were reopened and actually applied to this
+        # exact SKU and order value. Keep their publication dates and quote binding
+        # on the calculation operands, even after the report is serialized.
+        for operand,raw in zip(operands[1:3],(shipping,customs)):
+            operand.update({key:raw[key] for key in ("publicationDate","priceRole","offerRecordUrl","offerRecordLocator",
+                                                     "variantId","seller","route","postalCode","expiresAt") if key in raw})
+            operand["evidenceKind"]="applied-shipping-policy"
         delivered = {**common,"priceRole":DELIVERED,"status":"calculated","conditional":True,"amount":str(price+freight),
                      "value":cash("USD",price+freight),"label":"Published duty-paid landed cost to Portland 97201","unit":"USD per order",
                      "formula":f"{cash('USD',price)} goods + {cash('USD',freight)} delivery + USD 0.00 Oregon general sales tax",
                      "conditions":"One exact item from the China warehouse to Portland, Oregon 97201. Duties and clearance are included. Published-rate scenario subject to final checkout.",
-                     "calculationInputs":components(goods,shipping,customs,tax)}
+                     "calculationInputs":operands}
         result["rows"].extend((tax,delivered))
         mark("opened","Confirmed the destination’s general sales tax treatment for this electronics order.")
     except (SourceError, OSError, ValueError, TypeError, AttributeError, ArithmeticError) as exc:

@@ -148,7 +148,7 @@ async function check(test) {
     assert.deepEqual(errors,[])
     if(test.id==='tool') await expect(view.getByRole('table',{name:'Product data'})).toBeVisible()
     const figures=result.report.sections.flatMap(section=>(section.items||[])).filter(x=>x.value && x.recordUrl)
-    const metrics=figures.filter(x=>/price|completed-sale|landed|profit|domestic-delivered|sold|net|chart.rank|chart-sale/i.test(x.priceRole || x.label))
+    const metrics=figures.filter(x=>x.priceRole || x.unit==='chart rank')
       .map(x=>({label:x.label,value:x.value,role:x.priceRole,url:x.recordUrl,date:x.observationDate||x.periodEnd||x.checkedAt}))
     const output={id:test.id,title:result.title,checkedAt:result.checkedAt,recommendation:result.recommendation,
       metrics,sections:result.sections,checks:result.sourceChecks,seed:result.calculatorInputs}
@@ -159,7 +159,15 @@ async function check(test) {
     }
     if(test.id==='book') await checkBook(result,figures,view,context)
     if(test.id==='link') await checkLink(result,figures,view)
-    if(test.id==='trend') checkTrends(result,figures)
+    if(test.id==='trend') {
+      checkTrends(result,figures)
+      const chart=result.report.trendRoundup
+      if(chart?.records?.length || chart?.priorRecords?.length) {
+        const table=view.getByRole('table',{name:/product rankings/i})
+        await expect(table).toBeVisible()
+        await expect(table.getByRole('columnheader',{name:'Rank & signal'})).toBeVisible()
+      }
+    }
     if(test.id==='paste') {
       assert.equal(result.title,'Blue ceramic mug')
       const seed=result.calculatorInputs
@@ -169,6 +177,14 @@ async function check(test) {
     }
     assert.deepEqual(errors,[])
     if(test.id==='tool'||test.id==='photo') await page.screenshot({path:'test-results/tradelane-live-'+test.id+'.png'})
+    if(test.id==='tool') {
+      const landed=figures.find(row=>row.priceRole==='merchant-delivered-landed-cost' && row.currency==='USD')
+      if(landed) {
+        assert.equal(result.calculatorInputs?.landedTotal,Number(landed.amount),'The current delivered quote must reach the worksheet')
+        await view.getByRole('button',{name:'Send figures to calculator'}).click()
+        await expect(lane.getByLabel('Duty-paid delivered order total ($)',{exact:true})).toHaveValue(String(Number(landed.amount)))
+      }
+    }
     console.log(test.id, result.title, result.recommendation, metrics.length,'metric records')
   } finally {await context.close()}
 }

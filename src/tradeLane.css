@@ -145,6 +145,21 @@
 .tl-checks ul,.tl-directory,.tl-checklist { padding:0;list-style:none;margin:8px 0 0; }
 .tl-checks li { border-top:1px solid var(--tl-line);padding-block:6px;font-size:13px; }
 .tl-report { margin:16px 0; }
+.tl-trends { display:grid;gap:9px;min-width:0;margin-block:8px; }
+.tl-trends .tl-scroll { border:1px solid var(--tl-line);border-radius:6px; }
+.tl-trends table { width:100%;min-width:560px;border-collapse:collapse;color:var(--tl-fg);font-size:14px;line-height:1.4; }
+.tl-trends caption { text-align:left;padding:8px 12px;font-weight:600; }
+.tl-trends th,.tl-trends td { text-align:left;vertical-align:top;padding:9px 10px;border-top:1px solid var(--tl-line);overflow-wrap:anywhere; }
+.tl-trends thead th { background:var(--tl-soft);font-size:12px; }
+.tl-trends tbody th { width:30%;font-weight:600; }
+.tl-trends td:nth-child(2) { width:20%; }
+.tl-trends td:last-child { width:22%; }
+.tl-trends td :is(span,small,time),.tl-trends td>a { display:block; }
+.tl-trends strong,.tl-trends time { font-family:var(--tl-mono); }
+.tl-trends strong { color:var(--tl-accent); }
+.tl-trends details { margin-top:4px;font-size:12px; }
+.tl-trends details p { margin:4px 0; }
+.tl-trends button { justify-self:start; }
 .trade-lane .product-data,.trade-lane .competitor-panel { max-width:none;background:var(--tl-panel);color:var(--tl-fg);border-color:var(--tl-line); }
 .trade-lane .product-data caption,.trade-lane .competitor-panel summary { color:var(--tl-fg); }
 .trade-lane .product-data thead th,.trade-lane .competitor-panel>summary { color:var(--tl-fg);background:var(--tl-soft); }

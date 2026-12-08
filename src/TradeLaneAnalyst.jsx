@@ -19,28 +19,73 @@ function citations(records) {
   return records.length === 1 ? links : <details className="tl-evidence"><summary>View evidence · {records.length} records</summary>{links}</details>
 }
 
+const chinaDay = new Intl.DateTimeFormat('en',{year:'numeric',month:'short',day:'numeric',timeZone:'Asia/Shanghai'})
+
+function chartProducts(roundup) {
+  const records = roundup?.records?.length ? roundup.records : roundup?.priorRecords
+  if (!Array.isArray(records)) return []
+  return records.filter(row=>row?.product && Number.isInteger(row.rank) && row.rank>0 && row.chartUrl && row.recordLocator
+    && Number.isFinite(Date.parse(row.dateProof?.day || row.periodEnd || row.observationDate)))
+}
+
+function TrendTable({records,roundup}) {
+  const [expanded,setExpanded] = useState(false)
+  const list = expanded ? records : records.slice(0,6)
+  const prior = !roundup.records?.length
+  return <div className="tl-trends">
+    <p className="tl-note">{prior ? 'Most recent earlier observations.' : 'Publisher observations for the selected period.'} Each position applies to its own chart and category.</p>
+    <div className="tl-scroll" role="region" aria-label="Product chart comparison" tabIndex={0}>
+      <table><caption>{prior ? 'Prior-period product rankings' : 'Dated product rankings'}</caption>
+        <thead><tr><th scope="col">Product</th><th scope="col">Marketplace &amp; category</th><th scope="col">Rank &amp; signal</th><th scope="col">Date &amp; evidence</th></tr></thead>
+        <tbody>{list.map(row=>{
+          const observed = row.dateProof?.day || row.periodEnd || row.observationDate
+          return <tr key={[row.chartUrl,row.recordLocator,row.rank].join('|')}>
+            <th scope="row">{row.product}</th><td>{row.marketplace || row.retailer || row.platform}<small>{row.category}</small></td>
+            <td><strong>#{row.rank}</strong><span>{row.signal || row.metric}</span></td>
+            <td><time dateTime={observed}>{chinaDay.format(new Date(observed))}</time>
+              <RecordLink url={row.chartUrl}>{row.platform || row.chartTitle || 'Publisher chart'}</RecordLink>
+              <details><summary>View evidence</summary>
+                <p>{row.metric}</p>{row.period && <p>{row.period}</p>}{row.detail && <p>{row.detail}</p>}
+                <p>Record: {row.recordLocator}</p>{row.dateLocator && <p>Date: {row.dateLocator}</p>}
+              </details></td>
+          </tr>
+        })}</tbody>
+      </table>
+    </div>
+    {records.length>6 && <button className="tl-button" type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+      {expanded ? 'Show first 6' : 'Show all '+records.length+' products'}</button>}
+    {roundup.coverageNote && <p className="tl-note">{roundup.coverageNote}</p>}
+  </div>
+}
+
 function ResearchAnswer({result,onCalculate}) {
   const {report,sections=[],sourceChecks=[]} = result
   const hasMetrics = report && (report.productOverview || report.investmentContext || report.productEvidence || report.economics || report.productQueryScope)
+  const charts = chartProducts(report?.trendRoundup)
   const timestamp=Date.parse(result.checkedAt)
   return <article className="tl-answer" aria-label="Product analysis">
     <header className="tl-answer-head"><div><h2>{result.title}</h2>
       <small><Clock3 size={13}/>{result.cached?'Cached research':'Research checked'} {Number.isFinite(timestamp) && new Intl.DateTimeFormat('en',{dateStyle:'medium',timeStyle:'short'}).format(timestamp)}
         {result.modelProvider && ' · '+(String(result.modelProvider).toLowerCase().includes('openai')?'OpenAI-assisted':'Free research')}</small></div></header>
-    {sections.map((section,index)=><Fragment key={section.title+'-'+index}><section className="tl-answer-section">
+    {sections.map((section,index)=>{
+      const showTrends = charts.length>0 && section.title==='Product and demand'
+      const paragraphs = showTrends ? section.paragraphs?.filter(p=>!charts.some(row=>p.text.includes(row.product)
+        && p.citations?.some(c=>c.url===row.chartUrl))) : section.paragraphs
+      return <Fragment key={section.title+'-'+index}><section className="tl-answer-section">
       <h3>{section.title}</h3>
-      {section.paragraphs?.length ? section.paragraphs.map((p,i)=>{
+      {showTrends && <TrendTable records={charts} roundup={report.trendRoundup}/>}
+      {paragraphs?.length ? paragraphs.map((p,i)=>{
         const verdict=section.title?.toLowerCase()==='recommendation' && i===0 && result.recommendation
         const text=verdict && p.text.startsWith(verdict+'. ') ? p.text.slice(verdict.length+2) : p.text
         return <div className="tl-paragraph" key={i}>{verdict && <b className="tl-verdict" data-verdict={verdict.toLowerCase()}>{verdict}</b>}<p>{text}</p>{citations(p.citations)}</div>
-      }) :
+      }) : !showTrends &&
         <div className="tl-paragraph"><p>{section.text}</p>{citations(section.citations)}</div>}
     </section>
     {index===0 && hasMetrics && <div className="tl-report"><Suspense fallback={<p role="status">Loading the product table…</p>}>
       <ProductDataTable report={report}/>
       {report.competitorAnalysis && <CompetitorAnalysis analysis={report.competitorAnalysis} product={report.title} attempts={report.productEvidence?.attempts} />}
     </Suspense></div>}
-    </Fragment>)}
+    </Fragment>})}
     {sourceChecks.length>0 && <details className="tl-checks"><summary>Source checks ({sourceChecks.length})</summary>
       <ul>{sourceChecks.map((source,index)=><li key={index}><RecordLink url={source.url || source.recordUrl}>{source.name || source.sourceName || source.title || 'Source record'}</RecordLink>
         {source.status && <strong> · {source.status}</strong>}{source.checkedAt && <small> · {recordDate(source.checkedAt)}</small>}

@@ -87,6 +87,37 @@ class TradeLanePublicShipping(unittest.TestCase):
         lane._shared.clear()
         self.assertEqual(len(self.lookup(policy="Contact us for shipping rates")["rows"]),1)
 
+    def test_reopened_standing_policy_transfers_current_offer_with_its_publication_and_review_dates(self):
+        from evidence import annotate_report
+        from tradelane_research import seed_inputs
+        clock="2026-12-09T03:00:00+00:00"
+        with patch.object(lane,"now",return_value=clock):
+            figures=self.lookup()["rows"]
+        report={"kind":"trade","title":"Example VX-14 sensor","query":self.name,"checkedAt":clock,"direction":"CN_US","economicInputs":{"quantity":1},
+                "investmentContext":{"selected":0,"candidates":[{"name":"Example VX14 sensor","sku":self.sku}]},
+                "sections":[{"title":"China supplier delivery to Portland, Oregon","items":figures}],
+                "sources":[{"url":r["recordUrl"],"title":r["sourceName"],"checkedAt":r["checkedAt"],
+                            "recordLocator":r["recordLocator"],"evidenceRole":"record"} for r in figures]}
+        annotate_report(report,as_of=boundary(clock))
+        seed=seed_inputs(report)
+        self.assertEqual(seed["landedTotal"],59.12)
+        self.assertEqual(seed["name"],self.name)
+        proof=[r for r in seed["sources"] if r["url"]==lane.POLICY]
+        self.assertEqual([(r["dateKind"],r["date"],r["checked"]) for r in proof],[("published","2026-08-28","2026-12-09")])
+        self.assertIn(lane.TAX,{r["url"] for r in seed["sources"]})
+        for target, edits in (("report",{"checkedAt":"2026-12-09T15:00:01+00:00"}),("quantity",{"quantity":2}),
+                              ("candidate",{"sku":"DIFFERENT"}),("candidate",{"name":"Example VX15 sensor"}),
+                              ("amount",{"observationDate":"2026-08-01"}),("policy",{"checkedAt":"2026-12-08T23:59:00Z"}),
+                              ("policy",{"variantId":"124"}),("policy",{"quantity":2}),
+                              ("policy",{"priceRole":"marketplace-completed-sale"})):
+            copy=deepcopy(report)
+            row=copy["sections"][0]["items"][-1]
+            obj={"report":copy,"quantity":copy["economicInputs"],"candidate":copy["investmentContext"]["candidates"][0],
+                 "amount":row["calculationInputs"][0],"policy":row["calculationInputs"][1]}[target]
+            obj.update(edits)
+            with self.subTest(target=target, edits=edits):
+                self.assertNotIn("landedTotal",seed_inputs(copy))
+
     def test_origin_and_price_disagreements_reject_the_item(self):
         self.assertEqual(self.lookup(item=self.html("United States"))["rows"],[])
         self.offer["price"]="58.90"

@@ -24,7 +24,7 @@ function NumberField({name,label,inputs,set,proof,integer=false}) {
     {proof && <small>{proof.url && /^https?:\/\//i.test(proof.url) ? <a href={proof.url} target="_blank" rel="noreferrer">Source record</a> : 'Submitted figure'}{proof.checked && ' · '+proof.checked}</small>}</div>;
 }
 function Choice({name,label,options,inputs,set}) {
-  return <label className="tl-field"><span>{label}</span><select value={inputs[name]} onChange={event => set(name,event.target.value)}>
+  return <label className="tl-field"><span>{label}</span><select aria-label={label} value={inputs[name]} onChange={event => set(name,event.target.value)}>
     {options.map(([key,title]) => <option key={key} value={key}>{title}</option>)}</select></label>;
 }
 const methods = [['express','Express parcel'],['air','Air freight'],['lcl','Sea · shared container'],['fcl','Sea · 40 ft container']];

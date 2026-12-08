@@ -86,6 +86,24 @@ class ListingTests(unittest.TestCase):
 
 
 class MarketDayTests(unittest.TestCase):
+    def test_source_checks_describe_chart_scope_and_preserve_native_failures(self):
+        report = chart_report()
+        report["trendRoundup"]["unavailable"] = [
+            {"id":"ok","url":URL,"platform":"DiuJi","category":"Food"},
+            {"id":"unread","url":URL,"platform":"DiuJi","category":"Beauty","marketplaces":["Taobao","Tmall"]}]
+        report["trendRoundup"]["records"] = [{"id":"ok--position-2"}]
+        report["websiteScan"] = {"skipped":[{"url":URL,"kind":"robots","reason":"Crawl restriction."},
+                                             {"url":URL,"kind":"access","httpStatus":429}]}
+        report["costSourceChecks"] = [{"url":URL,"outcome":"expired","message":"Rate expired."},{"url":URL}]
+        checks = lane.source_checks(report,date(2026,12,9))
+        by_status = {s["status"]:s for s in checks}
+        self.assertEqual(len(by_status),5)
+        self.assertIn("Taobao, Tmall · Beauty",by_status["chart not returned"]["reason"])
+        self.assertEqual(by_status["expired"]["reason"],"Rate expired.")
+        self.assertEqual(by_status["robots"]["reason"],"Crawl restriction.")
+        self.assertIn("HTTP 429",by_status["rate limited"]["reason"])
+        self.assertTrue(by_status["outcome unrecorded"]["reason"])
+
     def check_chart(self, row, query="Best product trends"):
         report = chart_report()
         spec = {"id":"board"}

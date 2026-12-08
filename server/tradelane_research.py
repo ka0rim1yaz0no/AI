@@ -109,12 +109,18 @@ def citation(row, as_of):
     url = row.get("recordUrl") or evidence.get("recordUrl")
     if not ai.safe_url(url) or not (row.get("recordLocator") or evidence.get("recordLocator")):
         return None
-    for field, label in (("periodEnd","period end"),("observationDate","observed"),("releaseDate","released"),
+    policy = row.get("evidenceKind") == "applied-shipping-policy" or (
+        row.get("publicationDate") and row.get("observationDateBasis") == "Publisher’s last update to these shipping terms")
+    dates = (("publicationDate","published"),) if policy and row.get("publicationDate") else ()
+    for field, label in (*dates,("periodEnd","period end"),("observationDate","observed"),("releaseDate","released"),
                          ("publicationDate","published"),("effectiveDate","effective"),("checkedAt","checked")):
         raw_date = row.get(field) or evidence.get(field)
         dt = cn_date(raw_date) if row.get("chartTiming") or row.get("unit") == "chart rank" else day(raw_date)
         if dt and dt <= as_of:
-            return {"url":url, "title":str(row.get("sourceName") or evidence.get("publisher") or urlsplit(url).hostname),
+            title = str(row.get("sourceName") or evidence.get("publisher") or urlsplit(url).hostname)
+            if policy and (review := day(row.get("checkedAt"))) and review <= as_of:
+                title += " · checked " + review.isoformat()
+            return {"url":url, "title":title,
                     "date":dt.isoformat(),"dateKind":label,"old":(as_of - dt).days > 90}
         if dt:
             return None
@@ -148,27 +154,47 @@ def row_paragraph(row, today):
 
 def source_checks(report, today):
     dossier = report.get("productEvidence") or (report.get("investmentContext") or {}).get("dossier") or {}
+    charts = report.get("trendRoundup") or {}
+    unavailable_charts = charts.get("unavailable") or []
+    qualified_charts = {r.get("id","").split("--position-",1)[0] for r in charts.get("records",[])
+                        if isinstance(r,dict) and r.get("id")}
     collections = [dossier.get("attempts"), report.get("costSourceChecks"), report.get("priceSourceChecks"),
                    (report.get("categoryShortlist") or {}).get("sourceAttempts"),
-                   (report.get("trendRoundup") or {}).get("unavailable"),
                    (report.get("launchResearch") or {}).get("attempts"),
                    (report.get("websiteScan") or {}).get("skipped")]
     results, seen = [], set()
-    for row in [r for group in collections if isinstance(group,list) for r in group if isinstance(r,dict)]:
-        reason = str(row.get("reason") or row.get("detail") or "")
-        status = row.get("status")
-        if re.search(r"\b(404|410)\b", reason):
+    attempts = [r for group in collections if isinstance(group,list) for r in group if isinstance(r,dict)]
+    for board in unavailable_charts:
+        if not isinstance(board,dict) or board.get("id") in qualified_charts:
+            continue
+        scope = " · ".join(filter(None,(", ".join(board.get("marketplaces") or []),board.get("category"))))
+        attempts.append({**board,"scope":scope,"status":board.get("status") or "chart not returned",
+                         "reason":board.get("reason") or board.get("detail") or
+                         "This lookup returned no fresh chart record"+(f" for {scope}." if scope else ".")})
+    for row in attempts:
+        reason = str(row.get("reason") or row.get("detail") or row.get("message") or "")
+        status = row.get("status") or row.get("outcome") or row.get("kind")
+        http = str(row.get("httpStatus") or "")
+        if http in {"404","410"} or re.search(r"\b(404|410)\b", reason):
             status = "not found"
-        elif re.search(r"\b(401|403|429|captcha|paywall|login)\b", reason, re.I):
+        elif http == "429" or re.search(r"\b429\b",reason):
+            status = "rate limited"
+        elif http in {"401","403"} or re.search(r"\b(401|403|captcha|paywall|login)\b", reason, re.I):
             status = "blocked"
+        elif http.isdigit() and 500 <= int(http) <= 599:
+            status = "publisher error"
+        if http and http not in reason:
+            reason = (f"HTTP {http}. " + reason).strip()
         if status in {"sourced","ok","opened","verified","checked","matched"}:
             continue
-        title = str(row.get("sourceName") or row.get("title") or row.get("platform") or row.get("publisher") or "Source check")
         url = row.get("url") if ai.safe_url(row.get("url")) else None
-        key = (title, url, status)
+        title = str(row.get("sourceName") or row.get("title") or row.get("platform") or row.get("publisher")
+                    or (urlsplit(url).hostname if url else None) or "Source check")
+        key = (title, url, status, row.get("scope"))
         if key not in seen:
-            results.append({"title":title,"sourceName":title,"url":url,"status":status or "unknown",
-                            "reason":reason,"checkedAt":row.get("checkedAt") or report.get("checkedAt")})
+            results.append({"title":title,"sourceName":title,"url":url,"status":status or "outcome unrecorded",
+                            "reason":reason or "The source check supplied no further detail.",
+                            "checkedAt":row.get("checkedAt") or report.get("checkedAt")})
             seen.add(key)
     for row in figures(report):
         if (ref := citation(row,today)) and ref["old"] and (key := (ref["url"],ref["date"])) not in seen:
@@ -179,10 +205,24 @@ def source_checks(report, today):
     return results[:100]
 
 
+def current_policy_operand(row, total, checked):
+    """Only the live merchant's binding to this offer can carry older standing terms into its current total."""
+    from delivered_offers import DELIVERED, FREIGHT, PREPAID, current_offer, fresh, same_publisher
+    return (checked and total.get("priceRole")==DELIVERED and current_offer(total,checked)
+            and row.get("evidenceKind")=="applied-shipping-policy" and row.get("priceRole") in {FREIGHT,PREPAID}
+            and row.get("publicationDate")==row.get("observationDate") and day(row.get("publicationDate"))
+            and day(row.get("checkedAt"))==day(total.get("checkedAt"))
+            and row.get("status")=="sourced" and row.get("expiresAt") and fresh(row,checked)
+            and same_publisher(row.get("recordUrl"),total.get("recordUrl"))
+            and row.get("offerRecordUrl")==total.get("recordUrl") and row.get("offerRecordLocator")==total.get("recordLocator")
+            and all(total.get(k) and row.get(k)==total[k] for k in ("seller","variantId","variant","route","postalCode","quantity")))
+
+
 def seed_inputs(report):
     inputs, bindings = report.get("economicInputs") or {}, report.get("inputSources") or {}
     result = {"name":report.get("title"), "quantity":inputs.get("quantity") or 1,"sources":[]}
     today = day(report.get("checkedAt")) or datetime.now(timezone.utc).date()
+    as_of = boundary(report.get("checkedAt"))
     def put(key, amount, record, explanation):
         try:
             amount = float(amount)
@@ -190,13 +230,25 @@ def seed_inputs(report):
             return
         if not math.isfinite(amount) or amount < 0:
             return
-        refs = row_citations(record,today)
-        if (not refs and record.get("status") != "user-provided") or any(r["old"] for r in refs):
+        refs = []
+        for operand in [record, *(record.get("calculationInputs") or [])]:
+            if not isinstance(operand,dict) or not (ref := citation(operand,today)):
+                if key=="landedTotal":
+                    return
+                continue
+            if ref["old"] and not (key=="landedTotal" and current_policy_operand(operand,record,as_of)):
+                return
+            if key=="landedTotal" and operand.get("evidenceKind")=="applied-shipping-policy" and not current_policy_operand(operand,record,as_of):
+                return
+            ref={**ref,"checked":str(operand.get("checkedAt") or record.get("checkedAt") or report.get("checkedAt") or "")[:10]}
+            if ref not in refs:
+                refs.append(ref)
+        if not refs and record.get("status") != "user-provided":
             return
         result[key] = amount
         for ref in refs or [{"date":today.isoformat(),"url":None}]:
             result["sources"].append({"field":key,"label":explanation,"url":ref["url"],"date":ref["date"],
-                                      "checked":str(record.get("checkedAt") or report.get("checkedAt") or "")[:10]})
+                                      "dateKind":ref.get("dateKind"),"checked":ref.get("checked",today.isoformat())})
     for field, dest in (("unitPrice","unitPrice"),("sellingPrice","sellingPrice"),("freight","freight"),
                         ("insurance","insurance"),("sellingFee","marketplaceRate"),("dutyRate","dutyRate"),
                         ("entryChargeTotal","importChargeTotal")):
@@ -221,9 +273,15 @@ def seed_inputs(report):
         if route == "CN_US" and (goods := unique(row for row in rows if is_exact_single_piece_goods(row, checked)
                                                  and scope_matches(row,product))):
             put("unitPrice",goods.get("amount"),goods,goods["label"])
-        delivered = current_delivery(rows,"merchant-delivered-landed-cost",route,product,checked)
+        def name_key(text):
+            return re.sub(r"[^\w]+","",str(text or "").casefold())
+        applicable = (r for r in rows if not r.get("matchedSubject") or
+                      name_key(product.get("name")) in {name_key(r["matchedSubject"]),name_key(r.get("variant"))})
+        delivered = current_delivery(applicable,"merchant-delivered-landed-cost",route,product,checked)
         if delivered and delivered.get("currency") == "USD":
             put("landedTotal",delivered.get("amount"),delivered,delivered["label"] + " · published estimate for the cited destination")
+            if "landedTotal" in result and delivered.get("matchedSubject") and delivered.get("variant"):
+                result["name"]=delivered["variant"]
             from resale_economics import eligible_sale, observed_sale_time
             market = "US" if route == "CN_US" else "CN"
             matching = [r for r in rows if eligible_sale(r,delivered,market,checked) and
