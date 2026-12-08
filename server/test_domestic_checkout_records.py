@@ -1,7 +1,9 @@
 import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 from competitor_analysis import attach_competitor_analysis
-from domestic_checkout_records import CHECKOUT_DELIVERED, CHECKOUTS, PRODUCTS, catalog_item, checkout_evidence
+from domestic_checkout_records import CHECKOUT_DELIVERED, CHECKOUTS, LIVE_MODE, PRODUCTS, catalog_item, checkout_evidence
 from resale_economics import OREGON_TAX, PORTLAND_ZIP
 
 
@@ -69,3 +71,42 @@ class DomesticCheckoutTests(unittest.TestCase):
         self.assertNotIn("postalCode", row)
         self.assertIsNone(catalog_item(*args, {"variants": [wrong_variant]}, CHECKED))
         self.assertIsNone(catalog_item(*args, {"variants": [{**variant, "available": False}]}, CHECKED))
+
+    def test_expired_checkout_rechecks_shipping_and_tax_and_ranks_the_new_totals(self):
+        now = datetime.now(timezone.utc)
+        stamp = now.isoformat()
+        name = "iFixit Mako Driver Kit"
+        key = "ifixit-mako-if145-299-4"
+        old = [{**quote, "checkedAt": (now - timedelta(hours=13)).isoformat()} for quote in CHECKOUTS[key]]
+        law = {"label": "Oregon general sales tax", "sourceName": "Oregon Department of Revenue", "status": "sourced",
+               "value": "USD 0.00", "recordUrl": OREGON_TAX, "recordLocator": "About sales tax in Oregon", "checkedAt": stamp}
+
+        def live_read(origin, listing, variant, **scope):
+            endpoint = origin + "/api/ucp/mcp"
+            amounts = {"44820447396057": ("39.95", "8.50", None, "48.45"),
+                       "43054881046717": ("59.99", "0.00", "0.00", "59.99")}
+            if variant not in amounts:
+                return {"quote": None, "attempts": []}
+            price, shipping, tax, total = amounts[variant]
+            return {"quote": {"checkedAt": stamp, "price": price, "shipping": shipping, "tax": tax, "duty": None, "total": total,
+                              "variantId": variant, "quantity": 1, "country": "US", "currency": "USD", "postalCode": PORTLAND_ZIP,
+                              "priceLocator": "Cart line item", "shippingLocator": "Cart shipping detail", "shippingTerms": "Ground delivery",
+                              "taxLocator": "Cart taxes" if tax is not None else None, "totalLocator": "Cart total", "recordUrl": endpoint},
+                    "attempts": []}
+
+        with (patch.dict(CHECKOUTS, {key: old}), patch.dict("os.environ", {"AISSISTLY_OFFLINE": ""}),
+              patch("domestic_ucp.lookup_domestic_ucp", side_effect=live_read),
+              patch("domestic_checkout_records.oregon_tax_rule", return_value=(law, {"status": "confirmed"})),
+              patch("domestic_checkout_records.refresh_catalog_item", return_value=(None, {"status": "unavailable"}))):
+            evidence = checkout_evidence(name, "CN_US", as_of=stamp)
+        result = attach_competitor_analysis({"checkedAt": stamp, "title": name, "direction": "CN_US",
+                                             "economicInputs": {"quantity": 1},
+                                             "sections": [{"items": evidence["observations"] + evidence["facts"]}]})["competitorAnalysis"]
+        group, = result["currencyGroups"]
+        self.assertEqual(group["deliveredSellerCount"], 2)
+        self.assertEqual(group["bestDeliveredOffer"]["seller"], "Coastal Tool")
+        self.assertEqual(group["bestDeliveredOffer"]["landedRecord"]["value"], "USD 48.45")
+        for row in group["offers"]:
+            self.assertEqual(row["evidenceMode"], LIVE_MODE)
+            self.assertEqual(row["landedRecord"]["checkedAt"], stamp)
+            self.assertEqual(row["landedRecord"]["salesTax"], "USD 0.00")

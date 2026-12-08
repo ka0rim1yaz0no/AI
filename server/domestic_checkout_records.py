@@ -12,13 +12,15 @@ from urllib.parse import parse_qs, urlsplit
 from delivered_offers import cash, components
 from resale_economics import OREGON_TAX, PORTLAND_ZIP
 from site_crawl import Robots
-from site_products import boundary
+from site_products import amount_key, boundary
 from sources import SourceError, SourceHTTPError, clipped
 
 
 CHECKOUT_DELIVERED = "merchant-checkout-delivered-price"
 PORTLAND = "Portland, OR 97201"
 REVIEW_PERIOD = timedelta(hours=12)
+LIVE_WINDOW = timedelta(minutes=15)
+LIVE_MODE = "live-merchant-cart-quote"
 POSTAL = re.compile(r"\b(?:zip(?:\s*code)?|postal code|(?:ship(?:ping)?|deliver(?:y|ed)?)\s+to)\s*[:#]?\s*(\d{5})\b", re.I)
 PRODUCTS = {
     "aeropress-original-85a01": {
@@ -32,6 +34,21 @@ PRODUCTS = {
         "aliases": ("iFixit Mako Driver Kit", "Mako Driver Kit", "iFixit Mako", "iFixit IF145-299-4", "IF145-299-4",
                     "iFixit Mako 64 Bit Driver Kit", "iFixit Mako Driver Kit 64 Precision Bits"),
     },
+}
+
+# Merchant variant IDs previously matched to the listed UPC or manufacturer model.
+LIVE_STORES = {
+    "aeropress-original-85a01": (
+        ("AeroPress", "https://aeropress.com/products/aeropress-coffee-maker?variant=43833842598131", "43833842598131"),
+        ("Nossa Familia Coffee", "https://www.nossacoffee.com/products/aeropress-coffee-maker-original?variant=43228814639279", "43228814639279"),
+        ("AKAR Design", "https://www.akardesign.com/products/aeropress-original-coffee-maker?variant=51454614208801", "51454614208801"),
+    ),
+    "ifixit-mako-if145-299-4": (
+        ("iFixit", "https://www.ifixit.com/products/mako-driver-kit-64-precision-bits", "39371675467879"),
+        ("Altex Computers & Electronics", "https://altex.com/products/ifixit-64-bit-driver-kit", "41534266376348"),
+        ("Coastal Tool", "https://www.coastaltool.com/products/ifixit-if145-299-4-mako-driver-kit", "44820447396057"),
+        ("A & M Digital Technologies", "https://shop.amdigitaltechnologies.com/products/mako-driver-kit-64-precision-bits?variant=43054881046717", "43054881046717"),
+    ),
 }
 
 # Retail quotes expire rather than becoming a current offer after their check window.
@@ -116,11 +133,15 @@ def quote_rows(product, quote, *, include_delivery):
     seller, listing, shipping_url = quote["seller"], quote["listing"], quote["shippingUrl"]
     stamp, price, freight = quote["checkedAt"], Decimal(quote["price"]), Decimal(quote["shipping"])
     name, model = product["variant"], product["mpn"]
+    expires = boundary(stamp) + (LIVE_WINDOW if quote.get("mode") == LIVE_MODE else REVIEW_PERIOD)
+    if provider_expiry := boundary(quote.get("expiresAt")):
+        expires = min(expires, provider_expiry)
     scope = {"sourceName": seller, "seller": seller, "marketplace": quote.get("marketplace") or seller, "status": "sourced",
              "country": "US", "currency": "USD", "variant": name, "brand": product["brand"], "mpn": model,
              "packQuantity": 1, "quantity": 1, "condition": "new", "availabilityStatus": "reported-available",
-             "checkedAt": stamp, "observationDate": stamp[:10], "expiresAt": (boundary(stamp) + REVIEW_PERIOD).isoformat(),
-             "evidenceMode": "reviewed-us-retail-quote", "displayOnly": True, "useForCost": False,
+             "checkedAt": stamp, "observationDate": stamp[:10], "expiresAt": expires.isoformat(),
+             "evidenceMode": quote.get("mode", "reviewed-us-retail-quote"), "displayOnly": True, "useForCost": False,
+             **({"appliedDiscount": quote["appliedDiscount"]} if quote.get("appliedDiscount") else {}),
              **({"gtin": product["gtin"]} if product.get("gtin") else {}),
              **({"couponConditions": quote["promotion"]} if quote.get("promotion") else {}),
              **({"shipsFromCountry": "US"} if quote.get("usDispatchConfirmed") else {})}
@@ -133,25 +154,85 @@ def quote_rows(product, quote, *, include_delivery):
                 "recordUrl": shipping_url, "recordLocator": quote["shippingLocator"], "amount": str(freight), "value": cash("USD", freight),
                 "offerRecordUrl": listing, "offerRecordLocator": item["recordLocator"], "postalCode": PORTLAND_ZIP,
                 "destinationRegion": PORTLAND, "unit": "USD per one-unit order", "conditions": quote["shippingTerms"]}
-    sales_tax = {"label": "Oregon general sales tax", "status": "sourced", "value": "USD 0.00", "amount": "0.00",
+    tax = Decimal(quote.get("tax", "0.00"))
+    sales_tax = {"label": "Oregon general sales tax", "status": "sourced", "value": cash("USD", tax), "amount": str(tax),
                  "currency": "USD", "country": "US", "quantity": 1, "unit": "USD per one-unit order", "variant": name,
                  "sourceName": "Oregon Department of Revenue", "recordUrl": OREGON_TAX,
                  "recordLocator": "Sales Tax in Oregon · No general sales or use tax", "checkedAt": stamp,
                  "conditions": "Oregon has no general sales or use tax on this purchase delivered to Portland."}
-    total = price + freight
+    if quote.get("taxLocator"):
+        sales_tax.update(sourceName=seller, recordUrl=shipping_url, recordLocator=quote["taxLocator"],
+                         conditions="The merchant's one-unit cart reported the tax for the checked Portland address.")
+    total = price + freight + tax
     policy = ([{"label": "Seller shipping policy", "status": "sourced", "value": "Public shipping terms",
                 "sourceName": seller, "recordUrl": quote["policyUrl"], "recordLocator": "U.S. shipping policy",
                 "checkedAt": stamp}] if quote.get("policyUrl") else [])
     if quote.get("promotionUrl"):
         policy.append({"label": "Seller’s automatic promotion", "status": "sourced", "value": quote["promotion"], "sourceName": seller,
                        "recordUrl": quote["promotionUrl"], "recordLocator": "Holiday sale · AeroPress Original 85A01", "checkedAt": stamp})
+    if quote.get("discoveryUrl"):
+        policy.append({"label": "Merchant quote interface", "status": "sourced", "value": "Advertised shipping and cart capabilities",
+                       "sourceName": seller, "recordUrl": quote["discoveryUrl"], "recordLocator": "UCP shopping service and fulfillment extension",
+                       "checkedAt": stamp})
+        policy.append({**item, "label": "Merchant cart item price", "recordUrl": shipping_url})
+    if quote.get("taxRule") and quote.get("taxLocator"):
+        policy.append({**quote["taxRule"], "label": "Oregon tax rule"})
+    if quote.get("taxRule") and not quote.get("taxLocator"):
+        sales_tax.update(quote["taxRule"])
     return [item, delivery, {**delivery, "label": f"{seller} delivered total to {PORTLAND}",
-            "recordLocator": quote["shippingLocator"] + " · item, shipping and Oregon sales tax", "status": "calculated",
+            "recordLocator": quote.get("totalLocator") or quote["shippingLocator"] + " · item, shipping and Oregon sales tax", "status": "calculated",
             "priceRole": CHECKOUT_DELIVERED, "amount": str(total), "value": cash("USD", total),
             "salesTax": sales_tax["value"], "taxTreatment": "Oregon has no general sales tax",
             "formula": f"{item['value']} item + {delivery['value']} shipping + {sales_tax['value']} sales tax = {cash('USD', total)}",
             "conditions": "One new unit delivered to the checked ZIP. Price, stock and shipping can change.",
             "calculationInputs": components(item, delivery, sales_tax, *policy)}]
+
+
+def oregon_tax_rule(stamp, deadline):
+    from checkout_merchants import fetch_record
+    from cn_market_charts import ChartPage
+
+    source = {"sourceName": "Oregon Department of Revenue", "url": OREGON_TAX, "checkedAt": stamp}
+    try:
+        rules = Robots(fetch_record("https://www.oregon.gov/robots.txt", deadline))
+        page = " ".join(ChartPage(fetch_record(OREGON_TAX, deadline, robots=rules)).root.text().split())
+    except (SourceError, ValueError) as exc:
+        return None, {**source, "status": "unavailable", "reason": clipped(exc, 180)}
+    if not re.search(r"Oregon (?:does not|doesn['’]t) have a general sales or use/transaction tax\.", page, re.I):
+        return None, {**source, "status": "opened-no-match", "reason": "The state page did not confirm the expected general sales tax treatment."}
+    proof = {"sourceName": source["sourceName"], "status": "sourced", "value": "USD 0.00", "recordUrl": OREGON_TAX,
+             "recordLocator": "About sales tax in Oregon · General sales or use/transaction tax", "checkedAt": stamp,
+             "conditions": "The destination state has no general sales or use tax. The merchant cart total also reconciled with no tax charge."}
+    return proof, {**source, "status": "confirmed", "reason": "Reopened Oregon’s rule for general sales and use tax."}
+
+
+def live_seller_rows(product, store, stamp, deadline, tax_lookup):
+    from domestic_ucp import lookup_domestic_ucp
+
+    seller, listing, variant = store
+    url = urlsplit(listing)
+    result = lookup_domestic_ucp(f"{url.scheme}://{url.netloc}", listing, variant, expected_gtin=product["gtin"],
+                                expected_mpn=product["mpn"], as_of=stamp, postal_code=PORTLAND_ZIP, deadline=deadline)
+    attempts = [{**row, "sourceName": seller} for row in result["attempts"]]
+    quote = result["quote"]
+    if not quote:
+        return [], attempts
+    price, shipping, tax, duty, total = (amount_key(quote.get(field)) for field in ("price", "shipping", "tax", "duty", "total"))
+    tax_rule, _ = tax_lookup.result()
+    tax_verified = tax == 0 or quote.get("tax") is None and tax_rule is not None
+    if (not price or shipping is None or not tax_verified or (duty != 0 and quote.get("duty") is not None) or total != price + shipping or
+            (quote.get("country"), quote.get("currency"), quote.get("quantity"), quote.get("postalCode"), quote.get("variantId")) !=
+            ("US", "USD", 1, PORTLAND_ZIP, variant)):
+        attempts.append({"sourceName": seller, "url": listing, "checkedAt": stamp, "status": "opened-no-match",
+                         "reason": "The merchant totals did not reconcile for one exact unit delivered to Portland."})
+        return [], attempts
+    discount = amount_key(quote.get("discount"))
+    applied = f"{cash('USD', discount)} automatic discount applied" if discount else None
+    record = {**quote, "seller": seller, "listing": listing, "shippingUrl": quote["recordUrl"], "mode": LIVE_MODE,
+              "tax": "0.00", "taxRule": tax_rule,
+              "appliedDiscount": applied,
+              "itemTerms": "Merchant cart amount for one new unit of this exact variant." + (f" {applied}." if applied else "")}
+    return quote_rows(product, record, include_delivery=True), attempts
 
 
 def catalog_item(product, quote, data, stamp):
@@ -205,22 +286,40 @@ def checkout_evidence(subject, direction, *, as_of, quantity=1, order_text=""):
         return result
     requested_postal = set(POSTAL.findall(order_text or ""))
     include_delivery = quantity == 1 and requested_postal in (set(), {PORTLAND_ZIP})
+    online = (abs((datetime.now(timezone.utc) - clock).total_seconds()) <= 300
+              and os.getenv("AISSISTLY_OFFLINE", "").lower() not in {"1", "true", "yes"})
+    product = PRODUCTS[product_id]
+    refreshed = set()
+    if online and include_delivery:
+        deadline = time.monotonic() + 10
+        with ThreadPoolExecutor(max_workers=len(LIVE_STORES[product_id]) + 1) as pool:
+            tax_check = pool.submit(oregon_tax_rule, as_of, min(deadline, time.monotonic() + 4))
+            stores = (pool.submit(live_seller_rows, product, store, as_of, deadline, tax_check) for store in LIVE_STORES[product_id])
+            for future in list(stores):
+                rows, attempts = future.result()
+                result["attempts"].extend(attempts)
+                if rows:
+                    result["observations"].append(rows[0])
+                    result["facts"].extend(rows[1:])
+                    refreshed.add(rows[0]["seller"])
+            result["attempts"].append(tax_check.result()[1])
     pending = []
     for quote in CHECKOUTS[product_id]:
+        if quote["seller"] in refreshed:
+            continue
         checked = boundary(quote["checkedAt"])
         if not checked <= clock < checked + REVIEW_PERIOD:
             if checked <= clock and not quote.get("promotion"):
                 pending.append(quote)
             continue
-        item, *facts = quote_rows(PRODUCTS[product_id], quote, include_delivery=include_delivery)
+        item, *facts = quote_rows(product, quote, include_delivery=include_delivery)
         result["observations"].append(item)
         result["facts"].extend(facts)
         result["attempts"].append({"sourceName": quote["seller"], "url": quote["listing"], "checkedAt": quote["checkedAt"],
                                    "status": "confirmed", "reason": f"Verified a current offer for {PRODUCTS[product_id]['mpn']}."})
-    if (pending and abs((datetime.now(timezone.utc) - clock).total_seconds()) <= 300
-            and os.getenv("AISSISTLY_OFFLINE", "").lower() not in {"1", "true", "yes"}):
+    if pending and online:
         with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
-            for row, attempt in pool.map(lambda quote: refresh_catalog_item(PRODUCTS[product_id], quote, as_of), pending):
+            for row, attempt in pool.map(lambda quote: refresh_catalog_item(product, quote, as_of), pending):
                 if row:
                     result["observations"].append(row)
                 result["attempts"].append(attempt)

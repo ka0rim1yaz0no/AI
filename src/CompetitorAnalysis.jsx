@@ -36,6 +36,7 @@ function OrderFigure({item, empty, rank}) {
     <strong className="competitor-amount">{item.value}</strong>
     {rank === 1 && <span className="competitor-rank">Lowest delivered price</span>}
     {item.salesTax && <small>Sales tax {item.salesTax}</small>}
+    {item.evidenceMode === 'live-merchant-cart-quote' && <small>Live cart quote · {checkDate(item.checkedAt)}</small>}
     <small>{item.marketBasis || item.label}</small>
   </>
 }
@@ -66,6 +67,7 @@ function OfferRows({offer}) {
         {offer.itemPriceRank === 1 && <span className="competitor-rank">Lowest item price</span>}
         <small>{offer.packQuantity ? `${offer.packQuantity} ${offer.packQuantity === 1 ? 'unit' : 'units'} per offer` : 'Pack size unpublished'}</small>
         {offer.couponConditions && <small>{offer.couponConditions}</small>}
+        {offer.appliedDiscount && <small>{offer.appliedDiscount}</small>}
       </td>
       <td role="cell">
         <span className="competitor-mobile-label" aria-hidden="true">Shipping</span>

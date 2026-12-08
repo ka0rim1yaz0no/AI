@@ -6,7 +6,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from delivered_offers import cash, current_offer
-from domestic_checkout_records import CHECKOUT_DELIVERED
+from domestic_checkout_records import CHECKOUT_DELIVERED, LIVE_MODE
 from open_prices import sku_key
 from resale_economics import BENCHMARK_NET, PRICE_PARITY_NET, PROJECTED_NET, available_delivered_orders
 from site_products import amount_key, boundary
@@ -167,7 +167,8 @@ def normalized_offer(row, checked):
             "shippingOrigin":row.get("shippingOrigin"), "shipsFromCountry":row.get("shipsFromCountry"),
             "brand":row.get("brand"), "mpn":row.get("mpn"), "gtin":row.get("gtin"), "bundleKey":row.get("bundleKey"),
             "shippingRecordUrl":None, "shippingRecordLocator":None, "taxTreatment":row.get("taxTreatment"),
-            "couponConditions":row.get("couponConditions"), "sku":row.get("sku"), "variantId":row.get("variantId"),
+            "couponConditions":row.get("couponConditions"), "appliedDiscount":row.get("appliedDiscount"),
+            "sku":row.get("sku"), "variantId":row.get("variantId"),
             "alternativeBundle":alternate, "shippingTerms":row.get("shippingTerms"),
             "evidenceMode":row.get("evidenceMode"),
             "variantQualifiers":{field:key(str(row[field])) for field in VARIANT_FIELDS if row.get(field) is not None},
@@ -263,11 +264,12 @@ def checkout_listing_key(offer):
 
 
 def unique_checkout_offers(offers):
+    checkout_modes = {"reviewed-us-retail-quote", LIVE_MODE}
     checkout = defaultdict(list)
     for offer in offers:
-        if offer["evidenceMode"] == "reviewed-us-retail-quote":
+        if offer["evidenceMode"] in checkout_modes:
             checkout[checkout_listing_key(offer)].append(offer)
-    return [offer for offer in offers if offer["evidenceMode"] == "reviewed-us-retail-quote" or not any(
+    return [offer for offer in offers if offer["evidenceMode"] in checkout_modes or not any(
         other["condition"] == offer["condition"] and offer["packQuantity"] in {None, other["packQuantity"]}
         and shared_identity([offer, other]) for other in checkout.get(checkout_listing_key(offer), [])
     )]
