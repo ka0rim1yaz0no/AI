@@ -1,0 +1,96 @@
+"""Preserve exact, short-lived offers reviewed on marketplaces without a free offer API."""
+from copy import deepcopy
+from datetime import timedelta
+from decimal import Decimal
+import re
+
+from completed_sale_records import exact_match
+from delivered_offers import DELIVERED, FREIGHT, PREPAID, cash, components
+from site_products import boundary
+from sources import now
+
+
+REVIEW_PERIOD = timedelta(hours=12)
+CHECKED_AT = "2026-12-08T16:00:00+00:00"
+COLLECTIBLES_CHECKED_AT = "2026-12-08T16:06:00+00:00"
+SPEEDPAK = "https://export.ebay.com/en/resources/important-updates/us-tariffs/"
+TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
+LENS_CATALOG = "https://www.bhphotovideo.com/c/product/1718063-REG/ttartisan_f5020_b_x_50mm_f_2_full_frame.html"
+
+
+def speedpak_offer(item, price, freight, variant, brand, mpn, city, seller, aliases, *, catalog,
+                   gtin=None, checked_at=CHECKED_AT):
+    cost, shipping = Decimal(price), Decimal(freight)
+    expires = (boundary(checked_at) + REVIEW_PERIOD).isoformat()
+    product = {"recordUrl": "https://www.ebay.com/itm/" + item, "sourceName": "eBay · " + seller,
+               "checkedAt": checked_at, "expiresAt": expires, "observationDate": checked_at[:10],
+               "observationDateBasis": "Date of listing review", "evidenceMode": "manually-reviewed-import-offer",
+               "variant": variant, "brand": brand, "mpn": mpn, "packQuantity": 1, "quantity": 1,
+               "condition": "new", "availabilityStatus": "reported-available", "country": "US", "currency": "USD",
+               "shipsFromCountry": "CN", "shippingOrigin": city, "destinationRegion": "Portland, OR",
+               "postalCode": "97201", "route": "CN_US", "seller": seller, "status": "sourced", "displayOnly": True,
+               "useForCost": False, **({"gtin": gtin} if gtin else {})}
+    offer = {**product, "priceRole": "merchant-retail-ask", "label": "Mainland China seller’s item price",
+             "crossBorderOffer": True, "recordLocator": "Selected variant · Item price",
+             "amount": str(cost), "value": cash("USD", cost), "unit": "USD per retail unit",
+             "conditions": f"One new unit of the selected variant from {city}. Stock and final checkout can change."}
+    delivery = {**product, "priceRole": FREIGHT, "label": "eBay SpeedPAK delivery to Portland, OR",
+                "recordLocator": "Shipping, returns, and payments · Shipping to ZIP 97201",
+                "amount": str(shipping), "value": cash("USD", shipping), "unit": "USD per one-unit order",
+                "conditions": "Published international shipping for one unit to ZIP 97201."}
+    clearance = {**product, "priceRole": PREPAID, "label": "Import duties, taxes and clearance",
+                 "recordLocator": "Shipping, returns, and payments · Import fees message",
+                 "value": "Included in the offer", "unit": "one delivered order",
+                 "conditions": "The selected listing to ZIP 97201 explicitly included applicable import fees and said nothing extra was due after checkout."}
+    policy = {"recordUrl": SPEEDPAK, "recordLocator": "What is Delivered Duty Paid (DDP)? · SpeedPAK from China",
+              "checkedAt": checked_at, "sourceName": "eBay seller export guidance", "status": "sourced",
+              "label": "Scope of import fees", "value": "The channel includes tariffs, fees and customs processing"}
+    catalog_record = {"recordUrl": catalog, "recordLocator": f"Product listing · {mpn}", "checkedAt": checked_at,
+                      "status": "sourced", "label": "Catalog variant", "value": f"{variant} · {mpn}"}
+    tax = {"recordUrl": TAX, "recordLocator": "Sales Tax in Oregon · Sales tax", "checkedAt": checked_at,
+           "status": "sourced", "country": "US", "label": "Oregon general sales tax", "value": "No general sales tax"}
+    total = {**product, "priceRole": DELIVERED, "label": "Published one-unit landed cost to Portland, OR",
+             "recordLocator": "Selected variant · Item price, shipping and included import fees", "status": "calculated",
+             "amount": str(cost + shipping), "value": cash("USD", cost + shipping), "unit": "USD per delivered order",
+             "formula": f"{cash('USD', cost)} item + {cash('USD', shipping)} freight = {cash('USD', cost + shipping)}",
+             "taxTreatment": "Import charges included", "conditional": True,
+             "conditions": f"One new unit ships from {city} to ZIP 97201. Import charges are included in the offer. Stock and final checkout can change.",
+             "calculationInputs": components(offer, delivery, clearance, policy, catalog_record, tax)}
+    return {**product, "_aliases": aliases, "rows": (offer, delivery, clearance, total)}
+
+
+REVIEWED = (
+    speedpak_offer("187012513038?var=695038782571", "79.00", "0.00",
+                   "TTArtisan 50mm f/2 black lens for Fujifilm X", "TTArtisan", "F5020-B-X", "Shenzhen, China", "photo.video-xcj",
+                   ("TTArtisan 50mm f/2 Fujifilm X", "TTArtisan 50mm f/2 Fuji X", "TTArtisan 50mm f/2 Fuji X mount",
+                    "TTArtisan 50mm f/2 lens Fujifilm X", "TTArtisan 50mm f/2 Fujifilm X black", "TTArtisan 50mm f/2 black Fujifilm X",
+                    "TTArtisan 50mm f/2 lens for Fujifilm X", "TTArtisan 50mm F2 Fujifilm X mount"),
+                   catalog=LENS_CATALOG, gtin="6973251731389"),
+    speedpak_offer("226705693634", "94.05", "85.00", "Motor Nuclear MNP-XH04 Ne Zha red unassembled model kit",
+                   "Motor Nuclear", "MNP-XH04", "Suzhou, China", "Love Toys",
+                   ("Motor Nuclear MNP-XH04 Ne Zha Model Kit", "Motor Nuclear MNP-XH04 Ne Zha",
+                    "Motor Nuclear MNP-XH04", "Motor Nuclear MNP-XH04 Nezha", "Motor Nuclear MNP-XH04 Nezha Model Kit"),
+                   catalog="https://www.1999.co.jp/11052048", checked_at=COLLECTIBLES_CHECKED_AT),
+    speedpak_offer("317834802370", "80.99", "10.00", "Hiya Toys Energized Godzilla 7-inch figure", "Hiya Toys",
+                   "EBG0187", "China", "zhangjinlong", ("Hiya Toys EBG0187", "Hiya Toys Energized Godzilla EBG0187"),
+                   catalog="https://www.hiyatoys.com/products/hiya-exquisite-basic-series-none-scale-7-inch-godzilla-x-kong-the-new-empire-energized-godzilla-action-figure",
+                   checked_at=COLLECTIBLES_CHECKED_AT),
+)
+
+
+def reviewed_import_offers(subject, direction, *, as_of=None, order_text=""):
+    result = {"rows": [], "attempts": []}
+    clock = boundary(as_of or now())
+    if direction != "CN_US" or not clock:
+        return result
+    if any(zip_code != "97201" for zip_code in re.findall(r"\b(?:zip(?:\s*code)?|postal code)\s*[:#]?\s*(\d{5})\b", order_text, re.I)):
+        return result
+    product = subject if isinstance(subject, dict) else {"name": subject}
+    for offer in REVIEWED:
+        checked = boundary(offer["checkedAt"])
+        if not checked <= clock < checked + REVIEW_PERIOD or not exact_match(product, offer):
+            continue
+        result["rows"].extend(deepcopy(offer["rows"]))
+        result["attempts"].append({"sourceName": offer["sourceName"], "url": offer["recordUrl"], "status": "confirmed",
+                                   "checkedAt": offer["checkedAt"], "reason": "Individually checked this variant’s price, shipping and included import fees to ZIP 97201."})
+    return result

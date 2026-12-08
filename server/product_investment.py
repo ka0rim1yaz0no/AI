@@ -828,6 +828,7 @@ def quote_scope_issue(quote,quantity,stamp):
 def product_overview(report, product, zh):
     """Surface an evidence-backed outcome before the full cost worksheet."""
     from delivered_offers import BEFORE_DUTIES, DELIVERED, fresh
+    from resale_economics import BENCHMARK_NET, PROJECTED_NET, usable_completed_sale
     from site_products import boundary
 
     overview = {"name": product["name"]}
@@ -853,6 +854,10 @@ def product_overview(report, product, zh):
         return {**overview, "assessment": assessment, "recordUrl": row["recordUrl"], "sourceName": row.get("sourceName")}
 
     if report.get("economicInputs", {}).get("quantity") == 1 and not set(state.get("fields") or {}) - {"quantity", "budget", "target"}:
+        modeled = finding(PROJECTED_NET, "calculated") or finding(BENCHMARK_NET, "calculated")
+        if modeled:
+            return with_source(modeled, (f"按同款已成交价格、到岸成本、销售费用和出库运费计算，单件预计净额为 {modeled['value']}。" if zh else
+                                        f"Modeled one-unit net is {modeled['value']} using a matching completed sale, landed cost, selling fees and outbound postage."))
         row = finding(DELIVERED, "calculated")
         if row:
             value = row["value"]
@@ -863,6 +868,12 @@ def product_overview(report, product, zh):
             value = row["value"]
             return with_source(row, f"单件货价与国际运费合计 {value}。买家需支付的进口费用尚未确认。" if zh else
                                f"Goods and published international shipping total {value} for one unit. Buyer-paid import charges are still unconfirmed.")
+    sale = next((row for row in rows if row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
+                 and clock and usable_completed_sale(row, clock)), None)
+    if sale:
+        day, value = sale["observationDate"][:10], sale["value"]
+        return with_source(sale, (f"{day} 的同款成交价为 {value}，完整到岸成本仍需核实。" if zh else
+                                  f"A matching item sold for {value} on {day}. Delivered acquisition and resale costs still need evidence."))
     for role in ("auction-archive-hammer", "municipal-completed-sale"):
         row = finding(role, "sourced")
         if row and row.get("observationDate"):
@@ -895,6 +906,8 @@ def dossier_is_current(dossier, scope, stamp):
 
     earlier, current = boundary(dossier.get("checkedAt")), boundary(stamp)
     if not earlier or not current or dossier.get("scope") != scope or not timedelta(0) <= current - earlier <= DOSSIER_WINDOW:
+        return False
+    if any((expires := boundary(row.get("expiresAt"))) and expires <= current for row in dossier.get("facts", [])):
         return False
     country = "CN" if scope["direction"] == "US_CN" else "US"
     return market_day(country, scope["marketplace"], current)[0] == market_day(country, scope["marketplace"], earlier)[0]

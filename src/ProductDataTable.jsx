@@ -87,7 +87,7 @@ const evidenceStates = {
 }
 
 function metricFor(row) {
-  if (row.priceRole === 'merchant-retail-ask' && row.sourceName === 'BEELLE' && row.shipsFromCountry === 'CN') return 'chinaPrice'
+  if (row.priceRole === 'merchant-retail-ask' && row.crossBorderOffer && row.shipsFromCountry === 'CN') return 'chinaPrice'
   if (['carrier-fuel-surcharge', 'carrier-base-tariff', 'carrier-shipping-benchmark'].includes(row.shippingRole)) return 'freight'
   if (row.priceRole === 'ebay-browse-observation') {
     if (/asking price|刊登标价/i.test(row.label)) return 'price'
@@ -154,12 +154,13 @@ function scopeFor(row) {
     else scope.push('Stock unconfirmed')
   }
   if (['china-seller-ask', 'china-price-reference', 'us-source-retail-ask'].includes(row.priceRole)) scope.unshift(row.variant)
-  if (row.priceRole === 'merchant-retail-ask' && row.sourceName === 'BEELLE') {
-    scope.unshift(row.offerBasis === 'exact-sku' ? row.sku : 'Model-level price')
+  if (row.priceRole === 'merchant-retail-ask' && row.crossBorderOffer && row.shipsFromCountry === 'CN') {
+    scope.unshift(row.variant)
     if (row.availabilityStatus === 'reported-available') scope.push('Seller reports in stock')
   }
   if (['exact-international-freight', 'seller-prepaid-import-charges', 'merchant-delivered-landed-cost'].includes(row.priceRole)) {
-    scope.push([row.shippingOrigin, '→', row.destinationRegion, row.postalCode, row.country].filter(Boolean).join(' '))
+    const destination = [row.destinationRegion || row.destinationPostalScope, row.postalCode, row.country].filter(Boolean).join(' ')
+    if (destination) scope.push(row.shippingOrigin ? `${row.shippingOrigin} → ${destination}` : destination)
   }
   if (row.salesEvidenceMode === 'saved-publisher-record') {
     const checked = dateLabel(row.checkedAt)

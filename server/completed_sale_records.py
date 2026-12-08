@@ -1,0 +1,167 @@
+"""Reuse dated, individually reviewed U.S. completed-sale records by exact identity.
+
+This adapter performs no requests to marketplace listings. A reported sold
+item price is transaction evidence. Buyer tax, checkout postage, seller fees,
+and any later refund require their own records.
+"""
+import re
+from copy import deepcopy
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+from site_products import boundary
+from sources import now
+
+
+PUBLISHER = "eBay"
+MARKETPLACE = "ebay-us"
+METHOD = "manually-reviewed-marketplace-record"
+ROLE = "marketplace-completed-sale"
+SALE_WINDOW_DAYS = 90
+CHECKED_AT = "2026-12-08T15:59:14+00:00"
+MOTOR_CHECKED_AT = "2026-12-08T16:04:29+00:00"
+POLICY = "https://www.ebay.com/help/selling/selling-tools/terapeak-research-and-SEO?id=4853"
+
+
+def sale(item, observed, amount, variant, brand, mpn, seller_location, category, aliases, *,
+         identity_url=None, gtin=None, category_id=None, context="", context_url=None,
+         packaged_weight_lb=None, package_record=None, checked_at=CHECKED_AT):
+    url = "https://www.ebay.com/itm/" + item
+    identity_inputs = [{"label": "Catalog variant", "value": f"{variant} · {mpn}", "recordUrl": identity_url,
+                        "recordLocator": f"Product catalog · {mpn}", "checkedAt": checked_at,
+                        "variant": variant, "unit": "one retail unit", "status": "sourced"}] if identity_url else []
+    if packaged_weight_lb and identity_url:
+        identity_inputs.append({"label": "Retail package weight", "value": f"{packaged_weight_lb} lb",
+                                "recordUrl": identity_url, "recordLocator": "Packaging Info · Package Weight",
+                                "checkedAt": checked_at, "variant": variant, "unit": "lb", "status": "sourced",
+                                "conditions": "Catalog retail-box weight, excluding any additional outbound packing.",
+                                **(package_record or {})})
+    terms = (f"Manually reviewed sold item price from a U.S. listing in {seller_location}. "
+             "The price is for one new retail unit. Buyer postcode, actual delivery charge, checkout tax, "
+             "merchant selling fees and post-sale refunds are outside the public price record.")
+    if context:
+        terms += " " + context
+    if context_url:
+        identity_inputs.append({"label": "Resale price context", "recordUrl": context_url,
+                                "recordLocator": "Current market context for this manufacturer's part number",
+                                "checkedAt": checked_at, "variant": variant, "status": "sourced"})
+    return {
+        "label": "eBay US · completed sale item price", "value": f"USD {Decimal(amount):,.2f}",
+        "amount": amount, "currency": "USD", "country": "US", "market": "eBay US · U.S.-located listing",
+        "marketplace": MARKETPLACE, "transactionId": item, "condition": "new", "quantity": 1,
+        "packQuantity": 1, "unit": "USD per retail unit", "variant": variant, "brand": brand, "mpn": mpn,
+        "status": "sourced", "priceRole": ROLE, "saleState": "completed", "saleMarketType": "consumer-resale",
+        "priceBasis": "item-only", "recordLocator": f"Item {item} · Sold price and date · Item specifics",
+        "recordUrl": url, "source": url, "sourceName": PUBLISHER, "checkedAt": checked_at,
+        "observationDate": observed, "observationDateBasis": "Marketplace’s published local sale date",
+        "conditions": terms, "evidenceMode": METHOD, "displayOnly": True, "useForCost": False,
+        "category": category, "calculationInputs": identity_inputs,
+        **({"categoryId": category_id} if category_id else {}),
+        **({"packagedWeightLb": packaged_weight_lb} if packaged_weight_lb else {}),
+        **({"gtin": gtin} if gtin else {}), "_aliases": aliases,
+    }
+
+
+REVIEWED = (
+    sale("157180769165", "2026-10-18", "75.00", "TTArtisan 50mm f/2 black lens for Fujifilm X",
+         "TTArtisan", "F5020-B-X", "El Cajon, California", "Photography",
+         ("TTArtisan 50mm f/2 Fujifilm X", "TTArtisan 50mm f/2 Fuji X", "TTArtisan 50mm f/2 Fuji X mount",
+          "TTArtisan 50mm f/2 lens for Fujifilm X", "TTArtisan 50mm f/2 lens Fujifilm X",
+          "TTArtisan 50mm f/2 Fujifilm X black", "TTArtisan 50mm f/2 black Fujifilm X",
+          "TTArtisan 50mm f/2 black lens Fujifilm X", "TTArtisan 50mm F2 Fujifilm X mount",
+          "TTartisan 50mm F2 Manual Focus Lens For Fuji X-mount Camera X-A1 X-A10 X-A2 X-T4"),
+         identity_url="https://www.bhphotovideo.com/c/product/1718063-REG/ttartisan_f5020_b_x_50mm_f_2_full_frame.html",
+         gtin="6973251731389", category_id="3323", packaged_weight_lb="0.725"),
+    sale("406911819438", "2026-09-21", "5.99", "OXO Good Grips Swivel Peeler",
+         "OXO", "20081", "Frankfort, Kentucky", "Kitchen",
+         ("OXO Good Grips Swivel Peeler 20081", "OXO Swivel Peeler", "OXO Swivel Peeler 20081"),
+         identity_url="https://www.oxo.com/swivel-peeler-349.html", gtin="719812200811",
+         context="The seller used eBay's Cooking Thermometers category. That category is not a fee benchmark for this peeler."),
+    sale("117490601674", "2026-11-19", "69.99", "Hiya Toys Energized Godzilla 7-inch figure",
+         "Hiya Toys", "EBG0187", "Moody, Alabama", "Collectibles",
+         ("Hiya Toys EBG0187", "Hiya Toys Energized Godzilla EBG0187", "Hiya EBG0187 Energized Godzilla",
+          "Hiya Toys Energized Godzilla Godzilla x Kong New Empire EBG0187 7 NEW"),
+         identity_url="https://www.hiyatoys.com/products/hiya-exquisite-basic-series-none-scale-7-inch-godzilla-x-kong-the-new-empire-energized-godzilla-action-figure"),
+    sale("287709330780", "2026-11-06", "170.00", "xTool O1 Omni rigid white UV ink 290 mL",
+         "xTool", "P0104001439", "Washington, District of Columbia", "Printing supplies",
+         ("xTool O1 Rigid White UV Ink 290 mL", "xTool O1 Rigid White Ink 290 mL",
+          "xTool O1 Omni Rigid White Ink 290 mL", "XTool OMNI 01 UV INK Rigid White 290ml",
+          "xTool O1 Rigid White UV Ink P0104001439"),
+         identity_url="https://www.nettiverstas.fi/en/product/xtool-o1-omni-uv-ink-rigid-white-290-ml/P0104001439",
+         context="The sold listing's buyer reported limited availability. Another U.S. retailer currently asks less but posts an unconfirmed fulfillment timeline, so this one historical price should not be treated as a current price expectation.",
+         context_url="https://gpisupplies.com/collections/all/products/xtool-uv-specialty-ink-cartridge-o1-omni-printer"),
+    sale("377232569465", "2026-10-16", "99.99", "Motor Nuclear MNP-XH04 Ne Zha red unassembled model kit",
+         "Motor Nuclear", "MNP-XH04", "Houston, Texas", "Model kits",
+         ("Motor Nuclear MNP-XH04 Ne Zha Model Kit", "Motor Nuclear MNP-XH04 Ne Zha", "Motor Nuclear MNP-XH04 Nezha",
+          "Motor Nuclear MNP-XH04", "Motor Nuclear MNP-XH04 Nezha Model Kit", "MNP-XH04 Ne Zha Model Kit",
+          "Motor Nuclear MNP-XH04 Ne Zha Plastic Model Kit", "Motor Nuclear MNP-XH04 Nezha Plastic Model Kit",
+          "Motor Nuclear MNP-XH04 Ne Zha standard red unassembled model kit"),
+         identity_url="https://b2b.mile-stone.jp/en/products/00047740443", category_id="262324",
+         context="The public record publishes a dated sold price. The listing's cumulative sold count is not a period count for the market.",
+         packaged_weight_lb="6.173", package_record={"recordUrl": "https://www.1999.co.jp/11052048", "checkedAt": "2026-12-08T16:07:00+00:00",
+                                                     "recordLocator": "商品説明 · パッケージサイズ/重さ", "value": "2,800 g · 51.2 × 37.9 × 15.6 cm", "unit": "g and cm"},
+         checked_at=MOTOR_CHECKED_AT),
+)
+
+
+def identity(value):
+    value = str(value or "").casefold()
+    value = re.sub(r"\bf\s*/\s*(?=\d)", "f", value)
+    value = re.sub(r"(?<=\d)\s+(?=mm\b|ml\b)", "", value)
+    return " ".join(re.findall(r"[^\W_]+", value))
+
+
+def ebay_item_url(value):
+    try:
+        url = urlsplit(str(value or ""))
+        item = re.fullmatch(r"/itm/(?:[^/]+/)?(\d{9,15})/?", url.path)
+        if url.scheme == "https" and url.hostname in {"www.ebay.com", "ebay.com"} and not url.username and not url.password and item:
+            return "https://www.ebay.com/itm/" + item[1]
+    except ValueError:
+        pass
+    return None
+
+
+def exact_match(product, row):
+    for field in ("brand", "mpn", "gtin", "condition"):
+        if product.get(field) and row.get(field) and identity(product[field]) != identity(row[field]):
+            return False
+    if product.get("packQuantity") is not None and str(product["packQuantity"]) != str(row["packQuantity"]):
+        return False
+    raw_name = str(product.get("name") or "").strip()
+    text_name = identity(raw_name)
+    if re.search(r"\b(?:used|refurbished|open box|pre owned|like new|not new)\b", text_name):
+        return False
+    if any(ebay_item_url(link) == row["recordUrl"] for link in
+           (raw_name, product.get("productUrl"), product.get("url"))):
+        return True
+    name = text_name.removeprefix("brand new ").removeprefix("new ")
+    names = {identity(label) for label in (row["variant"], row["mpn"], *row["_aliases"])}
+    if row.get("gtin"):
+        names.add(row["gtin"])
+    if re.fullmatch(r"[0-9]+", name) and name != row.get("gtin"):
+        names.discard(name)
+    identified_by_code = any(
+        product.get(key) and row.get(reference) and identity(product[key]) == identity(row[reference])
+        for key, reference in (("mpn", "mpn"), ("gtin", "gtin"), ("sku", "mpn"))
+    )
+    return name in names or bool(identified_by_code)
+
+
+def reviewed_completed_sales(subject, direction, *, as_of=None, marketplace=None):
+    result = {"rows": [], "attempts": []}
+    if direction != "CN_US" or identity(marketplace) not in {"", "ebay", "ebay com", "ebay us"}:
+        return result
+    product = subject if isinstance(subject, dict) else {"name": subject}
+    if product.get("kind") in {"photo candidate", "photo category"}:
+        return result
+    clock = boundary(as_of or now())
+    if not clock:
+        return result
+    for row in REVIEWED:
+        checked, sold = boundary(row["checkedAt"]), boundary(row["observationDate"])
+        if exact_match(product, row) and sold <= checked <= clock and 0 <= (clock.date() - sold.date()).days < SALE_WINDOW_DAYS:
+            result["rows"].append(deepcopy({key: value for key, value in row.items() if key != "_aliases"}))
+            result["attempts"].append({"sourceName": PUBLISHER, "url": row["recordUrl"], "status": "confirmed",
+                                       "checkedAt": row["checkedAt"], "reason": "Matched an individually reviewed U.S. sold listing."})
+    return result

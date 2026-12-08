@@ -117,12 +117,13 @@ class ResaleEconomics(unittest.TestCase):
         self.assertEqual(target[BENCHMARK_CEILING]["amount"], "21.68")
 
     def test_recent_sale_and_matched_duty_paid_offer_can_model_net(self):
-        recent_sale = sale(variant="Example soldering iron")
+        recent_sale = sale(variant="Example soldering iron", packagedWeightLb="0.8")
         landed = {**cost(), "postalCode":"97201"}
         figures = self.benchmark(recent_sale, landed)
         self.assertEqual(figures[BENCHMARK_NET]["amount"], "25.95")
         self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "postalCode":"90210"}))
         self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "mpn":"DIFFERENT"}))
+        self.assertNotIn(BENCHMARK_NET, self.benchmark(sale(variant="Example soldering iron"), landed))
 
     def test_missing_postage_uses_only_the_fee_adjusted_remainder(self):
         recent_sale = sale(variant="Example lens")

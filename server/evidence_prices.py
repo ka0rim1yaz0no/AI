@@ -564,11 +564,14 @@ def merchant_record(url,name,direction,*,china_sellers=False,us_sellers=False):
             row["marketRecordUrl"]=row["recordUrl"]
     delivery=bind_delivery(rows,direction)
     for price in rows:
-        if price.get("priceRole")=="merchant-retail-ask" and any(
-                row.get("recordUrl")==price.get("recordUrl") and row.get("sku")==price.get("sku")
-                and price.get("recordLocator") in (row["offerRecordLocator"],row["offerRecordLocator"]+".price")
-                for row in delivery):
-            price["crossBorderOffer"]=True
+        if price.get("priceRole") != "merchant-retail-ask":
+            continue
+        matched = next((row for row in delivery if row.get("shipsFromCountry") and
+                        (row.get("offerRecordUrl") or row.get("recordUrl")) == price.get("recordUrl") and
+                        row.get("sku") == price.get("sku") and row.get("variant") == price.get("variant") and
+                        price.get("recordLocator") in (row["offerRecordLocator"], row["offerRecordLocator"] + ".price")), None)
+        if matched:
+            price.update(crossBorderOffer=True, shipsFromCountry=matched["shipsFromCountry"])
     if us_sellers:
         rows=[*us_source_offers(rows,markets),*(row for row in rows if row.get("priceRole")=="merchant-declared-origin")]
     if not rows and any(row.get("httpStatus")==403 or "HTTP 403" in row.get("reason","") for row in pages.get("skipped",[])):
@@ -790,10 +793,13 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from beelle_offers import eligible_beelle_subject, lookup_beelle_offer
     from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
     from auction_sale_sources import METHODOLOGY, discover_auction_sales, eligible_auction_subject, lookup_auction_sales
+    from completed_sale_records import reviewed_completed_sales
+    from duty_paid_merchants import eligible as duty_paid_eligible, lookup_duty_paid_offer
     from photo_market_refs import CANDIDATE, observations as photo_observations, scope as photo_scope
+    from reviewed_offer_records import reviewed_import_offers
 
-    def checkout_records(candidate, *, discovered=False):
-        offer = lookup_public_merchant_offer(candidate, direction, as_of=stamp, order_text=order_text) or {}
+    def checkout_records(candidate, *, discovered=False, lookup=lookup_public_merchant_offer):
+        offer = lookup(candidate, direction, as_of=stamp, order_text=order_text) or {}
         records = offer.get("rows", [])
         attempts = offer.get("attempts", [])
         if discovered and not any(row.get("priceRole") == "merchant-retail-ask" and
@@ -802,12 +808,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         delivery = bind_delivery(records, direction)
         prices = [{**row, "crossBorderOffer": True, "displayOnly": True, "useForCost": False}
                   for row in records if row.get("priceRole") == "merchant-retail-ask"]
-        return [*prices, *delivery], attempts
+        policies = [row for row in records if row.get("priceRole") == "alternate-seller-delivery-policy"]
+        return [*prices, *policies, *delivery], attempts
 
     def merchant_task(url):
         def read():
             if checkout_eligible(url, direction):
                 return checkout_records(url, discovered=True)
+            if duty_paid_eligible(url, direction):
+                return checkout_records(url, discovered=True, lookup=lookup_duty_paid_offer)
             return destination_observations(merchant_record(url, name, direction), direction), []
 
         return urlsplit(url).hostname, url, "merchant", read
@@ -816,6 +825,18 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
     photo = photo_scope(subject)
+    if direction == "CN_US" and not photo:
+        completed = reviewed_completed_sales(subject, direction, as_of=stamp, marketplace=marketplace)
+        dossier["facts"].extend(completed["rows"])
+        dossier["attempts"].extend(completed["attempts"])
+        reviewed = reviewed_import_offers(subject, direction, as_of=stamp, order_text=order_text)
+        dossier["observations"].extend(row for row in reviewed["rows"] if row["priceRole"] == "merchant-retail-ask")
+        dossier["facts"].extend(row for row in reviewed["rows"] if row["priceRole"] != "merchant-retail-ask")
+        dossier["attempts"].extend(reviewed["attempts"])
+        duty_subject = next((url for url in original_product_urls(previous, name) if duty_paid_eligible(url, direction)), name)
+        if duty_paid_eligible(duty_subject, direction):
+            tasks.insert(0, ("China-direct seller catalogs",None,"merchant",
+                             lambda:checkout_records(duty_subject, lookup=lookup_duty_paid_offer)))
     if photo:
         tasks.insert(0, ("Photo candidate catalog and comparable listings",None,"facts",
                          lambda:photo_observations(subject,direction,discover,stamp)))
@@ -892,6 +913,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         label,url,key,read=task
         try:
             rows,details=read()
+            if label == "China-direct seller catalogs" and not (rows or details):
+                return key, rows, details
             if key=="supplierLinks":
                 reason=f"Public search returned {len(rows)} candidate listing links. Product terms require an authorized quote."
                 return key,rows,[checked(label,url,"discovery-only",reason),*details]
@@ -993,6 +1016,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 if role in {BEFORE_DUTIES,DELIVERED,FREIGHT,PREPAID}:
                     rows.append(record)
                     continue
+                if (role == "merchant-retail-ask" and record.get("status") == "sourced" and
+                        record.get("crossBorderOffer") and record.get("shipsFromCountry") == "CN"):
+                    rows.append({**record, "displayOnly":True, "useForCost":False})
+                    continue
                 if record.get("status")!="sourced" or record.get("currency")!="CNY":
                     continue
                 region=record.get("country") or record.get("sellerCountry")
@@ -1050,6 +1077,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             dossier["summary"].append(f"At {prior_offer['checkedAt']}, XTECHZ+ displayed {prior_offer['value']} for {prior_offer['variant']}. The latest check could not reconfirm that offer or stock.")
     for row in [r for r in dossier["facts"] if r["priceRole"]=="us-source-retail-ask"][:2]:
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} lists {row['variant']} at {row['value']} in the US retail market. This is a sourcing reference for the USA → China route.")
+    for row in [r for r in dossier["facts"] if r["priceRole"] == "marketplace-completed-sale"][:2]:
+        dossier["summary"].append(f"{row['sourceName']} recorded a completed sale of {row['variant']} for {row['value']} on {row['observationDate']}.")
     for row in [r for r in dossier["facts"] if r["priceRole"] in (DELIVERED, BEFORE_DUTIES)][:2]:
         dossier["summary"].append(f"{row['label']} is {row['value']} for one {row['variant']}. {row['conditions']}")
     for row in [r for r in dossier["facts"] if r["priceRole"] == "auction-archive-hammer"][:2]:

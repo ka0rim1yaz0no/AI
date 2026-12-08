@@ -1,0 +1,42 @@
+import unittest
+
+from completed_sale_records import reviewed_completed_sales
+from delivered_offers import DELIVERED, FREIGHT, PREPAID
+from resale_economics import documented_pairs
+from reviewed_offer_records import reviewed_import_offers
+from site_products import boundary
+
+
+STAMP = "2026-12-08T17:00:00+00:00"
+PRODUCT = "TTArtisan 50mm f/2 Fujifilm X"
+
+
+class ReviewedImportOfferTests(unittest.TestCase):
+    def offer(self, product=PRODUCT, route="CN_US", when=STAMP, text=""):
+        return reviewed_import_offers(product, route, as_of=when, order_text=text)["rows"]
+
+    def test_portland_landed_cost_preserves_included_tax_and_explicit_free_freight(self):
+        price, freight, prepaid, landed = self.offer()
+        self.assertEqual((freight["priceRole"], freight["amount"]), (FREIGHT, "0.00"))
+        self.assertEqual(prepaid["priceRole"], PREPAID)
+        self.assertNotIn("amount", prepaid)
+        self.assertEqual((landed["priceRole"], landed["amount"], landed["postalCode"]), (DELIVERED, "79.00", "97201"))
+        self.assertEqual(price["observationDate"], "2026-12-08")
+        self.assertTrue(all(row.get("recordLocator") and row.get("recordUrl") for row in landed["calculationInputs"]))
+
+    def test_rejects_other_mount_postal_scope_route_and_expired_price(self):
+        self.assertEqual(self.offer("TTArtisan 50mm f/2 Sony E"), [])
+        self.assertEqual(self.offer({"name": PRODUCT, "condition": "used"}), [])
+        self.assertEqual(self.offer(text="price to ZIP 90210"), [])
+        self.assertEqual(self.offer(route="US_CN"), [])
+        self.assertEqual(self.offer(when="2026-12-09T04:00:00+00:00"), [])
+
+    def test_pairs_match_condition_and_variant_and_keep_dated_sale(self):
+        landed = self.offer()[-1]
+        sold = reviewed_completed_sales(PRODUCT, "CN_US", as_of=STAMP)["rows"][0]
+        paired = documented_pairs([sold, landed], "CN_US", "eBay", boundary(STAMP))
+        self.assertEqual([(sale["amount"], cost["amount"]) for sale, cost in paired], [("75.00", "79.00")])
+        self.assertEqual(sold["observationDate"], "2026-10-18")
+        for discordant in ({"condition": "used"}, {"mpn": "F5020-B-E"}, {"packQuantity": 2}):
+            self.assertEqual(documented_pairs([sold, {**landed, **discordant}], "CN_US", "eBay", boundary(STAMP)), [])
+        self.assertEqual(documented_pairs([sold, landed, {**landed, "amount": "89.00"}], "CN_US", "eBay", boundary(STAMP)), [])

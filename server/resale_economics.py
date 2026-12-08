@@ -15,6 +15,9 @@ BENCHMARK_CEILING = "benchmark-landed-cost-ceiling"
 BENCHMARK_NET = "benchmark-one-unit-net"
 SALE_WINDOW_DAYS = 90
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
+PORTLAND_ZIP = "97201"
+CONTIGUOUS_US = {"contiguous united states", "contiguous united states street address",
+                 "continental united states", "contiguous us", "lower 48 united states"}
 
 
 def exact_record(row):
@@ -36,8 +39,25 @@ def observed_sale_time(row, as_of):
     return None
 
 
+def usable_completed_sale(row, as_of):
+    """Historical transaction records keep their original verification date."""
+    return bool(observed_sale_time(row, as_of) and exact_record(row) and (
+        fresh(row, as_of) or (row.get("evidenceMode") == "manually-reviewed-marketplace-record"
+                             and valid_on(row, as_of))))
+
+
+def applies_to_portland(offer):
+    if postal := offer.get("postalCode"):
+        return postal == PORTLAND_ZIP
+    return any(str(offer.get(key) or "").strip().casefold() in CONTIGUOUS_US for key in
+               ("destinationPostalScope", "destinationRegion"))
+
+
 def eligible_sale(row, cost, market, as_of):
     condition = str(cost.get("condition") or "").strip().casefold()
+    conflicting_identifiers = any(row.get(key) and cost.get(key)
+                                  and str(row[key]).strip().casefold() != str(cost[key]).strip().casefold()
+                                  for key in ("gtin", "brand", "mpn"))
     return (row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
             and row.get("saleMarketType") == "consumer-resale" and row.get("saleState") == "completed"
             and row.get("priceBasis") == "item-only"
@@ -46,10 +66,9 @@ def eligible_sale(row, cost, market, as_of):
             and type(row.get("packQuantity")) is int and row["packQuantity"] > 0
             and type(cost.get("packQuantity")) is int and cost["packQuantity"] > 0
             and row.get("marketplace") and row.get("transactionId")
-            and observed_sale_time(row, as_of)
-            and fresh(row, as_of) and row.get("recordUrl") != cost.get("recordUrl") and exact_record(row)
+            and usable_completed_sale(row, as_of) and row.get("recordUrl") != cost.get("recordUrl")
             and condition and condition == str(row.get("condition") or "").strip().casefold()
-            and same_catalog_item(cost, row) and bool(amount_key(row.get("amount"))))
+            and not conflicting_identifiers and same_catalog_item(cost, row) and bool(amount_key(row.get("amount"))))
 
 
 def sourced_amount(rows, role, parent, binding, as_of):
@@ -100,6 +119,35 @@ def published_fee(rows, sale, item_price, freight, as_of):
                     "calculationInputs": components(schedule, buyer_tax[1])}
 
 
+def documented_pairs(rows, direction, channel, as_of):
+    """Keep distinct lots and prevent conflicting observations from feeding economics."""
+    market = ROUTES[direction][1]
+    requested = str(channel or "").casefold()
+    completed = [row for row in rows if row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
+                 and (not requested or str(row.get("marketplace") or "").casefold().partition("-")[0] == requested)]
+    amounts = {}
+    for row in completed:
+        key = row.get("marketplace"), row.get("transactionId")
+        amounts.setdefault(key, set()).add((row.get("currency"), amount_key(row.get("amount"))))
+    offers = [row for row in rows if row.get("priceRole") == DELIVERED and row.get("status") == "calculated"
+              and row.get("route") == direction and row.get("country") == market and current_offer(row, as_of)
+              and exact_record(row) and amount_key(row.get("quantity")) == 1
+              and amount_key(row.get("amount")) and row.get("calculationInputs")]
+    offer_amounts = {}
+    for offer in offers:
+        key = offer["recordUrl"], offer["recordLocator"]
+        offer_amounts.setdefault(key, set()).add(amount_key(offer["amount"]))
+    return [(sale, offer) for offer in offers if len(offer_amounts[(offer["recordUrl"], offer["recordLocator"])]) == 1
+            for sale in completed if eligible_sale(sale, offer, market, as_of)
+            and len(amounts[(sale["marketplace"], sale["transactionId"])]) == 1]
+
+
+def pair_priority(pair, as_of):
+    sale, offer = pair
+    observed = observed_sale_time(sale, as_of)
+    return observed, -amount_key(offer["amount"])
+
+
 def add_completed_resale(report):
     state = report.get("investmentContext") or {}
     as_of = boundary(report.get("checkedAt"))
@@ -108,26 +156,17 @@ def add_completed_resale(report):
             or state.get("quoteBlocker") or state.get("shipmentChargeBlocks") or state.get("goal") == "landed-cost"):
         return report
     direction = report["direction"]
-    market = ROUTES[direction][1]
     rows = [row for section in report["sections"] for row in section["items"]]
-    completed = [row for row in rows if row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"]
-    amounts = {}
-    for sale in completed:
-        key = sale.get("marketplace"), sale.get("transactionId")
-        amounts.setdefault(key, set()).add((sale.get("currency"), amount_key(sale.get("amount"))))
-    pairs = [(sale, cost) for cost in rows if cost.get("priceRole") == DELIVERED and cost.get("status") == "calculated"
-             and cost.get("route") == direction and cost.get("country") == market and current_offer(cost, as_of) and exact_record(cost)
-             and amount_key(cost.get("amount")) and cost.get("calculationInputs")
-             for sale in completed if eligible_sale(sale, cost, market, as_of)
-             and len(amounts[(sale["marketplace"], sale["transactionId"])]) == 1]
+    pairs = documented_pairs(rows, direction, state.get("channel"), as_of)
     if not pairs:
         return report
-    sale, cost = max(pairs, key=lambda pair: (observed_sale_time(pair[0], as_of), -amount_key(pair[1]["amount"])))
+    sale, cost = max(pairs, key=lambda pair: pair_priority(pair, as_of))
     revenue, landed = (amount_key(row["amount"]) for row in (sale, cost))
     currency = sale["currency"]
-    evidence = [*cost["calculationInputs"], *components(sale)]
+    evidence = [*cost["calculationInputs"], *components(sale), *sale.get("calculationInputs", [])]
     spread = revenue - landed
     scenario = {**sale, "label": "Item-price spread at a completed sale", "priceRole": COMPLETED_SPREAD,
+                "checkedAt":report["checkedAt"], "acquisitionRecordUrl":cost["recordUrl"], "acquisitionRecordLocator":cost["recordLocator"],
                 "status": "calculated", "useForCost": False, "displayOnly": True, "conditional": True,
                 "amount": str(spread), "value": cash(currency, spread), "unit": currency + " per unit sold",
                 "formula": f"{cash(currency, revenue)} sold item price − {cash(currency, landed)} acquisition = {cash(currency, spread)}",
@@ -166,7 +205,7 @@ def public_resale_basis(rows, state, as_of):
                 and row.get("currency") == "USD" and row.get("quantity") == 1
                 and row.get("saleState") == "completed" and row.get("saleMarketType") == "consumer-resale"
                 and row.get("priceBasis") == "item-only" and row.get("transactionId") and row.get("variant")
-                and observed_sale_time(row, as_of) and fresh(row, as_of) and exact_record(row)
+                and usable_completed_sale(row, as_of)
                 and amount_key(row.get("amount"))):
             sales.setdefault(row["transactionId"], {})[amount_key(row["amount"])] = row
     if sales and not state.get("photoIdentification"):
@@ -208,13 +247,22 @@ def add_public_resale_scenario(report):
     rows = [row for section in report["sections"] for row in section["items"]]
     if any(row.get("priceRole") == PROJECTED_NET for row in rows):
         return report
-    schedule = next((row for row in rows if row.get("priceRole") == "marketplace-fee-schedule"
-        and row.get("marketplace") == "ebay-us" and row.get("plan") == "no-store" and row.get("generalReference") is True
-        and row.get("rateTiers") and row.get("orderFeeTiers") and exact_record(row)), None)
-    basis = public_resale_basis(rows, state, as_of)
-    if not schedule or not basis:
+    # A newer sale without a matching delivered offer must not hide a matched earlier sale.
+    portland_pairs = [(sale, offer) for sale, offer in documented_pairs(rows, "CN_US", "eBay", as_of)
+                      if not state.get("photoIdentification") and applies_to_portland(offer)]
+    paired = max(portland_pairs, key=lambda pair: pair_priority(pair, as_of)) if portland_pairs else None
+    basis = (paired[0], "completed sale") if paired else public_resale_basis(rows, state, as_of)
+    if not basis:
         return report
     price, basis_label = basis
+    rates = [row for row in rows if row.get("priceRole") == "marketplace-fee-schedule"
+             and row.get("marketplace") == "ebay-us" and row.get("plan") == "no-store"
+             and row.get("rateTiers") and row.get("orderFeeTiers") and exact_record(row)]
+    category = price.get("categoryId")
+    schedule = next((row for row in rates if category and row.get("categoryId") == category), None)
+    schedule = schedule or next((row for row in rates if row.get("generalReference") is True), None)
+    if not schedule:
+        return report
     revenue = amount_key(price["amount"])
     fee = scheduled_fee({**schedule, "generalReference":False}, sale_basis=revenue, order_total=revenue)
     if fee is None:
@@ -224,7 +272,8 @@ def add_public_resale_scenario(report):
                    "and has no paid promotions, handling, or account surcharges. Oregon has no general sales tax.")
     state_tax = {"label":"Oregon general sales tax", "value":"No general sales tax", "recordUrl":OREGON_TAX,
                  "recordLocator":"Sales Tax in Oregon > Sales tax", "sourceName":"Oregon Department of Revenue", "country":"US"}
-    sources = components(price, schedule, state_tax)
+    sources = [*components(price, schedule, state_tax), *price.get("calculationInputs", []),
+               *schedule.get("calculationInputs", [])]
     common = {"status":"calculated", "currency":"USD", "country":"US", "quantity":1,
               "unit":"USD per one-unit order", "checkedAt":report["checkedAt"], "variant":price["variant"],
               "marketBasis":basis_label, "conditional":True, "displayOnly":True, "useForCost":False,
@@ -239,16 +288,20 @@ def add_public_resale_scenario(report):
     figures = [figure(BENCHMARK_FEE, "Modeled eBay selling fee", fee, assumptions, sources[:], publisher=schedule)]
     cap = revenue - fee
     deduction = f"{cash('USD', revenue)} {basis_label} − {cash('USD', fee)} eBay fee"
-    postage = us_domestic_postage()
     tail = "Domestic shipping, packing, returns and overhead must fit within this amount along with acquisition."
+    weight = amount_key(price.get("packagedWeightLb"))
+    postage = us_domestic_postage(weight)
     if postage and (amount := amount_key(postage.get("amount"))):
         sources.extend(components(postage))
         figures.append(figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, postage["conditions"],
                               components(postage), publisher=postage))
         cap -= amount
         deduction += f" − {cash('USD', amount)} local postage"
-        tail = ("Uses the published local USPS rate for an eligible packed parcel up to one pound. "
-                "Packing, returns and overhead reduce the amount available for acquisition.")
+        tail = ("Uses the published local USPS rate. " + postage["conditions"] +
+                " Packing, returns and overhead reduce the amount available for acquisition.")
+    net_before_acquisition = cap
+    net_formula = deduction
+    net_sources = list(sources)
     target = fields.get("target") or {}
     margin = amount_key(target.get("amount")) if target.get("currency") == "%" else None
     margin_reserve = (revenue * margin / 100) if margin is not None and 0 < margin < 100 else Decimal(0)
@@ -263,16 +316,13 @@ def add_public_resale_scenario(report):
              f"{assumptions} {tail}")
     figures.append(figure(BENCHMARK_CEILING, label, cap, terms, sources,
                           f"{deduction} = {cash('USD', cap)}"))
-    if has_postage and basis_label == "completed sale" and not margin_reserve:
-        landed = [row for row in rows if row.get("priceRole") == DELIVERED and row.get("status") == "calculated"
-                  and row.get("postalCode") == "97201" and row.get("route") == "CN_US" and current_offer(row, as_of)
-                  and row.get("calculationInputs") and amount_key(row.get("amount")) and eligible_sale(price, row, "US", as_of)]
-        if landed:
-            cost = min(landed, key=lambda row:amount_key(row["amount"]))
-            acquisition = amount_key(cost["amount"])
-            net = cap - acquisition
-            figures.append(figure(BENCHMARK_NET, "Modeled net after landed cost, eBay fees and postage", net, terms,
-                                  [*cost["calculationInputs"], *sources],
-                                  f"{deduction} − {cash('USD', acquisition)} duty-paid acquisition = {cash('USD', net)}"))
+    if has_postage and paired and weight:
+        _, cost = paired
+        acquisition = amount_key(cost["amount"])
+        net = net_before_acquisition - acquisition
+        profit = figure(BENCHMARK_NET, "Modeled net after landed cost, eBay fees and postage", net, terms,
+                        [*cost["calculationInputs"], *net_sources],
+                        f"{net_formula} − {cash('USD', acquisition)} duty-paid acquisition = {cash('USD', net)}")
+        figures.append({**profit, "acquisitionRecordUrl":cost["recordUrl"], "acquisitionRecordLocator":cost["recordLocator"]})
     report["sections"].append({"title":"One-unit US resale scenario", "items":figures})
     return report

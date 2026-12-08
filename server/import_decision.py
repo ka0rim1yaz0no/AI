@@ -6,7 +6,10 @@ from automatic_economics import (
     DELIVERED_MINIMUM, GOODS_TARGET_MINIMUM, TARGET_MINIMUM, evidence_input, is_exact_single_piece_goods,
 )
 from delivered_offers import BEFORE_DUTIES, DELIVERED, ROUTES, cash, current_offer, fresh
-from resale_economics import BENCHMARK_CEILING, BENCHMARK_NET, COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time
+from resale_economics import (
+    BENCHMARK_CEILING, BENCHMARK_NET, COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time,
+    usable_completed_sale,
+)
 from site_products import amount_key, boundary
 
 
@@ -66,7 +69,8 @@ def exact_amount(row, checked):
         raw = Decimal(str(row.get("amount")))
     except InvalidOperation:
         return False
-    return (amount is not None and raw.is_finite() and amount == raw and fresh(row, checked)
+    current = usable_completed_sale(row, checked) if row.get("priceRole") == "marketplace-completed-sale" else fresh(row, checked)
+    return (amount is not None and raw.is_finite() and amount == raw and current
             and exact_record(row) and row["value"].startswith(str(row.get("currency")) + " "))
 
 
@@ -203,6 +207,11 @@ def build_import_decision(report):
                       and row.get("calculationInputs") and exact_amount(row, checked)), None)
     scenario_net = next((row for row in rows if row.get("priceRole") == BENCHMARK_NET and row.get("conditional")
                          and row.get("calculationInputs") and exact_amount(row, checked)), None)
+    if scenario_net:
+        related = [row for row in rows if (row.get("recordUrl"), row.get("recordLocator")) ==
+                   (scenario_net.get("acquisitionRecordUrl"), scenario_net.get("acquisitionRecordLocator"))]
+        if bound := current_delivery(related, DELIVERED, route, product, checked):
+            landed = bound
     sale = None
     if goal != "landed-cost" and not set(fields) - TRADE_FIELDS:
         net, spread, sale = resale_records(rows, market, state.get("channel"), product, checked)
@@ -213,9 +222,11 @@ def build_import_decision(report):
                             (checkpoint("resale", "Completed sale", "The comparison uses the matched condition, pack, and payment records."),),
                             [net])
         if scenario_net and landed:
-            return decision("scenario", "See the one-unit result using published resale fees and local postage.",
-                            "Confirm the parcel, seller account and delivery address before ordering.",
-                            figures=[landed, scenario_net])
+            headline = "One-unit resale modeled from a matching completed sale."
+            return decision(outcome(calculated_amount(scenario_net)), headline,
+                            "Check the packed weight, listing plan and delivery address for your order.",
+                            (checkpoint("scope", "Modeled sale", "Uses the completed item price and published selling fees and postage."),),
+                            [landed, scenario_net])
         if spread and landed:
             return decision("pending", "A comparable sale establishes the item-price spread.",
                             "Verify the seller fee, local purchase tax, buyer shipping charge, and outbound fulfillment for the matched sale.",

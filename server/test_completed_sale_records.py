@@ -1,0 +1,82 @@
+import unittest
+from unittest.mock import patch
+
+from completed_sale_records import CHECKED_AT, METHOD, MOTOR_CHECKED_AT, reviewed_completed_sales
+
+
+AS_OF = "2026-12-08T16:00:00+00:00"
+
+
+class CompletedSaleRecordsTests(unittest.TestCase):
+    def test_reviews_cover_exact_independent_categories_without_marketplace_requests(self):
+        cases = (
+            ("TTArtisan 50mm f/2 Fujifilm X", "75.00", "157180769165", "2026-10-18", "Photography"),
+            ("OXO Good Grips Swivel Peeler", "5.99", "406911819438", "2026-09-21", "Kitchen"),
+            ("Hiya Toys EBG0187", "69.99", "117490601674", "2026-11-19", "Collectibles"),
+            ("xTool O1 Rigid White UV Ink 290 mL", "170.00", "287709330780", "2026-11-06", "Printing supplies"),
+        )
+        for name, amount, item, sold, category in cases:
+            with self.subTest(name=name), patch("sources.read_public", side_effect=AssertionError("unexpected request")):
+                result = reviewed_completed_sales(name, "CN_US", as_of=AS_OF)
+                row, = result["rows"]
+                check, = result["attempts"]
+                url = "https://www.ebay.com/itm/" + item
+                self.assertEqual((row["amount"], row["recordUrl"], row["observationDate"], row["category"]),
+                                 (amount, url, sold, category))
+                self.assertEqual((row["evidenceMode"], row["checkedAt"], row["marketplace"], row["priceBasis"]),
+                                 (METHOD, CHECKED_AT, "ebay-us", "item-only"))
+                self.assertEqual((row["country"], row["quantity"], row["packQuantity"]), ("US", 1, 1))
+                self.assertEqual((check["checkedAt"], check["url"]), (CHECKED_AT, url))
+                self.assertGreaterEqual(len(row["calculationInputs"]), 1)
+                self.assertNotIn("sellerPlan", row)
+                self.assertNotIn("shippingAmount", row)
+
+    def test_alias_does_not_override_a_conflicting_variant_condition_pack_or_market(self):
+        name = "TTArtisan 50mm f/2 Fujifilm X"
+        for product in (
+            "TTArtisan 50mm f/2 Sony E",
+            "TTArtisan 50mm f/2",
+            "used " + name,
+            {"name": name, "kind": "photo category"},
+            {"name": name, "mpn": "F5020-B-E"},
+            {"name": name, "packQuantity": 2},
+            {"name": name, "condition": "used"},
+            {"name": "Open box lens", "mpn": "F5020-B-X"},
+        ):
+            self.assertEqual(reviewed_completed_sales(product, "CN_US", as_of=AS_OF)["rows"], [])
+        self.assertEqual(reviewed_completed_sales(name, "US_CN", as_of=AS_OF)["rows"], [])
+        self.assertEqual(reviewed_completed_sales(name, "CN_US", as_of=AS_OF, marketplace="Mercari")["rows"], [])
+        self.assertTrue(reviewed_completed_sales(name, "CN_US", as_of=AS_OF, marketplace="eBay")["rows"])
+
+    def test_review_and_sale_dates_are_not_refreshed_as_current(self):
+        name = "OXO Good Grips Swivel Peeler"
+        self.assertFalse(reviewed_completed_sales(name, "CN_US", as_of="2026-12-08T15:59:13Z")["rows"])
+        recent, = reviewed_completed_sales(name, "CN_US", as_of="2026-12-19T00:00:00Z")["rows"]
+        self.assertEqual(recent["checkedAt"], CHECKED_AT)
+        self.assertFalse(reviewed_completed_sales(name, "CN_US", as_of="2026-12-20T00:00:00Z")["rows"])
+
+    def test_exact_sale_url_and_model_number(self):
+        for identity in (
+            "https://www.ebay.com/itm/157180769165",
+            {"url": "https://ebay.com/itm/TTArtisan-Lens/157180769165?foo=bar"},
+            "F5020-B-X",
+            {"name": "Photo lens", "mpn": "F5020-B-X", "brand": "TTArtisan", "condition": "new"},
+            {"name": "Photo lens", "sku": "F5020-B-X"},
+        ):
+            row, = reviewed_completed_sales(identity, "CN_US", as_of=AS_OF)["rows"]
+            self.assertEqual((row["mpn"], row["categoryId"]), ("F5020-B-X", "3323"))
+            self.assertEqual((row["gtin"], row["packagedWeightLb"]), ("6973251731389", "0.725"))
+            self.assertEqual(row["calculationInputs"][1]["recordLocator"], "Packaging Info · Package Weight")
+
+    def test_motor_nuclear_dated_price_is_not_a_marketwide_count(self):
+        row, = reviewed_completed_sales("Motor Nuclear MNP-XH04 Ne Zha Model Kit", "CN_US",
+                                         as_of="2026-12-08T16:05:00Z")["rows"]
+        self.assertEqual((row["transactionId"], row["amount"], row["observationDate"], row["checkedAt"]),
+                         ("377232569465", "99.99", "2026-10-16", MOTOR_CHECKED_AT))
+        self.assertEqual((row["currency"], row["categoryId"], row["quantity"]), ("USD", "262324", 1))
+        self.assertNotIn("soldCount", row)
+
+    def test_evidence_is_isolated_between_requests(self):
+        lookup = lambda: reviewed_completed_sales("F5020-B-X", "CN_US", as_of=AS_OF)["rows"][0]
+        lookup()["calculationInputs"][0].clear()
+        self.assertTrue(lookup()["calculationInputs"][0]["recordUrl"])

@@ -182,8 +182,8 @@ def fetch_record(url, deadline):
         raise SourceError("The USPS publisher record could not be opened.") from exc
 
 
-def domestic_retail_rate(html, as_of):
-    """Read the one-pound Zone 1 retail row used by a local US resale scenario."""
+def domestic_retail_rate(html, as_of, pounds=1):
+    """Read the matching whole-pound Zone 1 retail row."""
     effective_text, = set(re.findall(r"\bNotice 123\s*[^\w ]{0,8}\s*Effective\s+([A-Za-z]+ \d{1,2}, \d{4})\b", plain(html), re.I))
     effective = datetime.strptime(effective_text, "%B %d, %Y").date()
     if effective > (as_of - timedelta(hours=10)).date():
@@ -202,7 +202,8 @@ def domestic_retail_rate(html, as_of):
                 or cells[1] != list(map(str, range(1, 10)))):
             continue
         amount, = {Decimal(row[1].lstrip("$")) for row in cells[2:] if len(row) == 10
-                   and row[0] in {"1", "1 lb", "1 lb."} and re.fullmatch(r"\$?\d+\.\d{2}", row[1])}
+                   and row[0] in {str(pounds), f"{pounds} lb", f"{pounds} lb."}
+                   and re.fullmatch(r"\$?\d+\.\d{2}", row[1])}
         if amount <= 0:
             raise ValueError("Invalid USPS postage.")
         anchor = re.search(r'<a\b[^>]*\bid=[\"\']([A-Za-z0-9_. -]+)[\"\']', heading[1], re.I)
@@ -210,26 +211,30 @@ def domestic_retail_rate(html, as_of):
     raise ValueError("USPS Ground Advantage retail Zone 1 was not found.")
 
 
-@lru_cache(maxsize=4)
-def _domestic_publication(hour):
+@lru_cache(maxsize=12)
+def _domestic_publication(hour, pounds):
     try:
         html = fetch_record(NOTICE, time.monotonic() + 3)
         checked = datetime.now(timezone.utc)
-        amount, effective, url = domestic_retail_rate(html, checked)
+        amount, effective, url = domestic_retail_rate(html, checked, pounds)
     except (SourceError, ValueError):
         return None
-    return {"label":"USPS Ground Advantage · one-pound local parcel", "value":f"USD {amount:.2f}",
+    band = f"{pounds} {'pound' if pounds == 1 else 'pounds'}"
+    return {"label":f"USPS Ground Advantage · local parcel up to {band}", "value":f"USD {amount:.2f}",
             "amount":str(amount), "unit":"USD per eligible parcel", "currency":"USD", "country":"US",
             "sourceName":"USPS", "source":url, "recordUrl":url,
-            "recordLocator":"Notice 123 > Ground Advantage–Retail > Retail Parcels > 1 pound > Zone 1",
+            "recordLocator":f"Notice 123 > Ground Advantage–Retail > Retail Parcels > {band} > Zone 1",
             "status":"sourced", "checkedAt":checked.isoformat(), "effectiveDate":effective,
-            "conditions":"Public retail postage for one eligible parcel up to one pound in zone 1. Packed weight, dimensions and ZIP codes determine the applicable charge."}
+            "conditions":f"Public retail postage for one eligible parcel up to {band} in zone 1. Packed weight, dimensions and ZIP codes determine the applicable charge."}
 
 
-def us_domestic_postage():
+def us_domestic_postage(weight_lb=None):
     if os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
         return None
-    return _domestic_publication(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H"))
+    if weight_lb is not None and not 0 < weight_lb <= 70:
+        return None
+    pounds = int(weight_lb.to_integral_value(rounding=ROUND_CEILING)) if weight_lb is not None else 1
+    return _domestic_publication(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H"), pounds)
 
 
 def publisher_records(result, endpoints):
