@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from completed_sale_records import CHECKED_AT, METHOD, MOTOR_CHECKED_AT, reviewed_completed_sales
+from completed_sale_records import CHECKED_AT, METHOD, MOTOR_CHECKED_AT, SAMBA_CHECKED_AT, reviewed_completed_sales
 
 
 AS_OF = "2026-12-08T16:00:00+00:00"
@@ -98,3 +98,16 @@ class CompletedSaleRecordsTests(unittest.TestCase):
         lookup = lambda: reviewed_completed_sales("F5020-B-X", "CN_US", as_of=AS_OF)["rows"][0]
         lookup()["calculationInputs"][0].clear()
         self.assertTrue(lookup()["calculationInputs"][0]["recordUrl"])
+
+    def test_samba_name_returns_one_scoped_sale_and_excludes_other_sizes(self):
+        for name in ("Adidas Samba", "Adidas Samba OG B75806 men's US 6.5", "Adidas Samba OG B75806 US men's 6.5"):
+            row, = reviewed_completed_sales(name, "CN_US", as_of=SAMBA_CHECKED_AT)["rows"]
+            self.assertEqual((row["transactionId"], row["amount"], row["observationDate"]),
+                             ("206094248361", "72.00", "2026-09-25"))
+            self.assertEqual((row["size"], row["sizeSystem"], row["sizeAudience"], row["condition"]),
+                             ("6.5", "US", "men", "new with box"))
+        for subject in ({"name":"Adidas Samba OG US 8", "mpn":"B75806"},
+                        {"name":"Adidas Samba OG", "mpn":"B75806", "size":"6.5", "sizeSystem":"UK"},
+                        {"name":"Adidas Samba OG", "mpn":"B75806", "size":"6.5W"},
+                        {"name":"Adidas Samba OG", "mpn":"B75806", "condition":"used"}):
+            self.assertEqual(reviewed_completed_sales(subject, "CN_US", as_of=SAMBA_CHECKED_AT)["rows"], [])

@@ -89,6 +89,22 @@ class ResaleEconomics(unittest.TestCase):
         self.assertEqual(figures(cost(), sale(observationDate="2026-12-08T18:00:00Z")), [])
         self.assertEqual(figures({**cost(), "observationDate": "2026-11-29"}, completed), [])
 
+    def test_profit_uses_latest_fully_documented_sale_when_newer_sale_is_missing_charges(self):
+        older = sale(observationDate="2026-12-01")
+        newer = {**sale(transactionId="newer", recordUrl="https://sell.example/records/newer"), "amount": "110.00"}
+        _, net = figures(cost(), older, newer, self.buyer_shipping, self.buyer_tax, self.fulfillment,
+                         self.local_tax, self.schedule)
+        self.assertEqual((net["transactionId"], net["value"]), ("sale-1", "USD 36.05"))
+
+    def test_shared_style_code_cannot_bind_another_size_or_ship_from_another_country(self):
+        delivered = {**cost(), "size":"US Men's 6.5", "shipsFromCountry":"CN"}
+        same = sale(variant="Example, US M 6.5")
+        self.assertEqual(len(figures(delivered, same)), 1)
+        for other in (sale(), sale(variant="Example, US 6.5W"), sale(variant="Example, UK M 6.5"),
+                      sale(variant="Example, US M 7.5"), sale(variant="Example, US M 6.5", width="wide")):
+            self.assertEqual(figures(delivered, other), [])
+        self.assertEqual(figures({**delivered, "shipsFromCountry":"HK"}, same), [])
+
     def test_expired_fee_schedule_only_supports_spread(self):
         amounts = figures(cost(), sale(), self.buyer_shipping, self.buyer_tax, self.fulfillment, self.local_tax,
                           {**self.schedule, "expiresAt": "2026-12-01"})
@@ -169,6 +185,15 @@ class ResaleEconomics(unittest.TestCase):
         self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "postalCode":"90210"}))
         self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "mpn":"DIFFERENT"}))
         self.assertNotIn(BENCHMARK_NET, self.benchmark(sale(variant="Example soldering iron"), landed))
+
+    def test_exact_completed_sale_without_package_weight_shows_ceiling_before_postage(self):
+        recent_sale = sale(variant="Example shoes", categoryId="15709")
+        shoes = next(row for row in observations(STAMP) if row.get("categoryId") == "15709")
+        findings = self.benchmark(recent_sale, shoes)
+        self.assertEqual(findings[BENCHMARK_CEILING]["value"], "USD 86.00")
+        self.assertIn("Athletic Shoes", findings[BENCHMARK_FEE]["conditions"])
+        self.assertNotIn(BENCHMARK_POSTAGE, findings)
+        self.assertNotIn(BENCHMARK_NET, findings)
 
     def test_exact_sale_with_acquisition_package_record_models_net(self):
         recent_sale = sale(variant="Example kit", bundleKey="single-tip")

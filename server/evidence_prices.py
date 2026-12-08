@@ -793,10 +793,12 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
                                      " This listing is a specific example within the requested category."}
                                     for row in site_observations(report,item.get("sku") or title,clock))
             continue
+        from product_variants import VARIANT_FIELDS
+
         catalog={}
         offer_page=product_url(item.get("productUrl"))
         linked_identifiers = [r for r in fields if r.get("status") == "sourced" and product_url(r["recordUrl"]) == offer_page
-                              and r.get("field") in {"brand", "mpn", "model", "gtin", "gtin8", "gtin12", "gtin13", "gtin14"}]
+                              and r.get("field") in {"brand", "mpn", "model", "gtin", "gtin8", "gtin12", "gtin13", "gtin14", *VARIANT_FIELDS}]
         local_gtins = {sku_key(r["value"]) for r in linked_identifiers if r["field"].startswith("gtin")}
         local_brands = {r["value"] for r in linked_identifiers if r["field"] == "brand"}
         local_codes = {r["value"] for r in linked_identifiers if r["field"] in {"mpn", "model"}}
@@ -804,6 +806,10 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
             catalog["gtin"] = next(iter(local_gtins))
         if len(local_brands) == len(local_codes) == 1:
             catalog.update(brand=next(iter(local_brands)), mpn=next(iter(local_codes)))
+        for field in VARIANT_FIELDS:
+            values = {r["value"] for r in linked_identifiers if r["field"] == field}
+            if len(values) == 1:
+                catalog[field] = next(iter(values))
         if catalog:
             catalog["catalogIdentityEvidence"] = [{k:r[k] for k in ("field", "value", "recordUrl", "recordLocator", "checkedAt") if k in r}
                                                    for r in linked_identifiers]

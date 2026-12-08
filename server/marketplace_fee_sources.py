@@ -14,6 +14,7 @@ ROLE = "marketplace-fee-schedule"
 EBAY_STANDARD = "https://www.ebay.com/help/selling/fees/fees-sellers?id=4822"
 EBAY_STORE = "https://www.ebay.com/help/store-selling-fees/selling/store-selling-fees?id=4809"
 EBAY_UPDATE = "https://www.ebay.com/sellercenter/resources/seller-updates/2025-january/final-value-fee"
+EBAY_SNEAKERS_REVIEWED_AT = "2026-12-08T20:02:59+00:00"
 MERCARI_FEES = "https://www.mercari.com/us/help_center/article/169/"
 MERCARI_CHANGE = "https://www.mercari.com/us/help_center/article/2517/"
 MERCARI_TAX = "https://www.mercari.com/us/help_center/article/467/"
@@ -52,6 +53,10 @@ EBAY_CATEGORIES = {
 }
 EBAY_PLANS = {"no-store":"No Store", "starter":"Starter Store", "basic":"Basic Store", "premium":"Premium Store",
               "anchor":"Anchor Store", "enterprise":"Enterprise Store"}
+EBAY_ATHLETIC_SHOES = {
+    "15709": ("Men > Men's Shoes > Athletic Shoes", "https://www.ebay.com/b/Mens-Sneakers/15709/bn_57918"),
+    "95672": ("Women > Women's Shoes > Athletic Shoes", "https://www.ebay.com/b/Womens-Sneakers/95672/bn_739133"),
+}
 
 
 def _date(as_of):
@@ -106,6 +111,28 @@ def _ebay_records():
                    "conditions":"Published final value fee for this U.S. listing category and store plan. The fee base can include buyer sales tax, "
                                 "handling and other applicable charges. Insertion, subscriptions, advertising, international and seller-performance charges "
                                 "have separate terms. Confirm the actual seller account and order to apply these rates."}
+
+
+def _ebay_athletic_shoes_records():
+    reviewed = EBAY_SNEAKERS_REVIEWED_AT
+    terms = _record("eBay", EBAY_STANDARD, "Final value fees > fee basis and exceptions for shipping", "Final value fee basis",
+                    "Item, applicable shipping, tax and other included charges", checked_at=reviewed)
+    for category, (path, category_url) in EBAY_ATHLETIC_SHOES.items():
+        category_record = _record("eBay", category_url, f"U.S. catalog · category {category}", "Listing category", path,
+                                  checked_at=reviewed)
+        yield {**_record("eBay", EBAY_STANDARD, f"Basic fees > Select Clothing, Shoes & Accessories > {path}",
+                         "eBay US · Athletic Shoes · No Store", "13.6% below USD 150, plus a per-order fee. 8% from USD 150, with no per-order fee.",
+                         checked_at=reviewed),
+               "priceRole":ROLE, "marketplace":"ebay-us", "channel":"eBay.com", "plan":"no-store", "categoryId":category,
+               "categoryPath":path, "unit":"Percentage of applicable sale amount plus any fixed order fee",
+               "feeBaseComponents":["item","buyerShipping","buyerTax"], "otherFeeBaseComponents":["handling","otherApplicableCharges"],
+               "rateTiers":[{"through":None,"percent":"13.6"}],
+               "orderFeeTiers":[{"through":"10.00","amount":"0.30"},{"through":None,"amount":"0.40"}],
+               "orderTotalOverride":{"minimum":"150.00","percent":"8","orderFee":"0.00"},
+               "conditions":"Applies to U.S. no-store orders in this category. Include buyer tax and any applicable shipping in the fee basis. "
+                            "eBay excludes shipping from its final value fee for authenticated sneakers with a free label supplied to the seller. "
+                            "Insertion, advertising and account-specific charges have separate terms.",
+               "calculationInputs":[category_record, terms]}
 
 
 def _mercari_records():
@@ -175,7 +202,8 @@ def observations(as_of, marketplace="ebay-us"):
     if not _current(as_of, REVIEWED_AT):
         return []
     if marketplace == "ebay-us":
-        return list(_ebay_records())
+        shoes = list(_ebay_athletic_shoes_records()) if _current(as_of, EBAY_SNEAKERS_REVIEWED_AT) else []
+        return [*_ebay_records(), *shoes]
     return list(_mercari_records()) if marketplace == "mercari-us" else []
 
 
@@ -223,6 +251,15 @@ def scheduled_fee(record, *, sale_basis, order_total):
     basis, total = _money(sale_basis), _money(order_total)
     if not basis or total is None or total < basis:
         return None
+    if "orderTotalOverride" in record:
+        override = record["orderTotalOverride"]
+        if not isinstance(override, dict):
+            return None
+        threshold, percent, fixed = (_money(override.get(key)) for key in ("minimum", "percent", "orderFee"))
+        if not threshold or percent is None or percent > 100 or fixed is None:
+            return None
+        if total >= threshold:
+            return (basis * percent / 100 + fixed).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     order_rate = _money(record.get("orderRatePercent", 0))
     minimum = _money(record.get("minimumFee", 0))
     if order_rate is None or order_rate > 100 or minimum is None:

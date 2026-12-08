@@ -23,10 +23,13 @@ DELAWARE_TAX = "https://revenue.delaware.gov/business-tax-forms/exemption-certif
 PORTLAND_ZIP = "97201"
 CONTIGUOUS_US = {"contiguous united states", "contiguous united states street address",
                  "continental united states", "contiguous us", "lower 48 united states"}
-EBAY_SCENARIO = ("Models one sale to an Oregon buyer with seller-paid shipping, under eBay's published Most Categories "
-                 "No Store schedule, within the free insertion allowance. It assumes the listing qualifies for that schedule "
-                 "and has no paid promotions, handling, or account surcharges. Oregon has no general sales tax.")
 ALTERNATE_MARKETS = {"mana-pool-us":"Mana Pool", "pangobooks-us":"PangoBooks"}
+
+
+def ebay_scenario(fee_scope="Most Categories"):
+    return (f"Models one sale to an Oregon buyer with seller-paid shipping under eBay’s {fee_scope} No Store "
+            "schedule and within the free insertion allowance. It assumes no paid promotions, handling or account surcharges. "
+            "Oregon has no general sales tax.")
 
 
 def exact_record(row):
@@ -142,8 +145,10 @@ def documented_pairs(rows, direction, channel, as_of):
 
 def available_delivered_orders(rows, direction, as_of):
     market = ROUTES[direction][1]
+    origin = ROUTES[direction][0]
     offers = [row for row in rows if row.get("priceRole") == DELIVERED and row.get("status") == "calculated"
               and row.get("route") == direction and row.get("country") == market and current_offer(row, as_of)
+              and row.get("shipsFromCountry", origin) == origin
               and exact_record(row) and amount_key(row.get("quantity")) == 1
               and amount_key(row.get("amount")) and row.get("calculationInputs")]
     offer_amounts = {}
@@ -159,6 +164,18 @@ def pair_priority(pair, as_of):
     return observed, -amount_key(offer["amount"])
 
 
+def verified_order_charges(rows, sale, cost, as_of):
+    shipping = sourced_amount(rows, "marketplace-sale-buyer-shipping", sale, "marketplace", as_of)
+    outbound = sourced_amount(rows, "marketplace-sale-fulfillment", sale, "marketplace", as_of)
+    tax = sourced_amount(rows, "merchant-purchase-local-tax", cost, "seller", as_of)
+    if shipping is None or outbound is None or tax is None:
+        return None
+    fee = sourced_amount(rows, TRANSACTION_FEE, sale, "marketplace", as_of)
+    if fee is None:
+        fee = published_fee(rows, sale, amount_key(sale["amount"]), shipping, as_of)
+    return (shipping, outbound, tax, fee) if fee is not None else None
+
+
 def add_completed_resale(report):
     state = report.get("investmentContext") or {}
     as_of = boundary(report.get("checkedAt"))
@@ -171,7 +188,13 @@ def add_completed_resale(report):
     pairs = documented_pairs(rows, direction, state.get("channel"), as_of)
     if not pairs:
         return report
-    sale, cost = max(pairs, key=lambda pair: pair_priority(pair, as_of))
+    ranked = sorted(pairs, key=lambda pair: pair_priority(pair, as_of), reverse=True)
+    sale, cost = ranked[0]
+    charges = None
+    for candidate, offer in ranked:
+        if charges := verified_order_charges(rows, candidate, offer, as_of):
+            sale, cost = candidate, offer
+            break
     revenue, landed = (amount_key(row["amount"]) for row in (sale, cost))
     currency = sale["currency"]
     evidence = [*cost["calculationInputs"], *components(sale), *sale.get("calculationInputs", [])]
@@ -181,25 +204,20 @@ def add_completed_resale(report):
                 "status": "calculated", "useForCost": False, "displayOnly": True, "conditional": True,
                 "amount": str(spread), "value": cash(currency, spread), "unit": currency + " per unit sold",
                 "formula": f"{cash(currency, revenue)} sold item price − {cash(currency, landed)} acquisition = {cash(currency, spread)}",
-                "conditions": "Uses a completed sale of the same product, condition and pack. Seller charges, any buyer shipping revenue, acquisition tax and fulfillment need separate evidence.",
+                "conditions": "Uses a completed sale of the same product, variant, condition and pack. Seller charges, any buyer shipping revenue, acquisition tax and fulfillment need separate evidence.",
                 "calculationInputs": evidence}
     figures = [scenario]
-    shipping = sourced_amount(rows, "marketplace-sale-buyer-shipping", sale, "marketplace", as_of)
-    outbound = sourced_amount(rows, "marketplace-sale-fulfillment", sale, "marketplace", as_of)
-    tax = sourced_amount(rows, "merchant-purchase-local-tax", cost, "seller", as_of)
-    if shipping is not None and outbound is not None and tax is not None:
-        fee = sourced_amount(rows, TRANSACTION_FEE, sale, "marketplace", as_of)
-        fee = fee if fee is not None else published_fee(rows, sale, revenue, shipping, as_of)
-        if fee is not None:
-            net = spread + shipping[0] - fee[0] - outbound[0] - tax[0]
-            figures.append({**scenario, "label": "Projected net per order from a completed sale", "priceRole": PROJECTED_NET,
-                            "amount": str(net), "value": cash(currency, net),
-                            "formula": (f"{cash(currency, revenue)} item + {cash(currency, shipping[0])} buyer shipping "
-                                        f"− {cash(currency, landed)} landed − {cash(currency, tax[0])} purchase tax "
-                                        f"− {cash(currency, fee[0])} selling fees − {cash(currency, outbound[0])} fulfillment = {cash(currency, net)}"),
-                            "conditions": "One equivalent resale at the recorded item price. Uses the cited transaction amounts or applicable fee schedule, before company overhead and income tax.",
-                            "calculationInputs": [*evidence, *components(shipping[1], outbound[1], tax[1], fee[1]),
-                                                  *fee[1].get("calculationInputs", [])]})
+    if charges:
+        shipping, outbound, tax, fee = charges
+        net = spread + shipping[0] - fee[0] - outbound[0] - tax[0]
+        figures.append({**scenario, "label": "Projected net per order from a completed sale", "priceRole": PROJECTED_NET,
+                        "amount": str(net), "value": cash(currency, net),
+                        "formula": (f"{cash(currency, revenue)} item + {cash(currency, shipping[0])} buyer shipping "
+                                    f"− {cash(currency, landed)} landed − {cash(currency, tax[0])} purchase tax "
+                                    f"− {cash(currency, fee[0])} selling fees − {cash(currency, outbound[0])} fulfillment = {cash(currency, net)}"),
+                        "conditions": "Uses the latest equivalent completed sale with all applicable charges documented. The projection is per order before company overhead and income tax.",
+                        "calculationInputs": [*evidence, *components(shipping[1], outbound[1], tax[1], fee[1]),
+                                              *fee[1].get("calculationInputs", [])]})
     report["sections"].append({"title": "Completed resale and order economics", "items": figures})
     return report
 
@@ -316,7 +334,7 @@ def delivered_resale_floor(report, rows, as_of, schedule, target):
         if price is None:
             continue
         fee = scheduled_fee(scoped, sale_basis=price, order_total=price)
-        tax_scope = EBAY_SCENARIO
+        tax_scope = ebay_scenario(schedule.get("categoryPath") or "Most Categories")
         tax_record = []
         postage_text = "before US postage"
         postage_formula = ""
@@ -328,7 +346,7 @@ def delivered_resale_floor(report, rows, as_of, schedule, target):
             parcel_scope = (f"{rate['conditions']} " + ("The parcel weight is a scenario based on comparable packages. "
                             if assumed_weight else "") + "Use the actual packed parcel and ZIP codes for your order.")
             if zone == 8:
-                tax_scope = EBAY_SCENARIO.replace("an Oregon buyer", "a Delaware buyer").replace("Oregon has", "Delaware has")
+                tax_scope = tax_scope.replace("an Oregon buyer", "a Delaware buyer").replace("Oregon has", "Delaware has")
                 tax_record = [{"label":"Delaware consumer sales tax", "value":"No state or local consumer sales tax",
                                "recordUrl":DELAWARE_TAX, "recordLocator":"Exemption Certificates > Lack of Sales Tax",
                                "sourceName":"Delaware Division of Revenue", "status":"sourced", "country":"US"}]
@@ -576,7 +594,7 @@ def add_public_resale_scenario(report):
     fee = scheduled_fee({**schedule, "generalReference":False}, sale_basis=revenue, order_total=revenue)
     if fee is None:
         return report
-    assumptions = EBAY_SCENARIO
+    assumptions = ebay_scenario(schedule.get("categoryPath") or "Most Categories")
     if auction:
         assumptions += (f" The eBay scenario uses the prior {price['sourceName']} hammer price as its item price. "
                         "That auction’s tested condition, accessories and pickup terms can differ from a shipped retail sale. "
@@ -602,7 +620,7 @@ def add_public_resale_scenario(report):
     deduction = f"{cash('USD', revenue)} {basis_label} − {cash('USD', fee)} eBay fee"
     tail = "Domestic shipping, packing, returns and overhead must fit within this amount along with acquisition."
     weight, weight_proof, assumed_weight = postage_input(price, *([paired[1]] if paired else []))
-    postage = us_domestic_postage(weight)
+    postage = us_domestic_postage(weight) if weight or basis_label != "completed sale" else None
     if postage and (amount := amount_key(postage.get("amount"))):
         register_record_source(report, postage)
         sources.extend([*components(postage), *weight_proof])

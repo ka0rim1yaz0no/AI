@@ -23,7 +23,7 @@ try {
         'server/app.py', 'server/chat_history.py', 'server/conversation.py', 'server/directory.py',
         'server/evidence.py', 'server/source_quality.py', 'server/reference_checks.py', 'server/research.py',
         'server/product_grounding.py', 'server/product_investment.py', 'server/product_query_scope.py', 'server/category_shortlist.py', 'server/category_records.py', 'server/shortlist_profit.py', 'server/evidence_prices.py', 'server/photo_market_refs.py', 'server/investment_checks.py',
-        'server/automatic_economics.py', 'server/import_decision.py', 'server/delivered_offers.py', 'server/resale_economics.py', 'server/marketplace_fee_sources.py', 'server/auction_sale_sources.py',
+        'server/automatic_economics.py', 'server/import_decision.py', 'server/delivered_offers.py', 'server/product_variants.py', 'server/resale_economics.py', 'server/marketplace_fee_sources.py', 'server/auction_sale_sources.py',
         'server/completed_sale_records.py', 'server/duty_paid_merchants.py', 'server/reviewed_offer_records.py', 'server/mana_pool_sales.py', 'server/pango_sales.py',
         'server/ux_auction_export.py', 'server/tool_resale_records.py', 'server/cameraworth_sales.py', 'server/competitor_analysis.py',
         'server/equipment_seller_catalog.py',

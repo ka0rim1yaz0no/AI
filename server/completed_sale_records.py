@@ -9,6 +9,7 @@ from copy import deepcopy
 from decimal import Decimal
 from urllib.parse import urlsplit
 
+from product_variants import same_variant_details
 from site_products import boundary
 from sources import now
 
@@ -22,6 +23,12 @@ SALE_WINDOW_DAYS = 90
 CHECKED_AT = "2026-12-08T15:59:14+00:00"
 MOTOR_CHECKED_AT = "2026-12-08T16:04:29+00:00"
 RIGOL_CHECKED_AT = "2026-12-08T17:19:58+00:00"
+SAMBA_CHECKED_AT = "2026-12-08T20:03:21+00:00"
+RELATED_OFFER_CHECKS = {
+    "206094248361": {"sourceName": "eBay · Sports604", "url": "https://www.ebay.com/itm/336805551962",
+                     "status": "opened-no-match", "checkedAt": "2026-12-08T20:06:14+00:00",
+                     "reason": "The seller ended the Shenzhen listing on Sep 27, 2026. The current page shows the item is no longer available."},
+}
 POLICY = "https://www.ebay.com/help/selling/selling-tools/terapeak-research-and-SEO?id=4853"
 
 
@@ -65,6 +72,15 @@ def sale(item, observed, amount, variant, brand, mpn, seller_location, category,
 
 
 REVIEWED = (
+    {**sale("206094248361", "2026-09-25", "72.00", "Adidas Samba OG B75806, men's US 6.5, new with box",
+            "Adidas", "B75806", "Los Angeles, California", "Men's Athletic Shoes",
+            ("Adidas Samba", "Adidas Samba OG", "Adidas Samba OG B75806", "Adidas Samba B75806",
+             "Adidas Samba OG B75806 size 6.5", "Adidas Samba OG B75806 men's US 6.5",
+             "Adidas Samba OG B75806 US men's 6.5", "Adidas Samba OG B75806 US 6.5", "Adidas Samba size 6.5"),
+            identity_url="https://www.adidas.com/us/samba-og-shoes/B75806.html", category_id="15709",
+            checked_at=SAMBA_CHECKED_AT, condition="new with box",
+            context="eBay reports US men's 6.5, standard width, Cloud White/Black and the original box. The listing advertises free USPS delivery to the ZIP displayed when opened. It does not publish what the seller paid for postage. This is one sold pair in this size."),
+     "size": "6.5", "sizeSystem": "US", "sizeAudience": "men", "width": "standard"},
     sale("157180769165", "2026-10-18", "75.00", "TTArtisan 50mm f/2 black lens for Fujifilm X",
          "TTArtisan", "F5020-B-X", "El Cajon, California", "Photography",
          ("TTArtisan 50mm f/2 Fujifilm X", "TTArtisan 50mm f/2 Fuji X", "TTArtisan 50mm f/2 Fuji X mount",
@@ -156,6 +172,8 @@ def ebay_item_url(value):
 
 
 def exact_match(product, row, *, match_code=True):
+    if not same_variant_details(product, row):
+        return False
     for field in ("brand", "mpn", "gtin", "condition", "bundleKey"):
         if product.get(field) and row.get(field) and identity(product[field]) != identity(row[field]):
             return False
@@ -210,4 +228,7 @@ def reviewed_completed_sales(subject, direction, *, as_of=None, marketplace=None
             result["attempts"].append({"sourceName": PUBLISHER, "url": row["recordUrl"],
                                        "status":"confirmed" if exact else "opened-no-match", "checkedAt": row["checkedAt"],
                                        "reason":"Matched an individually reviewed U.S. sold listing." if exact else row["conditions"]})
+            linked = RELATED_OFFER_CHECKS.get(row["transactionId"])
+            if linked and boundary(linked["checkedAt"]) <= clock:
+                result["attempts"].append(dict(linked))
     return result

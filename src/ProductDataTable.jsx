@@ -157,7 +157,11 @@ function scopeFor(row) {
   const effective = dateLabel(row.effectiveDate || quality?.effectiveDate)
   const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
   const scope = [when]
-  if (['completed', 'auction', 'auctionReference', 'cameraArchive'].includes(metricFor(row))) scope.push(row.market || row.country, row.condition)
+  if (['completed', 'auction', 'auctionReference', 'cameraArchive'].includes(metricFor(row))) {
+    if (row.priceRole === 'marketplace-completed-sale' && row.variant) scope.unshift(row.variant)
+    scope.push(row.market || row.country)
+    if (!row.variant?.toLowerCase().includes(row.condition?.toLowerCase())) scope.push(row.condition)
+  }
   if (['merchant-comparable-ask', 'merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) ||
     row.priceRole === 'marketplace-comparable-sale' || row.comparableExample) scope.unshift(row.variant)
   if (row.marketBasis) scope.unshift(row.marketBasis)

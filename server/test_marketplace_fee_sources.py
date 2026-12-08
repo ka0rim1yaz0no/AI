@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 import unittest
 
@@ -43,6 +43,44 @@ class ReviewedMarketplaceFees(unittest.TestCase):
                 self.assertEqual(row["rateTiers"][0], {"through":"2500", "percent":amount})
         example = self.ebay("basic", "9355")
         self.assertEqual(fees.scheduled_fee(example, sale_basis="3000", order_total="3000"), Decimal("245.90"))
+
+    def test_athletic_shoes_replace_entire_rate_and_waive_order_fee_at_150(self):
+        for category in ("15709", "95672"):
+            row = self.ebay("no-store", category)
+            self.assertEqual(row["checkedAt"], fees.EBAY_SNEAKERS_REVIEWED_AT)
+            self.assertEqual(row["recordUrl"], fees.EBAY_STANDARD)
+            self.assertIn("Athletic Shoes", row["recordLocator"])
+            self.assertEqual(row["calculationInputs"][0]["recordUrl"].split("/")[5], category)
+            for total, expected in (("10.00", "1.66"), ("10.01", "1.76"), ("149.99", "20.80"),
+                                    ("150.00", "12.00"), ("150.01", "12.00"), ("200.00", "16.00")):
+                with self.subTest(category=category, total=total):
+                    self.assertEqual(fees.scheduled_fee(row, sale_basis=total, order_total=total), Decimal(expected))
+            self.assertIsNone(fees.scheduled_fee({**row, "orderTotalOverride":{"minimum":"150.00","percent":"8"}},
+                                                 sale_basis="150", order_total="150"))
+
+    def test_athletic_shoe_break_even_respects_fee_threshold(self):
+        from resale_economics import minimum_item_price
+
+        row = self.ebay("no-store", "15709")
+        self.assertEqual(minimum_item_price(Decimal("130.00"), row), Decimal("150.00"))
+        self.assertEqual(minimum_item_price(Decimal("140.00"), row), Decimal("152.17"))
+
+    def test_documented_sneaker_selling_fee_uses_buyer_tax_and_applicable_shipping(self):
+        from resale_economics import published_fee
+
+        as_of = datetime.fromisoformat(fees.EBAY_SNEAKERS_REVIEWED_AT)
+        sale = {"marketplace":"ebay-us", "country":"US", "currency":"USD", "categoryId":"15709", "transactionId":"reviewed-sale",
+                "sellerPlan":"no-store", "standardFeeScopeConfirmed":True, "otherFeeBaseChargesExcluded":True}
+        tax = {**sale, "priceRole":"marketplace-sale-buyer-tax", "status":"sourced", "quantity":1, "checkedAt":as_of.isoformat(),
+               "recordUrl":"https://www.ebay.com/itm/123456789123", "recordLocator":"Order tax", "amount":"3.00"}
+        schedule = self.ebay("no-store", "15709")
+        shipping = Decimal("8.00"), {}
+        item = Decimal("139.00")
+        result = published_fee([schedule, tax], sale, item, shipping, as_of)
+        self.assertEqual(result[0], Decimal("12.00"))
+        result = published_fee([schedule, {**tax, "amount":"2.99"}], sale, item, shipping, as_of)
+        self.assertEqual(result[0], Decimal("20.80"))
+        self.assertIsNone(published_fee([schedule], sale, item, shipping, as_of))
 
     def test_missing_or_incompatible_inputs_leave_the_fee_unknown(self):
         row = self.ebay("basic", "9355")

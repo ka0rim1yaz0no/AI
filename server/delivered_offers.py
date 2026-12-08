@@ -3,6 +3,7 @@ from decimal import Decimal
 import re
 from urllib.parse import urlsplit
 
+from product_variants import VARIANT_FIELDS, same_variant_details
 from site_products import amount_key, boundary
 from sources import now
 
@@ -160,7 +161,7 @@ def bind_delivery(records, direction):
         package_evidence = [package] if weight else []
         offered = {**freight, "value": cash(currency, total), "amount": str(total), "status": "calculated",
                    "unit": currency + " per delivered order", "route": direction, "conditional": True,
-                   **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity", "bundleKey", "condition", "orderCostId") if price.get(key)},
+                   **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity", "bundleKey", "condition", "orderCostId", *VARIANT_FIELDS) if price.get(key)},
                    **({"packagedWeightLb": price["packagedWeightLb"], "packagedWeightRecord": package} if weight else {}),
                    "formula": f"{cash(currency, value)} goods + {cash(currency, amount)} delivery = {cash(currency, total)}"}
         identity_label = "SKU" if identity_key=="sku" else "seller variant"
@@ -240,7 +241,8 @@ def same_catalog_item(cost, resale):
     conditions = [str(row.get("condition") or "").strip().casefold() for row in (cost, resale)]
     if all(conditions) and conditions[0] != conditions[1]:
         return False
-    if cost.get("gtin") and resale.get("gtin"):
-        return cost["gtin"] == resale["gtin"]
-    return all(cost.get(key) and str(cost[key]).strip().casefold() == str(resale.get(key)).strip().casefold()
-               for key in ("brand", "mpn"))
+    same_gtin = bool(cost.get("gtin") and resale.get("gtin"))
+    if not same_variant_details(cost, resale, require_sizing=not same_gtin):
+        return False
+    return same_gtin or all(cost.get(key) and str(cost[key]).strip().casefold() == str(resale.get(key)).strip().casefold()
+                            for key in ("brand", "mpn"))
