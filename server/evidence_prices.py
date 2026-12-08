@@ -645,8 +645,23 @@ def merchant_report_rows(report,name,clock,*,collection=False,china_sellers=Fals
             catalog["gtin"]=next(iter(gtins))
         if len(brands)==1 and len(codes)==1:
             catalog.update(brand=next(iter(brands)),mpn=next(iter(codes)))
-        prices.extend({**row,**catalog} for row in site_observations(report,item.get("sku") or item["name"],clock))
         offer_page=product_url(item.get("productUrl"))
+        packaged = [{**row, "variant": item["name"], "sourceName": merchant_host(row["recordUrl"]),
+                     "priceRole": "merchant-packaged-weight", "displayOnly": True, "useForCost": False}
+                    for row in fields if (row.get("field") == "packagedWeight" and row.get("status") == "sourced"
+                    and product_url(row["recordUrl"]) == offer_page and type(row.get("quantity")) is int and row["quantity"] == 1
+                    and (not row.get("sku") or row["sku"] == item.get("sku")) and amount_key(row.get("packagedWeightLb")))]
+        weights = {amount_key(row["packagedWeightLb"]) for row in packaged}
+        weight_record = packaged[0] if len(weights) == 1 else None
+        if len(weights) > 1:
+            observations.extend({**row, "status": "unverified", "conditions": row["conditions"] +
+                                 " The publisher lists conflicting weights for this package."} for row in packaged)
+        elif weight_record:
+            observations.append(weight_record)
+        for row in site_observations(report,item.get("sku") or item["name"],clock):
+            weight = ({"packagedWeightLb": weight_record["packagedWeightLb"], "packagedWeightRecord": weight_record}
+                      if weight_record and row["recordUrl"] == weight_record["recordUrl"] else {})
+            prices.append({**row, **catalog, **weight})
         exact_title=identity(name) in {identity(item["name"]),*(identity(brand+" "+item["name"]) for brand in brands),
                                       *(identity(brand+" "+code) for brand in brands for code in codes)}
         if exact_url or wanted_gtin or exact_title:
@@ -857,14 +872,14 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     catalog_name, catalog_search = "", {}
     if direction == "CN_US" and not photo:
         completed = reviewed_completed_sales(subject, direction, as_of=stamp, marketplace=marketplace)
-        completed_rows = completed["rows"]
+        completed_rows = [row for row in completed["rows"] if row["priceRole"] == "marketplace-completed-sale"]
         codes = {(row.get("brand"), row.get("mpn")) for row in completed_rows}
         if len(codes) == 1:
             brand, code = next(iter(codes))
             if brand and code and re.fullmatch(r"[\w -]{2,40}", brand) and re.fullmatch(r"[\w-]{3,30}", code):
                 catalog_name = f"{brand} {code}"
                 catalog_search = {"catalog_id": f'"{brand}" "{code}"'}
-        dossier["facts"].extend(completed_rows)
+        dossier["facts"].extend(completed["rows"])
         dossier["attempts"].extend(completed["attempts"])
         reviewed = reviewed_import_offers(subject, direction, as_of=stamp, order_text=order_text)
         dossier["observations"].extend(row for row in reviewed["rows"] if row["priceRole"] == "merchant-retail-ask")

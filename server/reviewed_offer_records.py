@@ -84,12 +84,23 @@ def openelab_standard_kit():
                  "conditions": "The product page and seller policy include import duties and customs clearance fees. Local sales tax is determined at checkout."}
     tax = {"label": "Oregon general sales tax", "value": "No general sales tax", "status": "sourced", "recordUrl": TAX,
            "recordLocator": "Sales Tax in Oregon · Sales tax", "checkedAt": stamp, "country": "US"}
+    comparable_packages = [
+        {"label":"Comparable HS-02 retail package", "value":"237 g · 20.7 × 8 × 5.7 cm", "unit":"g and cm",
+         "sourceName":"Geekbuying", "recordUrl":"https://www.geekbuying.com/item/FNIRSI-HS-02-Electric-Soldering-Iron-Blue-524106.html",
+         "recordLocator":"Specifications · Package weight and size", "checkedAt":"2026-12-08T16:44:00+00:00", "status":"sourced",
+         "conditions":"Comparable model-family package. The OpenELAB parcel size and packed weight are unpublished."},
+        {"label":"Comparable HS-02A B-round retail package", "value":"230 g · 22 × 10 × 6 cm", "unit":"g and cm",
+         "sourceName":"MiOT Store", "recordUrl":"https://miot-store.com/en-gb/products/fnirsi-portable-constant-temperature-soldering-iron-set-model-hs-02a-standard-b-round-tip",
+         "recordLocator":"Package contents and shipping specifications", "checkedAt":"2026-12-08T16:44:00+00:00", "status":"sourced",
+         "conditions":"The B-round tip kit supplies a package-size reference for the one-pound postage scenario."},
+    ]
     total = {**common, "priceRole": DELIVERED, "label": "Published one-unit landed cost to Portland, OR", "status": "calculated",
              "amount": "57.79", "value": "USD 57.79", "unit": "USD per delivered order", "conditional": True,
              "recordLocator": "Variant 56751441576260 · price and China warehouse · published YunExpress and customs terms",
              "formula": "USD 57.79 item + USD 0.00 published freight = USD 57.79",
              "conditions": "One new kit from Shenzhen to Portland under published rates. Duties and clearance are included. Checkout confirms availability and final delivery.",
-             "calculationInputs": components(goods, freight, clearance, tax)}
+             "calculationInputs": components(goods, freight, clearance, tax),
+             "postageScenarioWeightLb":"1", "postageScenarioEvidence":comparable_packages}
     return {**common, "_aliases": ("FNIRSI HS-02A", "FNIRSI HS02A", "FNIRSI HS-02A soldering iron", "FNIRSI HS-02A soldering iron kit",
                                     "FNIRSI HS02A soldering pen", "FNIRSI HS-02A 100W USB-C Soldering Iron with C2C Cable & Storage Bag"),
             "rows": (goods, freight, clearance, total)}

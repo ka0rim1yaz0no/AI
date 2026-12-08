@@ -116,6 +116,25 @@ class ResaleEconomics(unittest.TestCase):
         self.assertNotIn(BENCHMARK_RESALE_FLOOR, self.benchmark({**landed, "postalCode":"90210"}))
         self.assertEqual(self.benchmark({**landed, "amount":"8.34"})[BENCHMARK_RESALE_FLOOR]["value"], "USD 10.00")
 
+    def test_different_bundle_shows_postage_in_break_even_and_cannot_produce_net(self):
+        landed = {**cost(), "postalCode":"97201", "amount":"57.79", "variant":"Example kit", "bundleKey":"single-tip",
+                  "postageScenarioWeightLb":"1", "postageScenarioEvidence":[record("weight", "0.52")]}
+        other = {**sale(variant="Example kit", bundleKey="six-tip"), "amount":"65.00", "priceRole":"marketplace-comparable-sale"}
+        fee = next(row for row in observations(STAMP) if row.get("generalReference") and row.get("rateTiers"))
+        report = {"direction":"CN_US", "checkedAt":STAMP, "economicInputs":{"quantity":1},
+                  "investmentContext":{"goal":"profit", "fields":{}}, "sections":[{"items":[landed, other, fee]}]}
+        with patch("postal_rates.us_domestic_postage", side_effect=lambda weight, zone:
+                   record("postage", {1:"10.05", 8:"13.65"}[zone], conditions="One-pound parcel")):
+            add_public_resale_scenario(report)
+        rows = report["sections"][-1]["items"]
+        floors = {row["postageZone"]:row for row in rows if row["priceRole"] == BENCHMARK_RESALE_FLOOR}
+        self.assertEqual({zone:row["value"] for zone,row in floors.items()}, {1:"USD 78.98", 8:"USD 83.15"})
+        self.assertIn("USD 11.14 eBay fee", floors[1]["formula"])
+        self.assertIn("comparabl", floors[8]["conditions"])
+        self.assertEqual(len([row for row in rows if row["priceRole"] == BENCHMARK_POSTAGE]), 2)
+        self.assertFalse(any(row["priceRole"] == BENCHMARK_NET for row in rows))
+        self.assertNotIn(BENCHMARK_NET, self.benchmark(landed, {**other, "priceRole":"marketplace-completed-sale"}))
+
     def test_exact_local_asking_price_can_support_a_conditional_net_after_fees(self):
         offer = {**cost(), "postalCode":"97201", "variant":"Example kit"}
         ask = record("merchant-retail-ask", "100.00", variant="Example kit", unit="one kit", condition="new",
@@ -145,6 +164,15 @@ class ResaleEconomics(unittest.TestCase):
         self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "postalCode":"90210"}))
         self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "mpn":"DIFFERENT"}))
         self.assertNotIn(BENCHMARK_NET, self.benchmark(sale(variant="Example soldering iron"), landed))
+
+    def test_exact_sale_with_acquisition_package_record_models_net(self):
+        recent_sale = sale(variant="Example kit", bundleKey="single-tip")
+        published_weight = {"label":"Merchant package weight", "value":"325 g", "unit":"g", "recordUrl":"https://shop.example/product"}
+        landed = {**cost(), "postalCode":"97201", "bundleKey":"single-tip", "packagedWeightLb":"0.72",
+                  "packagedWeightRecord":published_weight}
+        profit = self.benchmark(recent_sale, landed)[BENCHMARK_NET]
+        self.assertEqual(profit["value"], "USD 25.95")
+        self.assertIn(published_weight, profit["calculationInputs"])
 
     def test_missing_postage_uses_only_the_fee_adjusted_remainder(self):
         recent_sale = sale(variant="Example lens")

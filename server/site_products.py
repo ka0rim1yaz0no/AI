@@ -185,6 +185,50 @@ RATE_RESTRICTIONS={"shippingSettingsLink","hasShippingService","freeShippingThre
                    "weight","width","height","depth"}
 
 
+PACKAGE_WEIGHT_KEYS = ("packageWeight", "packagedWeight", "packedWeight", "shippingWeight")
+PACKAGE_WEIGHT_LABELS = {"packageweight", "packagedweight", "packedweight", "shippingweight", "grosspackageweight",
+                         "包装重量", "含包装重量", "装箱重量", "发货重量", "运输重量"}
+WEIGHT_UNITS = {alias: unit for unit, aliases in {
+    "lb": ("lb", "lbs", "lbr", "pound", "pounds", "磅"),
+    "oz": ("oz", "onz", "ounce", "ounces", "盎司"),
+    "kg": ("kg", "kgm", "kilogram", "kilograms", "公斤", "千克"),
+    "g": ("g", "grm", "gram", "grams", "克")}.items() for alias in aliases}
+POUND_GRAMS = Decimal("453.59237")
+GRAMS_PER_UNIT = {"lb": POUND_GRAMS, "oz": POUND_GRAMS / 16, "kg": Decimal(1000), "g": Decimal(1)}
+
+
+def package_weight_label(value):
+    return re.sub(r"[\s_-]+", "", exact_text(value).casefold()) in PACKAGE_WEIGHT_LABELS
+
+
+def parse_package_weight(value):
+    """Convert an explicitly packaged mass to pounds without using gross/item weight alone."""
+    if isinstance(value, dict):
+        if set(value) - {"@type", "@id", "name", "propertyID", "value", "unitText", "unitCode"}:
+            return None
+        magnitude = exact_text(value.get("value"))
+        reported = [exact_text(value[key]) for key in ("unitText", "unitCode") if key in value]
+        if not reported:
+            return parse_package_weight(magnitude)
+    else:
+        match = re.fullmatch(r"([0-9]{1,7}(?:\.[0-9]{1,8})?|\.[0-9]{1,8})\s*([A-Za-z\u3400-\u9fff]+)\.?", exact_text(value))
+        if not match:
+            return None
+        magnitude, unit = match.groups()
+        reported = [unit]
+    if not re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,8})?|\.[0-9]{1,8}", magnitude):
+        return None
+    units = {WEIGHT_UNITS.get(unit.casefold()) for unit in reported}
+    if len(units) != 1 or None in units:
+        return None
+    unit = units.pop()
+    weight = Decimal(magnitude)
+    if weight <= 0:
+        return None
+    pounds = weight * GRAMS_PER_UNIT[unit] / POUND_GRAMS
+    return f"{magnitude} {reported[0]}", unit, format(pounds.normalize(), "f")
+
+
 def boundary(raw, end=False):
     """Dates cover the stated calendar day. A timestamp needs an explicit offset."""
     value=str(raw or "").strip()
@@ -541,6 +585,30 @@ class Records:
                 rows.append(row)
         return rows
 
+    def package_weight(self, value, locator, variant, sku):
+        if parsed := parse_package_weight(value):
+            reported, unit, pounds = parsed
+            return self.observed("packagedWeight", "Merchant-published package weight", reported, locator, variant,
+                                 sku=sku, packagedWeightLb=pounds, unit=unit, quantity=1,
+                                 conditions="Published weight for one listed package. Added packing and final parcel dimensions can affect postage.")
+        return None
+
+    def package_weights(self, node, variant, sku):
+        rows = []
+        for field in PACKAGE_WEIGHT_KEYS:
+            for index, value in enumerate(values(node.get(field))[:6]):
+                locator = self.parser.field_locations.get((id(node), field, index), self.loc[id(node)] + "." + field)
+                entries = list(self.related(value)) or [value]
+                for entry in entries:
+                    path = self.loc[id(entry)] + ".value" if isinstance(entry, dict) and id(entry) in self.loc else locator
+                    if row := self.package_weight(entry, path, variant, sku):
+                        rows.append(row)
+        for entry in self.related(node.get("additionalProperty")):
+            if ("PropertyValue" in types(entry) and any(package_weight_label(entry.get(key)) for key in ("name", "propertyID"))
+                    and (row := self.package_weight(entry, self.loc[id(entry)] + ".value", variant, sku))):
+                rows.append(row)
+        return rows
+
     def offer(self,node,variant,spec=False,inherited=(),product_scope=None):
         if self.noffers>=MAX_OFFERS:return []
         self.noffers+=1
@@ -586,6 +654,7 @@ class Records:
                        "condition":exact_text(node.get("itemCondition"))}
         if variant and "ProductGroup" not in types(node) and not node.get("hasVariant"):
             rows.extend(self.published_sales(node,variant,product_scope))
+            rows.extend(self.package_weights(node, variant, sku))
             for entry in self.related(node.get("additionalProperty")):
                 if "PropertyValue" not in types(entry) or not any(exact_text(entry.get(key)).casefold() in US_TARIFF_LABELS
                                                                  for key in ("name", "propertyID")):
@@ -720,4 +789,16 @@ def extract_products(html,page_url,checked_at=None):
     meta=records.metadata()
     if meta and len(output)<MAX_PRODUCTS:output.append(meta)
     if len(output)==1 and not output[0]["url"] and not records.listed:output[0]["url"]=output[0]["canonicalUrl"] or page_url
+    products = [item for item in output if item["evidenceKind"] == "structured-product"]
+    if len(products) == 1 and len(parser.headings["h1"]) == 1:
+        item = products[0]
+        title = item.get("name") or ""
+        source = urlsplit(item.get("url") or page_url)
+        page = urlsplit(page_url)
+        if (not item["variants"] and title.casefold() == parser.headings["h1"][0][0].casefold()
+                and (source.hostname, source.path.rstrip("/")) == (page.hostname, page.path.rstrip("/"))
+                and not any("ProductGroup" in types(node) or "hasVariant" in node for node in records.nodes)):
+            for label, value, locator in parser.specs:
+                if package_weight_label(label) and (row := records.package_weight(value, f"{locator} · {label}", title, item.get("sku"))):
+                    item["fields"].append(row)
     return output

@@ -151,9 +151,17 @@ def bind_delivery(records, direction):
         result.append(freight)
         currency = shipping["currency"]
         total = value + amount
+        package = price.get("packagedWeightRecord") or {}
+        pounds = amount_key(price.get("packagedWeightLb"))
+        weight = (pounds and isinstance(package, dict) and package.get("status") == "sourced"
+                  and package.get("recordUrl") == record_url and package.get("recordLocator")
+                  and package.get("variant") == price.get("variant") and type(package.get("quantity")) is int
+                  and package["quantity"] == 1 and amount_key(package.get("packagedWeightLb")) == pounds and fresh(package, as_of))
+        package_evidence = [package] if weight else []
         offered = {**freight, "value": cash(currency, total), "amount": str(total), "status": "calculated",
                    "unit": currency + " per delivered order", "route": direction, "conditional": True,
-                   **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity", "condition", "orderCostId") if price.get(key)},
+                   **{key: price[key] for key in ("gtin", "mpn", "brand", "packQuantity", "bundleKey", "condition", "orderCostId") if price.get(key)},
+                   **({"packagedWeightLb": price["packagedWeightLb"], "packagedWeightRecord": package} if weight else {}),
                    "formula": f"{cash(currency, value)} goods + {cash(currency, amount)} delivery = {cash(currency, total)}"}
         identity_label = "SKU" if identity_key=="sku" else "seller variant"
         coverage = import_coverage(shipping,price,as_of) if locality else None
@@ -168,7 +176,7 @@ def bind_delivery(records, direction):
                       if len(terms)==2 else "Final import duty, tax and clearance treatment needs confirmation for this option.")
             result.append({**offered, "label": "Goods and published international delivery", "priceRole": BEFORE_DUTIES,
                            "conditions": f"One unit of {identity_label} {identity} to {locality or target}. {reason}",
-                           "calculationInputs": components(price, freight, *terms)})
+                           "calculationInputs": components(price, freight, *terms, *package_evidence)})
             continue
         clearance = {**freight, **coverage, "source":coverage["recordUrl"], "priceRole": PREPAID,
                      "label": "Seller-paid import duties, taxes and clearance",
@@ -177,7 +185,7 @@ def bind_delivery(records, direction):
                      "taxTreatment": "Seller-paid under the published DDP terms"}
         result.extend([clearance, {**offered, "priceRole": DELIVERED, "label": "Landed cost at the published delivered price",
                       "taxTreatment": clearance["taxTreatment"],
-                      "calculationInputs": components(price, freight, clearance),
+                      "calculationInputs": components(price, freight, clearance, *package_evidence),
                       "conditions": (f"One unit of {identity_label} {identity} delivered to {locality}, {target}. "
                                      "The seller lists this delivery option as duty paid. Import charges are bundled. "
                                      "Use the published total before any local sales tax or selling costs. "

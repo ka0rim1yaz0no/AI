@@ -16,6 +16,7 @@ BENCHMARK_NET = "benchmark-one-unit-net"
 BENCHMARK_RESALE_FLOOR = "benchmark-resale-floor-after-fees"
 SALE_WINDOW_DAYS = 90
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
+DELAWARE_TAX = "https://revenue.delaware.gov/business-tax-forms/exemption-certificates/"
 PORTLAND_ZIP = "97201"
 CONTIGUOUS_US = {"contiguous united states", "contiguous united states street address",
                  "continental united states", "contiguous us", "lower 48 united states"}
@@ -263,33 +264,91 @@ def minimum_item_price(cost, schedule, margin=Decimal(0)):
     return None
 
 
+def postage_input(*rows):
+    for field, proof in (("packagedWeightLb", "packagedWeightRecord"),
+                         ("postageScenarioWeightLb", "postageScenarioEvidence")):
+        candidates = [(weight, row.get(proof) or []) for row in rows
+                      if (weight := amount_key(row.get(field))) and 0 < weight <= 70]
+        if candidates:
+            weight, evidence = max(candidates, key=lambda candidate: candidate[0])
+            if isinstance(evidence, dict):
+                evidence = components(evidence)
+            if not evidence:
+                evidence = [entry for row in rows if amount_key(row.get(field)) == weight
+                            for entry in row.get("calculationInputs", []) if entry.get("label") == "Retail package weight"]
+            return weight, evidence, field == "postageScenarioWeightLb"
+    return None, [], False
+
+
+def register_postage_source(report, postage):
+    sources = report.setdefault("sources", [])
+    if not any(source.get("url") == postage["recordUrl"] and source.get("recordLocator") == postage["recordLocator"]
+               for source in sources):
+        sources.append({"url":postage["recordUrl"], "title":postage.get("sourceName") or "USPS Postal Explorer",
+                        "evidenceRole":"record", "recordLocator":postage["recordLocator"], "checkedAt":postage.get("checkedAt")})
+
+
 def delivered_resale_floor(report, rows, as_of, schedule, target):
     """Show the sale price needed even when there is no public transaction or firm parcel rate."""
+    from marketplace_fee_sources import scheduled_fee
+    from postal_rates import us_domestic_postage
+
     offers = [row for row in available_delivered_orders(rows, "CN_US", as_of)
               if row.get("currency") == "USD" and applies_to_portland(row) and row.get("variant")]
     if not offers or not schedule:
         return
     offer = min(offers, key=lambda row: amount_key(row["amount"]))
     acquisition = amount_key(offer["amount"])
-    from marketplace_fee_sources import scheduled_fee
-
     scoped = {**schedule, "generalReference": False}
-    price = minimum_item_price(acquisition, scoped, target)
-    if price is None:
-        return
-    fee = scheduled_fee(scoped, sale_basis=price, order_total=price)
     note = "at your target margin" if target else "at break-even"
     reserve = f" − {target:f}% target margin" if target else ""
-    row = {**offer, "label": f"Resale price needed {note} before US postage", "priceRole": BENCHMARK_RESALE_FLOOR,
-           "amount": str(price), "value": cash("USD", price), "unit": "USD per item sold",
-           "formula": (f"{cash('USD', price)} item price − {cash('USD', fee)} eBay fee{reserve} "
-                       f"covers {cash('USD', acquisition)} landed cost"),
-           "conditions": (f"{EBAY_SCENARIO} This is a minimum price before US postage, packing, returns and overhead. "
-                          "The market price and sell-through depend on actual demand."),
-           "calculationInputs": [*offer["calculationInputs"], *components(schedule),
-                                 *([{"label":"Your target margin","value":f"{target:f}%","unit":"% of item revenue",
-                                     "status":"user-provided","recordLocator":"Scenario input · target margin"}] if target else [])]}
-    report["sections"].append({"title":"Minimum resale price after selling fees","items":[row]})
+    weight, weight_proof, assumed_weight = postage_input(offer)
+    zone_rates = [(zone, rate) for zone in (1, 8)
+                  if weight and (rate := us_domestic_postage(weight, zone=zone)) and amount_key(rate.get("amount"))]
+    figures = []
+    for zone, rate in zone_rates or [(None, None)]:
+        postage = amount_key(rate["amount"]) if rate else Decimal(0)
+        price = minimum_item_price(acquisition + postage, scoped, target)
+        if price is None:
+            continue
+        fee = scheduled_fee(scoped, sale_basis=price, order_total=price)
+        tax_scope = EBAY_SCENARIO
+        tax_record = []
+        postage_text = "before US postage"
+        postage_formula = ""
+        parcel_scope = "US postage still needs a packed parcel rate."
+        if rate:
+            register_postage_source(report, rate)
+            postage_text = f"with US Zone {zone} postage"
+            postage_formula = f" − {cash('USD', postage)} USPS postage"
+            parcel_scope = (f"{rate['conditions']} " + ("The parcel weight is a scenario based on comparable packages. "
+                            if assumed_weight else "") + "Use the actual packed parcel and ZIP codes for your order.")
+            if zone == 8:
+                tax_scope = EBAY_SCENARIO.replace("an Oregon buyer", "a Delaware buyer").replace("Oregon has", "Delaware has")
+                tax_record = [{"label":"Delaware consumer sales tax", "value":"No state or local consumer sales tax",
+                               "recordUrl":DELAWARE_TAX, "recordLocator":"Exemption Certificates > Lack of Sales Tax",
+                               "sourceName":"Delaware Division of Revenue", "status":"sourced", "country":"US"}]
+            figures.append({**rate, "label":f"USPS outbound postage · Zone {zone}", "priceRole":BENCHMARK_POSTAGE,
+                            "variant":offer["variant"], "displayOnly":True, "useForCost":False,
+                            "conditions":parcel_scope, "calculationInputs":weight_proof})
+        proof = [*offer["calculationInputs"], *components(schedule), *tax_record,
+                 *(components(rate) if rate else []), *(weight_proof if rate else [])]
+        if target:
+            proof.append({"label":"Your target margin", "value":f"{target:f}%", "unit":"% of item revenue",
+                          "status":"user-provided", "recordLocator":"Scenario input · target margin"})
+        if rate:
+            figures.append({**schedule, "label":f"eBay fee at the Zone {zone} resale threshold", "priceRole":BENCHMARK_FEE,
+                            "amount":str(fee), "value":cash("USD", fee), "unit":"USD per item sold",
+                            "status":"calculated", "conditional":True, "displayOnly":True, "useForCost":False,
+                            "variant":offer["variant"], "conditions":f"{tax_scope} Based on a {cash('USD', price)} sale.",
+                            "calculationInputs":[*components(schedule), *tax_record]})
+        figures.append({**offer, "label":f"Resale price needed {note} {postage_text}", "priceRole":BENCHMARK_RESALE_FLOOR,
+                        "amount":str(price), "value":cash("USD", price), "unit":"USD per item sold",
+                        "formula":f"{cash('USD', price)} item price − {cash('USD', fee)} eBay fee{postage_formula}{reserve} covers {cash('USD', acquisition)} landed cost",
+                        "conditions":f"{tax_scope} {parcel_scope} Packing materials, returns and overhead are outside this floor.",
+                        "postageZone":zone, "calculationInputs":proof})
+    if figures:
+        report["sections"].append({"title":"Minimum resale price after selling fees", "items":figures})
 
 
 def local_asking_pair(rows, as_of):
@@ -374,19 +433,19 @@ def add_public_resale_scenario(report):
     cap = revenue - fee
     deduction = f"{cash('USD', revenue)} {basis_label} − {cash('USD', fee)} eBay fee"
     tail = "Domestic shipping, packing, returns and overhead must fit within this amount along with acquisition."
-    weight = amount_key(price.get("packagedWeightLb")) or (amount_key(paired[1].get("packagedWeightLb")) if paired else None)
+    weight, weight_proof, assumed_weight = postage_input(price, *([paired[1]] if paired else []))
     postage = us_domestic_postage(weight)
     if postage and (amount := amount_key(postage.get("amount"))):
-        source = {"url":postage["recordUrl"], "title":postage.get("sourceName") or "USPS Postal Explorer",
-                  "evidenceRole":"record", "recordLocator":postage["recordLocator"], "checkedAt":postage.get("checkedAt")}
-        report.setdefault("sources", []).append(source)
-        sources.extend(components(postage))
-        figures.append({**figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, postage["conditions"],
-                                  components(postage), publisher=postage),
+        register_postage_source(report, postage)
+        sources.extend([*components(postage), *weight_proof])
+        scope = postage["conditions"] + (" The weight band is a scenario based on comparable packages." if assumed_weight
+                                         else " The default one-pound band is illustrative." if not weight else "")
+        figures.append({**figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, scope,
+                                  [*components(postage), *weight_proof], publisher=postage),
                         **{key: postage[key] for key in ("effectiveDate", "checkedAt") if postage.get(key)}})
         cap -= amount
         deduction += f" − {cash('USD', amount)} local postage"
-        tail = ("Uses the published local USPS rate. " + postage["conditions"] +
+        tail = ("Uses the published local USPS rate. " + scope +
                 " Packing, returns and overhead reduce the amount available for acquisition.")
     net_before_acquisition = cap
     net_formula = deduction

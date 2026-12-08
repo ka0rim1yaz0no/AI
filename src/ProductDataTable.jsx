@@ -15,6 +15,7 @@ const priceRoles = new Map([
   ['merchant-retail-ask', 'price'], ['shortlist-seller-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'],
   ['iowa-wholesale-bottle-price', 'price'], ['iowa-wholesale-delivered-bottles', 'wholesaleDeliveries'],
   ['municipal-completed-sale', 'completed'], ['marketplace-completed-sale', 'completed'], ['auction-archive-hammer', 'completed'],
+  ['marketplace-comparable-sale', 'completed'],
   ['merchant-declared-origin', 'origin'],
   ['merchant-order-minimum', 'orderMinimum'], ['merchant-minimum-order', 'orderMinimum'],
   ['merchant-packaging-spec', 'itemSpecs'], ['merchant-dispatch-terms', 'freight'],
@@ -106,6 +107,7 @@ function stateFor(row) {
   if (row.priceRole === 'historical-manufacturer-rrp') return 'Historical'
   if (row.priceRole === 'county-catalog-price' && row.status === 'sourced') return 'Catalog reference'
   if (row.priceRole === 'merchant-comparable-ask' && row.status === 'sourced') return 'Category example'
+  if (row.priceRole === 'marketplace-comparable-sale' && row.status === 'sourced') return 'Different kit'
   if (['merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) &&
     row.status === 'sourced') return 'Possible photo match'
   if (row.salesEvidenceMode === 'saved-publisher-record') return 'Saved publisher record'
@@ -148,7 +150,7 @@ function scopeFor(row) {
   const scope = [when]
   if (metricFor(row) === 'completed') scope.push(row.market || row.country, row.condition)
   if (['merchant-comparable-ask', 'merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) ||
-    row.comparableExample) scope.unshift(row.variant)
+    row.priceRole === 'marketplace-comparable-sale' || row.comparableExample) scope.unshift(row.variant)
   if (row.marketBasis) scope.unshift(row.marketBasis)
   if (row.priceRole === 'merchant-photo-candidate-ask') {
     if (row.availabilityStatus === 'reported-unavailable') scope.push('Sold out')
@@ -245,6 +247,7 @@ function completeFigure(metric, figure) {
   if (metric === 'chinaPrice') return figure.row.priceRole === 'china-seller-ask' ||
     (figure.row.priceRole === 'merchant-retail-ask' && figure.row.crossBorderOffer && figure.row.shipsFromCountry === 'CN')
   if (metric === 'price') return !['county-catalog-price', 'merchant-comparable-ask', 'merchant-photo-candidate-ask'].includes(figure.row.priceRole)
+  if (metric === 'completed') return figure.row.priceRole !== 'marketplace-comparable-sale'
   if (metric === 'sales') return figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
   if (metric === 'delivery') return figure.row.priceRole !== 'china-domestic-shipping'
   if (metric === 'freight') return figure.row.label === 'International freight per order' || figure.row.priceRole === 'exact-international-freight'
@@ -258,6 +261,13 @@ function completeFigure(metric, figure) {
 
 function missingFigure(report, metric) {
   const attempts = report.productEvidence?.attempts || []
+  const rows = (report.sections || []).flatMap(section => section.items || [])
+  if (metric === 'completed' && rows.some(row => row.priceRole === 'marketplace-comparable-sale')) {
+    return ['No exact-kit sale verified', 'The completed sale shown has a different set of accessories.']
+  }
+  if (metric === 'profit' && rows.some(row => row.priceRole === 'benchmark-resale-floor-after-fees' && row.postageZone)) {
+    return ['Net profit still needs a matched sale', 'The break-even prices show what the product would need to sell for after eBay fees and US postage.']
+  }
   const dispatch = report.productEvidence?.facts?.find(row => row.priceRole === 'merchant-dispatch-terms')
   if (dispatch && metric === 'price') {
     return ['No destination resale price verified', 'The mainland seller’s price is for sourcing. The destination resale lookup did not establish a matching current price.']

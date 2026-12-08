@@ -1,5 +1,7 @@
 import os
 import unittest
+from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import patch
 
 import postal_rates
@@ -35,6 +37,47 @@ def notice(markup=None, *, day="November 08, 2026"):
 {markup or table()}
 <h4>First-Class Package International Service—Commercial Plus</h4>
 <h5>Packages</h5>{table("26.10")}"""
+
+
+class USDomesticPostageTests(unittest.TestCase):
+    def setUp(self):
+        postal_rates._domestic_notice.cache_clear()
+        self.addCleanup(postal_rates._domestic_notice.cache_clear)
+
+    def test_zone_and_weight_use_same_verified_notice_snapshot(self):
+        columns = "".join(f"<th>{value}</th>" for value in range(1, 10))
+        markup = f"""<p>Notice 123 • Effective October 04, 2026</p>
+<h4>USPS Ground Advantage-Retail<a id="ground-retail"></a></h4>
+<table><tr><th>Weight Not Over</th><th>Zone</th></tr><tr>{columns}</tr>
+<tr><td>1</td><td>$10.05</td><td>10.45</td><td>10.70</td><td>11.10</td><td>11.70</td><td>12.10</td><td>12.70</td><td>13.65</td><td>13.65</td></tr>
+<tr><td>2</td><td>11.30</td><td>12.00</td><td>12.70</td><td>13.50</td><td>14.85</td><td>15.85</td><td>17.20</td><td>19.80</td><td>19.80</td></tr>
+</table>"""
+        with (patch.dict(os.environ, {"AISSISTLY_OFFLINE": "0"}),
+              patch.object(postal_rates, "datetime", wraps=datetime) as clock,
+              patch.object(postal_rates, "fetch_record", return_value=markup) as read):
+            clock.now.return_value = datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc)
+            zone_1 = postal_rates.us_domestic_postage(Decimal("0.9"))
+            zone_8 = postal_rates.us_domestic_postage(Decimal("0.9"), zone=8)
+            heavier = postal_rates.us_domestic_postage(Decimal("1.1"), zone=8)
+            self.assertEqual(read.call_count, 1)
+            clock.now.return_value = datetime(2026, 12, 8, 21, 0, tzinfo=timezone.utc)
+            refreshed = postal_rates.us_domestic_postage(zone=8)
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual((zone_1["amount"], zone_8["amount"], heavier["amount"]), ("10.05", "13.65", "19.80"))
+        self.assertEqual(zone_1["checkedAt"], zone_8["checkedAt"])
+        self.assertNotEqual(zone_1["checkedAt"], refreshed["checkedAt"])
+        self.assertIn("Zone 8", zone_8["recordLocator"])
+        self.assertEqual(zone_8["recordUrl"], postal_rates.NOTICE + "#ground-retail")
+
+    def test_rejects_invalid_weight_zone_and_offline_before_fetch(self):
+        with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "0"}), patch.object(postal_rates, "fetch_record") as read:
+            for zone in (0, 10, "8", True):
+                self.assertIsNone(postal_rates.us_domestic_postage(zone=zone))
+            for weight in (0, Decimal("NaN"), Decimal("70.001")):
+                self.assertIsNone(postal_rates.us_domestic_postage(weight, zone=8))
+            with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "1"}):
+                self.assertIsNone(postal_rates.us_domestic_postage(zone=8))
+            read.assert_not_called()
 
 
 class USPSRates(unittest.TestCase):

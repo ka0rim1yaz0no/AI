@@ -253,7 +253,9 @@ def build_import_decision(report):
         elif goal != "landed-cost":
             if resale_floor and (resale_floor["recordUrl"], resale_floor["recordLocator"]) == (landed["recordUrl"], landed["recordLocator"]):
                 figures.append(resale_floor)
-                next_step = "Compare the required resale price with a completed sale and the postage for the packed item."
+                next_step = ("Compare the break-even price with a completed sale of the same kit and confirm your parcel fits the postage band."
+                             if resale_floor.get("postageZone") else
+                             "Compare the required resale price with a matching completed sale and the postage for the packed item.")
             if sale:
                 figures.append(sale)
                 details.append(checkpoint("sales", "Completed sale", "The sale records a transaction for comparison. Check its variant and condition."))

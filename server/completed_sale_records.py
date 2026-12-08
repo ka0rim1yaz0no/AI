@@ -17,6 +17,7 @@ PUBLISHER = "eBay"
 MARKETPLACE = "ebay-us"
 METHOD = "manually-reviewed-marketplace-record"
 ROLE = "marketplace-completed-sale"
+COMPARISON = "marketplace-comparable-sale"
 SALE_WINDOW_DAYS = 90
 CHECKED_AT = "2026-12-08T15:59:14+00:00"
 MOTOR_CHECKED_AT = "2026-12-08T16:04:29+00:00"
@@ -101,6 +102,16 @@ REVIEWED = (
          packaged_weight_lb="6.173", package_record={"recordUrl": "https://www.1999.co.jp/11052048", "checkedAt": "2026-12-08T16:07:00+00:00",
                                                      "recordLocator": "商品説明 · パッケージサイズ/重さ", "value": "2,800 g · 51.2 × 37.9 × 15.6 cm", "unit": "g and cm"},
          checked_at=MOTOR_CHECKED_AT),
+    {**sale("406322391866", "2026-09-25", "65.00", "FNIRSI HS-02A with six tips and stand shown",
+            "FNIRSI", "HS-02A", "Lancaster, Texas", "Soldering tools",
+            ("FNIRSI HS-02A", "FNIRSI HS02A", "FNIRSI HS-02A soldering iron", "FNIRSI HS-02A kit",
+             "FNIRSI HS-02A soldering iron with KU tip, C2C cable and storage bag"),
+            checked_at="2026-12-08T16:43:00+00:00"),
+     "priceRole":COMPARISON, "label":"eBay US · completed sale of a different kit",
+     "conditions":"The original listing photo shows six tips and a stand. The OpenELAB kit contains one KU tip, a USB-C-to-USB-C cable and a bag. This sale is excluded from the OpenELAB profit calculation.",
+     "calculationInputs":[{"label":"Original eBay listing photo", "value":"Six tips and a stand shown",
+                           "recordUrl":"https://i.ebayimg.com/images/g/cAMAAeSwO5do~ana/s-l1600.webp", "recordLocator":"Item 406322391866 · first gallery photo",
+                           "sourceName":"eBay", "checkedAt":"2026-12-08T16:43:00+00:00", "status":"sourced"}]},
 )
 
 
@@ -166,6 +177,8 @@ def reviewed_completed_sales(subject, direction, *, as_of=None, marketplace=None
         checked, sold = boundary(row["checkedAt"]), boundary(row["observationDate"])
         if exact_match(product, row) and sold <= checked <= clock and 0 <= (clock.date() - sold.date()).days < SALE_WINDOW_DAYS:
             result["rows"].append(deepcopy({key: value for key, value in row.items() if key != "_aliases"}))
-            result["attempts"].append({"sourceName": PUBLISHER, "url": row["recordUrl"], "status": "confirmed",
-                                       "checkedAt": row["checkedAt"], "reason": "Matched an individually reviewed U.S. sold listing."})
+            exact = row["priceRole"] == ROLE
+            result["attempts"].append({"sourceName": PUBLISHER, "url": row["recordUrl"],
+                                       "status":"confirmed" if exact else "opened-no-match", "checkedAt": row["checkedAt"],
+                                       "reason":"Matched an individually reviewed U.S. sold listing." if exact else row["conditions"]})
     return result
