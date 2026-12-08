@@ -19,7 +19,7 @@ from sources import (SourceError, catalog_queries, clipped, consumption, discove
 ROUTES = {"CN_US": ("China", "USA"), "US_CN": ("USA", "China")}
 URL = re.compile(r"https?://[^\s<>\"]+", re.I)
 VISION_MODEL = "gemma3:4b"
-PHOTO_EDGE = 448
+PHOTO_EDGE = 512
 PHOTO_DETAIL = re.compile(
     r"\b(?:labels?|models?|skus?|barcodes?|ocr|read|text|characters|letters|transcrib\w*|"
     r"(?:serial|part)\s+(?:number|code|no\.?)|small print|fine print|what (?:does|did) (?:it|this) say)\b"
