@@ -148,6 +148,10 @@ def exact_match(product, row):
     return name in names or bool(identified_by_code)
 
 
+def known_reviewed_product(name):
+    return any(exact_match({"name": name}, row) for row in REVIEWED)
+
+
 def reviewed_completed_sales(subject, direction, *, as_of=None, marketplace=None):
     result = {"rows": [], "attempts": []}
     if direction != "CN_US" or identity(marketplace) not in {"", "ebay", "ebay com", "ebay us"}:

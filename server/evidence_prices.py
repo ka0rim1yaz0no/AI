@@ -1,5 +1,5 @@
 """Carry literal merchant asking prices into a scenario as display-only evidence."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import http.client
 import os
 import re
@@ -825,7 +825,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
     photo = photo_scope(subject)
+    complete_trade = False
     if direction == "CN_US" and not photo:
+        from resale_economics import applies_to_portland, documented_pairs
+
         completed = reviewed_completed_sales(subject, direction, as_of=stamp, marketplace=marketplace)
         dossier["facts"].extend(completed["rows"])
         dossier["attempts"].extend(completed["attempts"])
@@ -833,6 +836,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["observations"].extend(row for row in reviewed["rows"] if row["priceRole"] == "merchant-retail-ask")
         dossier["facts"].extend(row for row in reviewed["rows"] if row["priceRole"] != "merchant-retail-ask")
         dossier["attempts"].extend(reviewed["attempts"])
+        if not refresh and amount_key(quantity) in (None, 1):
+            complete_trade = any(amount_key(sale.get("packagedWeightLb")) and applies_to_portland(offer)
+                                 for sale, offer in documented_pairs(dossier["facts"], direction, marketplace, clock))
         duty_subject = next((url for url in original_product_urls(previous, name) if duty_paid_eligible(url, direction)), name)
         if duty_paid_eligible(duty_subject, direction):
             tasks.insert(0, ("China-direct seller catalogs",None,"merchant",
@@ -847,7 +853,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                          lambda: oshpark_observations(name, direction, as_of=stamp)))
     term = sales_search_identity(subject)
     direct_auction = eligible_auction_subject(name, direction)
-    if direct_auction or (direction == "CN_US" and term and not photo and not comparable_terms(name)):
+    if direct_auction or (direction == "CN_US" and term and not photo and not complete_trade and not comparable_terms(name)):
         def archive_sales():
             reader = lookup_auction_sales if direct_auction else discover_auction_sales
             outcome = reader(name, direction, as_of=stamp) or {}
@@ -884,7 +890,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
-    if term and not photo:
+    if term and not photo and not complete_trade:
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
         primary_hosts=(*primary_hosts, *sorted(seller_hosts))
         tasks.append(("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts)))
@@ -896,7 +902,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             tasks.append(("Mainland China seller search",None,"facts",lambda:china_merchants()))
         if direction=="US_CN":
             tasks.append(("US retail source-market search",None,"facts",lambda:us_merchants()))
-    if term and direction=="CN_US" and isinstance(subject,dict):
+    if term and direction=="CN_US" and isinstance(subject,dict) and not complete_trade:
         from marketplace_directory import MIC_DISCOVERY, supplier_links
 
         dossier["supplierLinks"]=[]
@@ -937,7 +943,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             return key,[],[checked(label,url,"unavailable",str(exc))]
 
     def coverage_found(rows, coverage):
-        observed = {row.get("priceRole") for row in rows if row.get("status") == "sourced"}
+        observed = {row.get("priceRole") for row in rows if row.get("status") == "sourced" or
+                    row.get("priceRole") == DELIVERED and row.get("status") == "calculated"}
         return all(observed & alternatives for alternatives in coverage)
 
     def read_independent(urls, task, coverage):
@@ -1045,8 +1052,19 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         return search_merchants("US_CN",task,({"china-seller-ask"}, {DELIVERED}),
                                 excluded=(checkout_host,) if checkout_host else (),china_sellers=True)
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for key,rows,attempts in pool.map(probe,tasks):
+    if tasks:
+        pool = ThreadPoolExecutor(max_workers=4)
+        try:
+            jobs = [pool.submit(probe, task) for task in tasks]
+            done, _ = wait(jobs, timeout=15)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        for task, job in zip(tasks, jobs):
+            if job not in done:
+                label, url, _, _ = task
+                dossier["attempts"].append(checked(label, url, "unavailable", "The source did not finish within this product lookup."))
+                continue
+            key,rows,attempts = job.result()
             if key=="merchant":
                 for row in rows:
                     dossier["observations" if row["priceRole"]=="merchant-retail-ask" else "facts"].append(row)

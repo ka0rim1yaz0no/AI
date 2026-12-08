@@ -43,6 +43,11 @@ def ambiguous_photo(image):
     return ["metal stand", "folding bracket"], "Can you confirm the dimensions and label?"
 
 
+def photo_fixture(image):
+    candidates, question = ambiguous_photo(image)
+    return {"name": "", "mark": "", "candidates": candidates, "question": question}
+
+
 def model_fixture(query, messages, image=None):
     """Prove that current input, earlier user/assistant turns, and image bytes arrive together."""
     if "silver river" in query.lower():
@@ -84,6 +89,7 @@ research.consumption = unavailable
 research.merchant_candidates = unavailable
 research.supplier_news = unavailable
 research.identify_image = ambiguous_photo
+research.inspect_product_image = photo_fixture
 conversation.local_reply = model_fixture
 conversation.interpret_name = name_fixture
 shop = "https://catalog.example.test"
