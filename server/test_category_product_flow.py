@@ -1,0 +1,57 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from conversation import respond
+from product_investment import candidate_rows, product_overview, requested_names
+
+
+PROMPT = "give me the worth it to invest in bag category"
+STAMP = "2026-12-08T10:00:00+00:00"
+
+
+class ProductFirstFlow(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"AISSISTLY_OFFLINE": "1"}))
+
+    def test_category_question_has_choices_and_waits_to_calc_until_one_is_selected(self):
+        report = respond({"query": PROMPT, "direction": "CN_US"})
+        choices = report["productCandidates"]
+        self.assertGreaterEqual(len(choices), 2)
+        self.assertTrue(all(row["name"] and row["reason"] for row in choices))
+        self.assertNotIn("bag category", [row["name"].casefold() for row in choices])
+        self.assertTrue(report["categoryShortlist"]["label"])
+        self.assertIsNone(report["investmentContext"]["selected"])
+        self.assertNotIn("quantity", report.get("economicInputs", {}))
+
+        check = {"query": "Estimate import cost and profit for item 2 from the shortlist to the US.", "direction": "CN_US"}
+        chosen = respond(check, report)
+        self.assertNotIn("categoryShortlist", chosen)
+        self.assertEqual(chosen["productOverview"]["name"], choices[1]["name"])
+        self.assertEqual(chosen["marketplaceResearch"]["product"], choices[1]["name"])
+        self.assertEqual(chosen["economicInputs"]["quantity"], 1)
+
+    def test_saved_category_placeholder_can_be_rechecked_as_product_options(self):
+        previous = {"kind": "trade", "direction": "CN_US", "query": PROMPT,
+                    "investmentContext": {"selected": 0, "candidates": [{"name": "bag category"}], "destination": "USA"}}
+        self.assertEqual(candidate_rows(previous), [])
+        self.assertEqual(requested_names(PROMPT), [])
+        report = respond({"query": "Recheck sources", "direction": "CN_US"}, previous)
+        self.assertIn("categoryShortlist", report)
+        self.assertEqual(report["verification"]["request"], PROMPT)
+
+    def test_exact_product_question_keeps_the_original_name_and_estimate(self):
+        report = respond({"query": "How much profit could I make importing Adafruit 4313 display?", "direction": "CN_US"})
+        self.assertNotIn("categoryShortlist", report)
+        self.assertEqual(report["productOverview"]["name"], "Adafruit 4313 display")
+        self.assertEqual(report["economicInputs"]["quantity"], 1)
+
+    def test_overview_uses_only_offer_evidence_current_for_the_named_order_size(self):
+        offer = {"priceRole": "merchant-delivered-landed-cost", "status": "calculated", "value": "USD 29.00",
+                 "recordUrl": "https://example.test/offer", "recordLocator": "Single-item delivery terms", "checkedAt": STAMP}
+        report = {"checkedAt": STAMP, "economicInputs": {"quantity": 1}, "sections": [{"items": [offer]}]}
+        result = product_overview(report, {"name": "Fixture backpack"}, False)
+        self.assertIn("USD 29.00", result["assessment"])
+        self.assertEqual(result["recordUrl"], offer["recordUrl"])
+        report["economicInputs"]["quantity"] = 2
+        self.assertNotIn("USD 29.00", product_overview(report, {"name": "Fixture backpack"}, False)["assessment"])

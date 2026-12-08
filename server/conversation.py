@@ -955,6 +955,7 @@ def revised_order(payload, previous):
 
 
 def recheck_previous(payload,previous,messages):
+    from category_shortlist import analyze as category_shortlist
     from offer_comparison import from_message
 
     if previous and previous.get("offerComparison") and (previous.get("offerRefreshQuery") or not previous.get("investmentContext")):
@@ -980,7 +981,9 @@ def recheck_previous(payload,previous,messages):
     venue=marketplace.request(original)
     result=None
     rank_context=previous.get("rankContext") or previous
-    if (previous.get("marketplaceResearch") or {}).get("route")=="made-in-china":
+    if shortlist := category_shortlist(request):
+        result=shortlist
+    elif (previous.get("marketplaceResearch") or {}).get("route")=="made-in-china":
         from marketplace_directory import sourcing_request
         result=sourcing_request(request,previous)
     elif (rank_context.get("marketplace") or {}).get("categoryRanking"):
@@ -1050,6 +1053,7 @@ def recheck_previous(payload,previous,messages):
 
 
 def respond(payload,previous=None):
+    from category_shortlist import analyze as category_shortlist
     from freight_worksheet import answer as freight_answer
     from offer_comparison import from_message
     from trade_knowledge import knowledge_answer
@@ -1097,6 +1101,8 @@ def respond(payload,previous=None):
     if not image and (RECHECK.fullmatch(q) or scoped_recheck):
         return recheck_previous(payload,previous,messages)
     if not image:
+        if shortlist := category_shortlist(payload):
+            return shortlist
         if capture:=product_investment.capture_estimate(payload,previous):
             return capture
         from marketplace_directory import platform_reference_request, sourcing_request

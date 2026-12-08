@@ -20,6 +20,73 @@ function Answer({value}) {
     return <p key={j}><Inline text={line}/></p>
   })}</div>)}</div>
 }
+const textValue = value => typeof value === 'string' ? value.trim() : ''
+
+export function legacyCategoryPlaceholder(report) {
+  if (report.categoryShortlist || report.investmentContext?.selected == null) return ''
+  const context = report.investmentContext
+  const name = textValue(context.candidates?.[context.selected]?.name) || textValue(report.productOverview?.name) || textValue(report.description)
+  return /(?:\bcategory|品类|类目)[.。!！]?$/iu.test(name) ? name : ''
+}
+
+export function selectedProductOverview(report) {
+  const context = report.investmentContext
+  if (report.categoryShortlist || context?.selected == null || legacyCategoryPlaceholder(report)) return null
+  const candidate = context.candidates?.[context.selected]
+  return {
+    name: textValue(report.productOverview?.name) || textValue(candidate?.name) || textValue(report.description),
+    assessment: textValue(report.productOverview?.assessment),
+    recordUrl: verifiedURL(report.productOverview?.recordUrl || candidate?.productUrl || candidate?.recordUrl),
+    sourceName: textValue(report.productOverview?.sourceName),
+  }
+}
+
+export function ProductSourceLink({overview}) {
+  if (!overview.recordUrl) return null
+  return <a className="product-overview-source" href={overview.recordUrl} target="_blank" rel="noreferrer"
+    aria-label={overview.sourceName ? `View source from ${overview.sourceName}` : undefined}>View source <ArrowUpRight size={13} aria-hidden="true"/></a>
+}
+
+function ProductIntro({overview,direction}) {
+  const route = direction === 'US_CN' ? 'USA → China' : direction === 'CN_US' ? 'China → USA' : ''
+  return <header className="chat-product-overview">
+    {overview.name && <h2>{overview.name}</h2>}
+    {overview.assessment ? <p><Inline text={overview.assessment}/></p> : route && <p>{route}</p>}
+    <ProductSourceLink overview={overview}/>
+  </header>
+}
+
+export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
+  const candidates = (report.productCandidates || []).map((candidate,index)=>({candidate,index})).filter(({candidate})=>textValue(candidate?.name))
+  const heading = textValue(report.categoryShortlist.label) || 'Product shortlist'
+  const Heading = standalone ? 'h1' : 'h2'
+  const ItemHeading = standalone ? 'h2' : 'h3'
+  return <section className="product-shortlist" aria-label={heading}>
+    <Heading>{heading}</Heading>
+    {report.answer && <Answer value={report.answer}/>}
+    {candidates.length > 0 && <ul className="product-shortlist-list">
+      {candidates.map(({candidate,index})=>{
+        const listing = verifiedURL(candidate.productUrl)
+        const observation = candidate.observedPrice
+        const priceSource = verifiedURL(observation?.recordUrl || observation?.sourceUrl) || listing
+        const price = priceSource && (textValue(observation?.value) || textValue(observation))
+        const date = textValue(observation?.observationDate || observation?.checkedAt).slice(0,10)
+        const showListing = listing && (!price || listing !== priceSource)
+        return <li key={`${candidate.name}-${index}`}>
+          <ItemHeading className="product-shortlist-item-title">{candidate.name}</ItemHeading>
+          {candidate.reason && <p><Inline text={textValue(candidate.reason)}/></p>}
+          {candidate.caution && <p className="product-shortlist-note"><Inline text={textValue(candidate.caution)}/></p>}
+          {price && <p className="product-shortlist-price"><a href={priceSource} target="_blank" rel="noreferrer">Observed price <b>{price}</b> <ArrowUpRight size={13} aria-hidden="true"/></a>{date && <> · <time dateTime={date}>{date}</time></>}</p>}
+          {(onEstimate || showListing) && <div className="product-shortlist-actions">
+            {onEstimate && <button type="button" className="chat-action" disabled={busy} aria-label={`Estimate cost and profit for ${candidate.name}`} onClick={()=>onEstimate(index+1)}>Estimate cost and profit <ArrowUpRight size={13} aria-hidden="true"/></button>}
+            {showListing && <a href={listing} target="_blank" rel="noreferrer">Open product listing <ArrowUpRight size={13} aria-hidden="true"/></a>}
+          </div>}
+        </li>
+      })}
+    </ul>}
+  </section>
+}
+
 function Sources({items=[]}) {
   const seen=new Set()
   const sources=[]
@@ -225,10 +292,11 @@ function InvestmentEvidence({report}) {
 }
 function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
   const result=turn.result
+  const category = result.categoryShortlist || legacyCategoryPlaceholder(result)
   const openCheck=result.referenceTopics?.length ? result.referenceChecks?.find(check=>['Manual check','Unavailable'].includes(check.status)) : null
   const supplierSearch=verifiedURL(result.referenceChecks?.find(check=>check.id==='mic_supplier_discovery')?.url)
   return <div className="answer-actions">
-    {result.kind!=='general'&&<button className="chat-action" onClick={()=>onReport(turn)}>Open product report<ArrowUpRight size={14}/></button>}
+    {result.kind!=='general'&&!category&&<button className="chat-action" onClick={()=>onReport(turn)}>Open product report<ArrowUpRight size={14}/></button>}
       {supplierSearch?.startsWith('https://www.made-in-china.com/') && <a className="chat-action" href={supplierSearch} target="_blank" rel="noreferrer">Find suppliers on Made-in-China<ArrowUpRight size={14}/></a>}
       {(result.offerComparison || result.marketplaceResearch?.route==='made-in-china') && <a className="chat-action" download href="/AISSISTLY-offer-template.csv"><FileText size={14}/>Download offer template</a>}
       {(unbackedMarketClaim(result) || result.investmentContext?.selected!=null || result.referenceTopics?.length>0 || result.trendRoundup || result.chinaTrend || result.pendingChart || result.launchSearch || result.marketplace?.modes?.length || result.websiteScan || result.sources?.some(s=>s.evidenceRole==='record')) && <button className="chat-action" disabled={busy} onClick={()=>onRecheck(turn)}><RefreshCw size={14}/>Recheck sources</button>}
@@ -239,21 +307,24 @@ function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
 export default function Conversation({turns,queue,onReport,onRetry,onEvidence,onScanMore,onRecheck,onEstimate,onCategory,onChinaProducts,busy}) {
   return <section className="conversation" aria-label="Conversation"><h1>Analyst chat</h1>
     {turns.map(turn=>{
-      const showProductData = turn.result?.investmentContext?.selected != null
+      const overview = turn.result && selectedProductOverview(turn.result)
+      const legacyCategory = turn.result && legacyCategoryPlaceholder(turn.result)
+      const showProductData = Boolean(overview)
       return <article key={turn.id} className="chat-turn" aria-label="Conversation turn">
       <div className="user-message">{turn.attachment&&<div className="chat-file">{turn.attachment.data?<img alt={turn.attachment.name||'Uploaded photo'} src={turn.attachment.data}/>:<><FileText size={16}/>{turn.attachment.name}</>}</div>}{turn.query&&<p>{turn.query}</p>}</div>
       <div className="assistant-message"><img className="chat-avatar" src="/AISSISTLY.svg" alt=""/><div className="answer-body"><strong className="speaker">AI/SSISTLY</strong>
-        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{showProductData?<>
+        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.categoryShortlist?<ProductShortlist report={turn.result} busy={busy} onEstimate={onEstimate && (number=>onEstimate(turn,number))}/>:showProductData?<>
+          <ProductIntro overview={overview} direction={turn.result.direction || turn.direction}/>
           <ProductDataTable report={turn.result}/>
           <details className="product-data-details"><summary>Analysis details and source checks</summary>
             <SavedAnswer report={turn.result}/>
             <InvestmentEvidence report={turn.result}/>
           </details>
-        </>:turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
+        </>:legacyCategory?<Answer value="Recheck sources for product options in this category."/>:turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
           {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>}
           {turn.result.offerComparison && <OfferComparison comparison={turn.result.offerComparison}/>}
           {turn.result.platformCoverage && <PlatformCoverage entries={turn.result.platformCoverage}/>}
-          {turn.result.inlineEstimate && <Answer value={turn.result.inlineEstimate}/>}
+          {turn.result.inlineEstimate && !turn.result.categoryShortlist && !legacyCategory && <Answer value={turn.result.inlineEstimate}/>}
           {turn.result.marketplace?.platform==='eBay'&&turn.result.marketplace.status==='pending'&&turn.result.marketplace.marketTimeZone==='Asia/Shanghai'&&<button className="chat-action" disabled={busy} onClick={()=>onChinaProducts(turn)}>See today’s Taobao, Tmall and JD products <ArrowUpRight size={12}/></button>}
           {turn.result.launchResearch && !turn.result.marketplace && <MarketplaceEvidence market={{highlights:turn.result.launchResearch.records,attempts:turn.result.launchResearch.attempts}}/>}
           {turn.result.websiteScan && <WebsiteEvidence report={turn.result} coverageOnly={turn.result.websiteScan.rankOnly} busy={busy} onContinue={()=>onScanMore(turn)}/>}

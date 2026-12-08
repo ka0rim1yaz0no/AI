@@ -12,7 +12,7 @@ const metricLabels = {
 }
 
 const priceRoles = new Map([
-  ['merchant-retail-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'],
+  ['merchant-retail-ask', 'price'], ['shortlist-seller-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'],
   ['iowa-wholesale-bottle-price', 'price'], ['iowa-wholesale-delivered-bottles', 'wholesaleDeliveries'],
   ['municipal-completed-sale', 'completed'], ['marketplace-completed-sale', 'completed'], ['auction-archive-hammer', 'completed'],
   ['merchant-declared-origin', 'origin'],

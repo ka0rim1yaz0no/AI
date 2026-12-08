@@ -72,6 +72,7 @@ ASK_TO_START=re.compile(
     r"(?:i|we) (?:want|need|would like)|help me|calculate|estimate)\b|"
     r"(?:你|您)?(?:能|可以|准备好).{0,18}(?:帮我|算)|能否|可以帮我|我想|请帮我)",re.I)
 ITEM_PLACEHOLDER=re.compile(r"\b(?:(?:a|my|our|the|that|this|one) (?:product|item|model)|a listing|a photo|something)\b|一款(?:产品|商品)|一个(?:产品|商品)|(?:这|那)(?:个|款)(?:产品|商品)",re.I)
+CATEGORY_LABEL=re.compile(r"\bcategory\s*$|(?:品类|类目)$",re.I)
 FUTURE_SHARE=re.compile(r"\b(?:(?:i|we) (?:will|am (?:going|about) to|are (?:going|about) to)|(?:i'll|we'll|i'm (?:going|about) to|we're (?:going|about) to))\s+(?:send|share|show|describe|discuss|give|provide|tell you|paste|upload)\b|(?:稍后|待会儿?|接下来|马上|等下).{0,10}(?:发|给|上传|分享|讨论)",re.I)
 REQUEST_LESSON=re.compile(r"\b(?:explain|define|meaning of|difference between|formula for|how (?:does|do).{0,35}work)\b|公式|是什么意思|有什么区别",re.I)
 SCENARIO_PROFIT=re.compile(
@@ -113,6 +114,7 @@ def requested_names(query):
         if NO_PRODUCT.fullmatch(name):continue
         name=re.sub(r"^(?:(?:a|an|the)\s+|(?:\d[\d,]*\s+(?:units?|pieces?|pcs)\s+of)\s+)", "",name,flags=re.I).strip()
         name=re.sub(r"\s+(?:product|item)\s*$","",name,flags=re.I).strip()
+        if CATEGORY_LABEL.search(name):continue
         if not name or len(name)>100 or re.search(r"[$€@=\n]|https?://|\b(?:what|would|what's|budget|money|costs?|profit|margins?|capital|shares?|stocks?|bonds?|funds?|crypto|bitcoin|ETF|invest|selling|in general)\b",name,re.I):continue
         if re.match(r"^(?:that|this|those|these|same|it|them|another|something|a product|for|in|into|to|from|item\s+\d+|product\s+\d+)\b|^(?:这款|那款|该产品|这个产品)",name,re.I):continue
         if name.casefold() in ("a","the","us","usa","china","goods","products","product","items","item","it","stock","inventory","them","ecommerce","my","our"):continue
@@ -195,7 +197,11 @@ def decimal(raw):
 def candidate_rows(previous):
     previous=previous or {}
     context=previous.get("investmentContext") or {}
-    if context.get("candidates"):return context["candidates"]
+    def valid(rows):
+        return [row for row in rows if isinstance(row,dict) and isinstance(row.get("name"),str) and row["name"].strip()
+                and not CATEGORY_LABEL.search(row["name"])]
+
+    if context.get("candidates"):return valid(context["candidates"])
     rows=[]
     for product in previous.get("trendRoundup",{}).get("records",[]):
         rows.append({"name":product.get("product"),"recordUrl":product.get("chartUrl"),"recordLocator":product.get("recordLocator"),"kind":"chart identity","checkedAt":product.get("checkedAt")})
@@ -211,7 +217,7 @@ def candidate_rows(previous):
             rows=[{"name":title,"kind":"product from prior analysis"}]
     if not rows and previous.get("kind")=="general":
         rows=suggested_products(previous.get("query",""),previous.get("answer",""))
-    return [r for r in rows if isinstance(r,dict) and isinstance(r.get("name"),str) and r["name"].strip()]
+    return valid(rows)
 
 
 def suggested_products(query,answer):
@@ -629,7 +635,8 @@ def analyze(payload,previous=None):
     named=re.match(r"^(?:product|model|sku|the product is|商品|型号)\s*[:：]?\s+([^\n;:：]{2,100})$",q,re.I) if active and not candidates else None
     if named and not re.search(r"https?://|\?",named[1]):candidates=[{"name":named[1].strip(" ."),"kind":"user-named"}]
     if active and not choice:
-        choice_name=next((i for i,r in enumerate(candidates) if q.strip(" .?!").casefold()==r["name"].casefold()),None)
+        named_choice=identity(q.strip(" .?!"))
+        choice_name=next((i for i,r in enumerate(candidates) if named_choice in (identity(r["name"]), identity(r.get("sku")))),None) if named_choice else None
     else:choice_name=None
     incoming=field_matches(q) if asks or active else {}
     scenario_question=re.search(r"\b(?:my|our|this|that|these|same)\s+(?:order|profit|margin|costs?|product|goods)|\bon (?:this|the) order\b|这笔订单",q,re.I)
@@ -674,6 +681,9 @@ def analyze(payload,previous=None):
         else:
             for key in ("sellingPrice","sellingFee","flatFee","fulfillment","sellable","allSold","otherZero"):
                 state["fields"].pop(key,None)
+    elif (previous or {}).get("categoryShortlist") and old.get("selected") is None and old.get("destination")==dest:
+        state["fields"].update({key:field for key,field in (old.get("fields") or {}).items()
+                                 if key in {"quantity","budget","target"}})
     elif not active and (previous or {}).get("title")==name and dest==("USA" if previous.get("direction")=="CN_US" else "China"):
         previous_inputs=previous.get("economicInputs",{})
         qty=decimal((incoming.get("quantity") or {}).get("amount") or previous_inputs.get("quantity"))
@@ -720,6 +730,60 @@ def quote_scope_issue(quote,quantity,stamp):
     if quote.get("priceTier") and not tier_covers(quote["priceTier"],quantity):
         return f"The quoted price tier ({quote['priceTier']}) does not cover {quantity:,} units. Obtain a quote for the planned quantity."
     return ""
+
+
+def product_overview(report, product, zh):
+    """Surface an evidence-backed outcome before the full cost worksheet."""
+    from delivered_offers import BEFORE_DUTIES, DELIVERED, fresh
+    from site_products import boundary
+
+    overview = {"name": product["name"]}
+    clock = boundary(report.get("checkedAt"))
+    state = report.get("investmentContext") or {}
+    rows = [row for group in report.get("sections", []) for row in group.get("items", [])]
+
+    def finding(role, status):
+        return next((row for row in rows if row.get("priceRole") == role and row.get("status") == status
+                     and row.get("value") and row.get("recordUrl") and row.get("recordLocator")
+                     and clock and fresh(row, clock)), None)
+
+    def with_source(row, assessment):
+        return {**overview, "assessment": assessment, "recordUrl": row["recordUrl"], "sourceName": row.get("sourceName")}
+
+    if report.get("economicInputs", {}).get("quantity") == 1 and not set(state.get("fields") or {}) - {"quantity", "budget", "target"}:
+        row = finding(DELIVERED, "calculated")
+        if row:
+            value = row["value"]
+            return with_source(row, f"商家公布的单件送达价为 {value}，已包含进口费用。具体地址的销售税和转售费用需另行核对。" if zh else
+                               f"The seller publishes a delivered price of {value} for one unit with import charges included. Local sales tax and resale costs are separate.")
+        row = finding(BEFORE_DUTIES, "calculated")
+        if row:
+            value = row["value"]
+            return with_source(row, f"单件货价与国际运费合计 {value}。买家需支付的进口费用尚未确认。" if zh else
+                               f"Goods and published international shipping total {value} for one unit. Buyer-paid import charges are still unconfirmed.")
+    for role in ("auction-archive-hammer", "municipal-completed-sale"):
+        row = finding(role, "sourced")
+        if row and row.get("observationDate"):
+            value, day = row["value"], row["observationDate"][:10]
+            if role == "auction-archive-hammer":
+                assessment = (f"{day} 的已完成拍卖记录显示成交槌价为 {value}。进口成本和转售利润还需单独核对。" if zh else
+                              f"A completed auction recorded a {value} hammer price on {day}. Compare the item condition and buyer charges before using it as a resale benchmark.")
+            else:
+                assessment = (f"{day} 的已完成成交记录为 {value}。对比进口采购价时需核对商品状况和成交条款。" if zh else
+                              f"A completed sale recorded {value} on {day}. Product condition and sale terms matter when comparing it with an import purchase.")
+            return with_source(row, assessment)
+    row = finding("shortlist-seller-ask", "sourced")
+    if row:
+        value = row["value"]
+        return with_source(row, f"商品页的标价为 {value}。完整到岸成本还需核对运费和进口费用。" if zh else
+                           f"The product listing shows {value}. Freight and import charges still need verification before pricing the order.")
+    if product.get("reason"):
+        overview["assessment"] = clipped(product["reason"], 240)
+    elif report.get("economicInputs", {}).get("unitPrice") is not None:
+        overview["assessment"] = "下表按已提供的采购和销售条件列出可计算的金额。" if zh else "The table prices this product using the order terms you supplied."
+    else:
+        overview["assessment"] = "目前还没有证实这款商品的完整到岸成本或转售利润。" if zh else "The available records leave this product’s full landed cost and resale profit unconfirmed."
+    return overview
 
 
 def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
@@ -1012,6 +1076,13 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         identity_row={"label":"Selected product identity","value":name,"source":link,"recordUrl":link,"recordLocator":product["recordLocator"],
                   "checkedAt":product.get("checkedAt"),"status":"sourced","conditions":"Identification from the selected record. Supplier and selling prices require separate evidence."}
         sections.insert(0,{"title":"Product identity","items":[identity_row]})
+    observed = product.get("observedPrice")
+    if (isinstance(observed, dict) and observed.get("observationDate") == stamp[:10]
+            and observed.get("recordUrl") == link and link and observed.get("recordLocator") and observed.get("value")):
+        sections.append({"title": "Selected listing price", "items": [{
+            **observed, "label": "Published asking price from the shortlist", "variant": product["name"],
+            "status": "sourced", "priceRole": "shortlist-seller-ask", "displayOnly": True, "useForCost": False,
+        }]})
     dossier=state.get("dossier")
     refresh=bool(payload.get("_freshSources"))
     if dossier and payload.get("_salesLookup") and not refresh:
@@ -1111,6 +1182,7 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         report=add_freight_screen(report)
     if postage and postage.get("attempts"):
         report.setdefault("costSourceChecks",[]).extend(postage["attempts"])
+    report["productOverview"] = product_overview(report, product, zh)
     target=val("target")
     if target is None or cost_only:return report
     indicative=next((r for section in report["sections"] if section["title"]=="Indicative quote conversion"

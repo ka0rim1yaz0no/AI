@@ -57,6 +57,56 @@
 .product-data-details .investment-evidence a { color: #285e4b; overflow-wrap: anywhere; }
 .product-data-details .investment-evidence ul { padding-left: 1.15rem; font-size: .78rem; }
 
+.chat-product-overview, .product-shortlist {
+  color: var(--ink);
+  max-width: 49rem;
+  overflow-wrap: anywhere;
+}
+.chat-product-overview { margin: .22rem 0 1rem; }
+.chat-product-overview h2, .product-shortlist h2 {
+  font-size: clamp(1.1rem, 2.5vw, 1.42rem);
+  line-height: 1.28;
+  letter-spacing: -.035em;
+  margin: 0 0 .35rem;
+}
+.chat-product-overview p { font-size: .875rem; line-height: 1.65; max-width: 70ch; }
+.product-shortlist .product-shortlist-item-title { font-size: .98rem; line-height: 1.4; margin: 0; }
+.product-shortlist-list {
+  display: grid;
+  gap: .6rem;
+  list-style: none;
+  margin: .85rem 0 0;
+  padding: 0;
+}
+.product-shortlist-list li {
+  display: grid;
+  gap: .36rem;
+  border: 1px solid #d3dfd9;
+  border-radius: 9px;
+  background: #fff;
+  padding: .75rem .85rem;
+}
+.product-shortlist-list p { font-size: .84rem; line-height: 1.6; }
+.product-shortlist-list .product-shortlist-note, .product-shortlist-price time { color: #52665f; }
+.product-shortlist-actions { display: flex; gap: .5rem .85rem; flex-wrap: wrap; }
+.product-shortlist-actions .chat-action, .product-shortlist-actions a, .product-overview-source { min-height: 44px; }
+.product-shortlist-actions a, .product-shortlist-price a, .product-overview-source {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  color: #285e4b;
+  font-size: .8rem;
+  text-decoration: underline;
+  text-underline-offset: .18em;
+}
+.product-overview-source { width: fit-content; }
+.product-shortlist-refresh { margin-top: 1rem; }
+.product-shortlist a:focus-visible, .product-shortlist button:focus-visible, .product-overview-source:focus-visible {
+  outline: 2px solid #285e4b;
+  outline-offset: 3px;
+}
+.ec-report > .product-data { margin-bottom: 1rem; }
+
 @media (max-width: 540px) {
   .product-data { font-size: .78rem; }
   .product-data-key { width: 32%; }

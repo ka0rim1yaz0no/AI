@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import WebsiteEvidence from './WebsiteEvidence'
 import SourceQuality from './SourceQuality'
 import ProductDataTable from './ProductDataTable'
+import {legacyCategoryPlaceholder, ProductShortlist, ProductSourceLink, selectedProductOverview} from './Conversation'
 import OfferComparison from './OfferComparison'
 import SupplierRequest from './SupplierRequest'
 import PlatformCoverage from './PlatformCoverage'
@@ -170,10 +171,18 @@ function exportReport(report,decision) {
   const a=document.createElement('a'); a.href=url; a.download=`AISSISTLY-${(report.title||'report').replace(/[^\p{L}\p{N}-]+/gu,'-').slice(0,64)}-${dateOnly()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
-export default function Report({report,direction='CN_US',onChange,onSave,onRefresh,onCalculator}) {
+export default function Report({report,direction='CN_US',onChange,onSave,onRefresh,onCalculator,onEstimate,busy}) {
   const [editing,setEditing]=useState('');
   if (!report) return <div className="ec-empty"><FileSearch/><h2>Product report</h2><p>Research a product in Chat to open its report.</p></div>;
+  const legacyCategory = legacyCategoryPlaceholder(report);
+  if (report.categoryShortlist || legacyCategory) return <article className="ec-page ec-report">
+    <div className="ec-imprint">AI/SSISTLY <span>Product shortlist</span></div>
+    {report.categoryShortlist ? <ProductShortlist report={report} onEstimate={onEstimate} busy={busy} standalone/> :
+      <><h1>{legacyCategory}</h1><p>Recheck sources for product options in this category.</p></>}
+    {onRefresh && <div className="ec-actions product-shortlist-refresh"><button disabled={busy} onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Recheck sources</button></div>}
+  </article>;
   const econ=economicsOf(report,direction), inputs=activeInputs(report,direction), decision=assess(report,direction);
+  const overview=selectedProductOverview(report);
   const results=calculate(inputs);
   const sections=report.sections?.length?report.sections:emptySections, sources=report.sources || [];
   function apply(key,original,draft,binding,numeric) {
@@ -193,16 +202,16 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     onChange?.(next);setEditing('');
   }
   return <article className="ec-page ec-report">
-    <header className="ec-head"><div><div className="ec-imprint">AI/SSISTLY <span>Product report</span></div><h1>{report.title || 'Product report'}</h1><p>{report.description || 'Trade research and order economics'}</p></div>
+    <header className="ec-head"><div><div className="ec-imprint">AI/SSISTLY <span>Product report</span></div><h1>{overview?.name || report.title || 'Product report'}</h1>{overview ? <>{overview.assessment && <p>{overview.assessment}</p>}<ProductSourceLink overview={overview}/></> : <p>{report.description || 'Trade research and order economics'}</p>}</div>
       <div className="ec-actions">{onSave && <button className="ec-primary" onClick={()=>onSave(report)}><Save size={16}/>Save report</button>}{onRefresh && <button onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}<button aria-label="Download report JSON" title="Download report JSON" onClick={()=>exportReport(report,decision)}><Download size={16}/></button></div></header>
+    <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
+    {overview && <ProductDataTable report={report}/>}
     {report.websiteScan && <section className="ec-panel"><h2>{report.websiteScan.language==='zh'?'网站商品分析':'Website findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p><WebsiteEvidence report={report} coverageOnly/></section>}
     {report.chinaTrend && <section className="ec-panel"><h2>Product ranking</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p></section>}
     <SourceQuality report={report}/>
     {report.marketplace && report.answer && <section className="ec-panel marketplace-findings"><h2>{report.marketplace.language==='zh'?'市场研究结果':'Marketplace findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p></section>}
     <section className="ec-decision"><div className="ec-decision-title"><ShieldCheck size={20}/><span>Decision summary</span></div><h2>{decision.verdict}</h2><p>{decision.reason}</p><dl><div><dt>Biggest risk</dt><dd>{decision.risk}</dd></div><div><dt>Next fact to verify</dt><dd>{decision.next}</dd></div></dl></section>
-    <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
     {results.maxFreight!==null && <section className="ec-panel"><h3>Maximum freight at target margin</h3><p>{results.maxFreight<0?'The target margin is missed even with zero freight.':`${currencyText(results.maxFreight,inputs.currency)} per shipment at a ${results.target}% target margin.`}</p><FigureEvidence name="Maximum freight at target margin" report={report} direction={direction}/></section>}
-    {report.investmentContext && <ProductDataTable report={report}/>}
     <Conflicts report={report} direction={direction} onChange={onChange}/>
     <Findings report={report} inputs={inputs}/>
     <OfferComparison comparison={report.offerComparison}/>
