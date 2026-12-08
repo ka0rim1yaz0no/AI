@@ -65,7 +65,7 @@ export function ConversionFields({value={},onChange}) {
   </div>;
 }
 
-export function EvidencePanel({item,context,children,label='View evidence'}) {
+export function EvidencePanel({item,context,children,label='View evidence',ariaLabel}) {
   const [open,setOpen]=React.useState(false);
-  return <details className="ec-evidence-panel" onToggle={e=>setOpen(e.currentTarget.open)}><summary>{label}</summary>{open && item && <EvidenceRecord item={item} context={context}/>} {open && children}</details>;
+  return <details className="ec-evidence-panel" onToggle={e=>setOpen(e.currentTarget.open)}><summary aria-label={ariaLabel}>{label}</summary>{open && item && <EvidenceRecord item={item} context={context}/>} {open && children}</details>;
 }

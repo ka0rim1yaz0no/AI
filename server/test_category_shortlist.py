@@ -1,4 +1,6 @@
 import unittest
+import os
+from copy import deepcopy
 from unittest.mock import patch
 
 from category_shortlist import ALIASES, BAG_CATEGORIES, BAG_CHECK, analyze, category_for, recommend
@@ -14,11 +16,84 @@ def beelle_prices(subjects, direction, *, as_of):
         url = f"https://shop.beelle.cn/products/beelle-{model.lower()}/"
         offers[subject] = {"rows": [{"priceRole": "merchant-retail-ask", "status": "sourced", "currency": "USD",
                                      "amount": amount, "value": f"USD {amount}.00", "country": "CN",
-                                     "quantity": 1, "recordUrl": url, "observationDate": as_of[:10], "checkedAt": as_of}]}
+                                     "quantity": 1, "unit": "piece", "variant": model, "recordUrl": url,
+                                     "recordLocator": model + " public listing price", "observationDate": as_of[:10], "checkedAt": as_of}]}
     return offers
 
 
 class CategoryShortlistTests(unittest.TestCase):
+    def test_us_electronics_requires_three_board_pack_and_published_delivery(self):
+        from oshpark_shipping import PRODUCT, PROJECT, SHIPPING
+
+        base = {"sourceName": "OSH Park", "recordUrl": PRODUCT, "recordLocator": PROJECT, "sku": PROJECT, "quantity": 1,
+                "packQuantity": 3, "unit": "USD per set of 3", "checkedAt": "2026-12-08T12:00:00+00:00", "currency": "USD"}
+        ask = {**base, "priceRole": "merchant-retail-ask", "status": "sourced", "value": "USD 2.50", "amount": "2.50"}
+        freight = {**base, "recordUrl": SHIPPING, "priceRole": "exact-international-freight", "value": "USD 0.00"}
+        subtotal = {**base, "priceRole": "merchant-price-and-international-delivery", "value": "USD 2.50", "amount": "2.50"}
+        request = {"query": "Recommend electronics under USD 3 per piece", "direction": "US_CN"}
+        with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "0"}), patch("oshpark_shipping.observations", return_value=([ask, freight, subtotal], [])) as read:
+            report = analyze(request)
+            lead = candidate_rows(report)[report["categoryShortlist"]["recommendedIndex"]]
+            self.assertEqual(lead["observedPrice"]["value"], "USD 2.50 per set of 3 bare boards")
+            self.assertNotIn("deliveredCost", lead)
+            self.assertIn("matching single-piece offer", report["categoryShortlist"]["guidance"])
+            self.assertIn(SHIPPING, [s["url"] for s in report["sources"]])
+            read.return_value = ([ask, freight], [])
+            self.assertNotIn(PROJECT, [r.get("sku") for r in candidate_rows(analyze(request))])
+
+    def test_multiple_departments_and_explicit_product_subtypes(self):
+        result = analyze({"query": "Please compare kitchen and pet supplies", "direction": "CN_US"})
+        self.assertEqual([r["name"] for r in candidate_rows(result)], ["Measuring Spoons", "Pet Bowl Mats"])
+        self.assertNotIn("BEELLE", result["answer"])
+        result = analyze({"query": "Recommend cookware", "direction": "CN_US"})
+        self.assertGreater(len(candidate_rows(result)), 1)
+        self.assertTrue(all(r["recordLocator"].startswith("hg-11-2-3-") for r in candidate_rows(result)))
+        for question in ("Recommend OXO cookware", "How much would it cost to import cookware?", "cookware",
+                         "What is the best-selling cookware on JD today?", "Please compare kitchen and Pfizer"):
+            self.assertIsNone(category_for(question), question)
+
+    @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
+    def test_unit_price_ceiling_is_separate_from_budget_and_under_is_strict(self, _):
+        result = analyze({"query": "Recommend backpacks under USD 16 each with a budget of USD 60", "direction": "CN_US"})
+        self.assertEqual(result["investmentContext"]["fields"]["budget"]["amount"], "60")
+        self.assertEqual(result["categoryShortlist"]["unitPriceCap"]["amount"], "16")
+        index = result["categoryShortlist"]["recommendedIndex"]
+        self.assertEqual(result["productCandidates"][index]["sku"], "B-440-GRY")
+        for phrase, unavailable in (("under USD 15 each", True), ("at most USD 15 per piece", False)):
+            result = analyze({"query": "Recommend backpacks " + phrase, "direction": "CN_US"})
+            self.assertEqual(result["categoryShortlist"]["overBudget"], unavailable)
+            self.assertNotIn("budget", result["investmentContext"]["fields"])
+
+    @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
+    def test_cheapest_rechecks_observed_offers_and_preserves_budget(self, _):
+        prior = analyze({"query": "Recommend backpacks, budget USD 10", "direction": "CN_US"})
+        current = analyze({"query": "Which of these is cheapest?", "direction": "CN_US"}, prior)
+        self.assertIn("Lowest of 2", current["categoryShortlist"]["guidance"])
+        self.assertEqual(current["productCandidates"][current["categoryShortlist"]["recommendedIndex"]]["sku"], "B-440-GRY")
+        self.assertTrue(current["categoryShortlist"]["overBudget"])
+        self.assertIsNone(analyze({"query": "Which of these is cheapest?", "direction": "US_CN"}, prior))
+
+    @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
+    def test_weekly_change_requires_same_record_and_preserves_both_operands(self, _):
+        with patch("category_shortlist.now", return_value="2026-12-01T08:00:00+00:00"):
+            prior = analyze({"query": "Recommend backpacks", "direction": "CN_US"})
+        earlier = prior["productCandidates"][0]["observedPrice"]
+        earlier.update(amount="21", value="USD 21.00")
+        other = prior["productCandidates"][1]["observedPrice"]
+        other["variant"] = "different variant"
+        question = {"query": "How have prices changed since last week?", "direction": "CN_US"}
+        with patch("category_shortlist.now", return_value="2026-12-08T09:00:00+00:00"):
+            current = analyze(question, prior)
+            self.assertIn("fell by USD 3.00", current["categoryShortlist"]["guidance"])
+            rows = current["sections"][0]["items"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual([r["observationDate"] for r in rows[0]["calculationInputs"]], ["2026-12-01", "2026-12-08"])
+            missing = deepcopy(prior)
+            missing["productCandidates"][0]["observedPrice"]["observationDate"] = "2026-11-30"
+            current = analyze(question, missing)
+            self.assertEqual(current["sections"], [])
+            self.assertIn("do not supply a comparable pair", current["categoryShortlist"]["guidance"])
+
     def test_bags_have_named_choices_and_dated_single_piece_source_asks(self):
         with patch("category_shortlist.now", return_value="2026-12-14T09:00:00+00:00"), patch(
                 "beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices):

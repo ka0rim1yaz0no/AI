@@ -22,7 +22,7 @@ import duties, taxes, or customs charges levied by your country. Those charges a
 
 def listing(model="B-171", price="26", sku="B-171-WHT", colour="White", currency="USD", physical=None):
     titles = {"B-171": "Canvas Braided Chain Tote Bag", "B-455": "Lightweight Travel Commuter Laptop Bag",
-              "B-76": "Woven Bento Box Bag"}
+              "B-76": "Woven Bento Box Bag", "B-402": "PU Leather Original Soft Crossbody Phone Bag — Minimalist Mini Bag for Women"}
     url = beelle._url(model)
     data = {"@context": "https://schema.org", "@graph": [{"@type": "Product", "sku": sku, "offers": {
         "@type": "Offer", "seller": {"name": "BEELLE"}, "url": url, "price": price, "priceCurrency": currency,
@@ -47,6 +47,7 @@ class BeelleOffersTest(unittest.TestCase):
         self.enterContext(patch.object(beelle, "pace"))
         self.enterContext(patch.object(beelle, "_POLICY_CACHE", {}))
         self.enterContext(patch.object(beelle, "_PRODUCT_CACHE", {}))
+        self.enterContext(patch.object(beelle, "_CATALOG_CACHE", {}))
 
     def sale(self, body, subject="B-171-WHT", variant=None, *, shipping=SHIPPING, terms=TERMS):
         with (patch.object(beelle, "_POLICY_CACHE", {}), patch.object(beelle, "_PRODUCT_CACHE", {}),
@@ -102,6 +103,55 @@ class BeelleOffersTest(unittest.TestCase):
         self.assertEqual((packing["productWeightGrams"], packing["packedWeightGrams"]), (340, 500))
         inconsistent = self.sale(listing(physical="<dt>Weight</dt><dd>340 g</dd><dt>Gross Weight</dt><dd>50 g</dd>"))
         self.assertNotIn("packedWeightGrams", inconsistent["rows"][-1])
+
+    def test_new_exact_sku_and_public_product_url_do_not_need_a_hardcoded_entry(self):
+        subject = "BEELLE B-402-WHT"
+        self.assertTrue(beelle.eligible_beelle_subject(subject, "CN_US"))
+        self.assertFalse(beelle.eligible_beelle_subject("B-402-WHT", "CN_US"))
+        body = listing("B-402", "4", "B-402-WHT", "White")
+        for alias in (subject, beelle.ORIGIN + "/products/beelle-b-402/"):
+            result = self.sale(body, subject=alias)
+            self.assertEqual((result["rows"][0]["sku"], result["rows"][0]["amount"]), ("B-402-WHT", "4.00"))
+        self.assertFalse(self.sale(body, subject="BEELLE B-403")["rows"])
+        self.assertTrue(beelle.eligible_beelle_subject(beelle.ORIGIN + "/products/beelle-lx-20261208-ae-347/", "CN_US"))
+
+    def test_conflicting_material_labels_are_cited_beside_the_live_price(self):
+        page = listing("B-402", "4", "B-402-WHT", "White", physical="<dt>Material</dt><dd>PU leather</dd>")
+        page = page.replace("PU Leather Original", "Oxford Fabric")
+        row = self.sale(page, subject="BEELLE B-402-WHT")["rows"][0]
+        self.assertIn("Oxford Fabric", row["materialConflict"]["conditions"])
+        self.assertIn("PU leather", row["materialConflict"]["conditions"])
+        self.assertIn("Confirm the outer material", row["conditions"])
+
+    def test_native_collection_resolves_only_exact_branded_named_product(self):
+        subject = "BEELLE PU Leather Original Soft Crossbody Phone Bag"
+        title = "PU Leather Original Soft Crossbody Phone Bag — Minimalist Mini Bag for Women"
+        page = (f'<title>Phone Bags</title><main><h1>Phone Bags</h1><a href="{beelle._url("B-402")}">{title}</a>'
+                f'<a href="https://example.com/fake/">{title}</a></main>')
+        body = listing("B-402", "4", "B-402-IVR", "Black")
+        with patch.object(beelle, "read_public", side_effect=[("r", ROBOTS), ("s", SHIPPING), ("t", TERMS),
+                                                              ("collection", page), ("product", body)]) as read:
+            exact = beelle.lookup_beelle_offer(subject, "CN_US", as_of=STAMP)
+            near = beelle.lookup_beelle_offer(subject + " with Metal Chain", "CN_US", as_of=STAMP)
+        self.assertEqual(exact["rows"][0]["amount"], "4.00")
+        self.assertFalse(exact["rows"][0]["purchaseVariantVerified"])
+        self.assertTrue(exact["attempts"][-2]["url"].endswith("/products/?collection=phone-bags"))
+        self.assertFalse(near["rows"])
+        self.assertEqual(read.call_count, 5)
+
+    def test_ambiguous_collection_or_unpurchasable_lx_listing_has_no_price(self):
+        subject = "BEELLE Woven Bento Box Crossbody Bag"
+        name = "Woven Bento Box Crossbody Bag"
+        page = (f'<title>Crossbody Bags</title><main><a href="{beelle._url("B-402")}">{name}</a>'
+                f'<a href="{beelle._url("B-403")}">{name}</a></main>')
+        with patch.object(beelle, "read_public", side_effect=[("r", ROBOTS), ("s", SHIPPING), ("t", TERMS),
+                                                              ("collection", page)]) as read:
+            skipped = beelle.lookup_beelle_offer(subject, "CN_US", as_of=STAMP)
+        self.assertFalse(skipped["rows"])
+        self.assertEqual(read.call_count, 4)
+        unavailable = '<title>Accessories Gift Set</title><main><h1>Accessories Gift Set</h1><p>Price on request</p></main>'
+        link = beelle.ORIGIN + "/products/beelle-lx-20261208-ae-347/"
+        self.assertFalse(self.sale(unavailable, subject=link)["rows"])
 
     def test_batch_shares_policy_reads_and_keeps_individual_results(self):
         middle = listing(model="B-76", price="19", sku="B-76-IVR", colour="Burgundy")

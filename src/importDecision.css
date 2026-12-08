@@ -1,0 +1,137 @@
+.import-decision {
+  --decision-line: #ccdbd3;
+  --decision-border: #4d7965;
+  width: 100%;
+  max-width: 49rem;
+  margin: .85rem 0 1.25rem;
+  border: 1px solid var(--decision-line);
+  border-inline-start: 3px solid var(--decision-border);
+  border-radius: 0 10px 10px 0;
+  background: #fff;
+  color: #20372d;
+  overflow-wrap: anywhere;
+}
+.import-decision:is([data-status='modeled-loss'], [data-status='over-cost-limit']) {
+  --decision-border: #9c592e;
+}
+.import-decision-header {
+  padding: .82rem clamp(.8rem, 2.7vw, 1.2rem);
+  background: #eef4ef;
+  border-radius: 0 9px 0 0;
+}
+.import-decision .import-decision-title {
+  margin: 0 0 .28rem;
+  color: #38594b;
+  font-size: .76rem;
+  font-weight: 760;
+}
+.import-decision .import-decision-header p {
+  margin: 0;
+  max-width: 66ch;
+  font-size: clamp(.96rem, 2.6vw, 1.2rem);
+  line-height: 1.36;
+  font-weight: 760;
+  letter-spacing: -.02em;
+}
+.import-decision-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  margin: 0;
+  padding: .15rem clamp(.8rem, 2.7vw, 1.2rem);
+  list-style: none;
+  column-gap: 1rem;
+}
+.import-decision-figures > li {
+  min-width: 0;
+  padding: .65rem 0;
+}
+.import-decision-figures > li:has(> .ec-evidence-panel[open]) { grid-column: 1 / -1; }
+.import-decision-figures .import-decision-figure-label {
+  color: #4b6257;
+  margin: 0 0 .15rem;
+  font-size: .75rem;
+  font-weight: 670;
+}
+.import-decision-figures > li > strong {
+  display: block;
+  font-size: clamp(1.05rem, 2vw, 1.3rem);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.028em;
+}
+.import-decision-figures .ec-evidence-panel { margin: .3rem 0 0; }
+.import-decision-figures .ec-evidence-panel > summary {
+  color: #245e47;
+  font-size: .72rem;
+}
+.import-decision-next {
+  margin: 0;
+  padding: .65rem clamp(.8rem, 2.7vw, 1.2rem);
+  border-top: 1px solid var(--decision-line);
+  color: #3e554b;
+  font-size: .8rem;
+  line-height: 1.5;
+}
+.import-decision-next b {
+  display: block;
+  margin-bottom: .1rem;
+  color: #2c483b;
+}
+.import-decision-checks, .import-decision-scenario {
+  padding: 0 clamp(.8rem, 2.7vw, 1.2rem);
+  border-top: 1px solid var(--decision-line);
+}
+.import-decision :is(.import-decision-checks, .import-decision-scenario) > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  min-height: 44px;
+  cursor: pointer;
+  color: #275c46;
+  font-size: .78rem;
+  font-weight: 750;
+}
+.import-decision :is(.import-decision-checks, .import-decision-scenario) > summary::-webkit-details-marker {
+  display: none;
+}
+.import-decision details[open] > summary > svg { rotate: 180deg; }
+.import-decision-checks dl {
+  margin: 0 0 .75rem;
+  display: grid;
+  gap: .55rem;
+  font-size: .77rem;
+}
+.import-decision-checks dt { font-weight: 760; }
+.import-decision-checks dd { margin: .05rem 0 0; color: #4b6257; }
+.import-decision-form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .65rem;
+  margin: .12rem 0 .9rem;
+}
+.import-decision-form > div { flex: 1 1 10rem; }
+.import-decision-form label {
+  display: block;
+  color: #314f41;
+  font-size: .75rem;
+  font-weight: 720;
+  margin: 0 0 .24rem;
+}
+.import-decision-form small { color: #587066; font-size: .73rem; font-weight: 560; }
+.import-decision-form input {
+  min-height: 44px;
+  width: 100%;
+  color: #20372d;
+  font: inherit;
+  padding: .5rem .65rem;
+  border: 1px solid #aec4b7;
+  border-radius: 6px;
+  background: #fcfefc;
+}
+.import-decision-form .chat-action { min-height: 44px; }
+.import-decision :is(summary, button, input, a):focus-visible {
+  outline: 2px solid #306a53;
+  outline-offset: 2px;
+}

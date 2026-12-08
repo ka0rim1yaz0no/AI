@@ -84,6 +84,14 @@ SCENARIO_PROFIT=re.compile(
     r"|what about (?:the |my )?(?:profit|margin)|how much (?:could|would|will) (?:i|we) (?:make|earn)"
     r"|how (?:much|many) (?:profits?|money) (?:(?:can|could|would|will|do) (?:i|we)|(?:i|we) (?:can|could|would|will)) (?:get|make|earn|expect)"
     r"|(?:what(?:'s| is)|how much is) (?:the )?profit (?:then|now)|(?:那|这单|这笔订单).{0,15}(?:赚多少|利润多少))",re.I)
+DECISION_FOLLOWUP = re.compile(
+    r"^(?:(?:so|and|then)[, ]+)?(?:"
+    r"is (?:it|this|that|(?:this|that) (?:product|item|order)) worth (?:it|buying|ordering|importing|reselling|investing in)"
+    r"|should (?:i|we) (?:buy|order|import|resell|invest in) (?:it|(?:this|that) (?:product|item))"
+    r"|(?:can|could|would) (?:i|we) make money (?:on|from|with) (?:it|(?:this|that) (?:product|item))"
+    r"|what (?:resale |selling )?price (?:would|do|should) (?:i|we) need to break[ -]even"
+    r"|what(?:'s| is) the (?:most|maximum) (?:i|we) can (?:spend|pay) (?:on|for) (?:freight|shipping|it|this order))\b"
+    r"|^这(?:个|款)(?:商品|产品)?值得(?:进口|投资|买)吗[？?。]?$", re.I)
 PRODUCT_FIELD=re.compile(r"^\s*(?:product(?: name)?|item(?: name)?|model|sku|商品(?:名称)?|产品(?:名称)?|型号)\s*[:：=]\s*([^\r\n;；]+)",re.I|re.M)
 PRODUCT_LEAD=re.compile(r"^(?:(?:the|my|this) (?:product|item)(?: name)? (?:is|will be)|(?:it|this) (?:is|will be)|it's|here(?:'s| is)(?:(?: the| my) (?:name|product|item))?[: ,]*|i(?:'m| am) (?:thinking of|considering)|(?:let's|lets) (?:do|try|start with)|(?:the )?label (?:says|shows)|(?:我想做|产品是|商品是|就是|这款是))\s*",re.I)
 NO_PRODUCT=re.compile(
@@ -129,7 +137,7 @@ def requested_names(query):
 
 
 def refers_to_estimate(query):
-    return bool((COST_INTENT.search(query) or COST_QUESTION.search(query)) and
+    return bool(DECISION_FOLLOWUP.search(query.replace("’", "'")) or (COST_INTENT.search(query) or COST_QUESTION.search(query)) and
                 (selection_index(query) is not None or REFER.search(query) or re.search(r"\b(?:import|export|sell|resell) (?:it|them)\b|"
                                                  r"\b(?:price|cost|profit|margin) (?:of|on|for) (?:it|them)\b",query,re.I)))
 
@@ -632,7 +640,8 @@ def analyze(payload,previous=None):
         recommended=shortlist.get("recommendedIndex",0)
         if type(recommended) is int and 0<=recommended<len(candidates):
             index=recommended+1
-    profit_followup=(active or candidates) and SCENARIO_PROFIT.search(q.replace("’","'")) and not REQUEST_LESSON.search(q)
+    plain_query=q.replace("’","'")
+    profit_followup=(active or candidates) and (SCENARIO_PROFIT.search(plain_query) or DECISION_FOLLOWUP.search(plain_query)) and not REQUEST_LESSON.search(q)
     asks=bool(cost_ask or named_products or use_recommendation or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
     category_rank=((previous or {}).get("marketplace") or {}).get("categoryRanking")
     if choice and (len(candidates)>1 and not category_rank or re.search(r"\b(?:product|item|option)\b|^(?:choose|select|pick|go with)\b",choice[0],re.I)):

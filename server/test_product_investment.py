@@ -65,6 +65,22 @@ class ProductInvestment(unittest.TestCase):
         self.assertNotIn("freight",updated["economicInputs"])
         self.assertIn("Requote the shipment for 4 units",updated["answer"])
 
+    def test_resale_scenario_and_plain_decision_questions_keep_the_selected_product(self):
+        selected = ask("Adafruit 4313 display")
+        scenario = ask("Estimate import cost and profit for this product. Selling price USD 35.00; target margin 30.0%.", selected)
+        self.assertEqual(scenario["productOverview"]["name"], "Adafruit 4313 display")
+        self.assertEqual(scenario["economicInputs"]["sellingPrice"], 35)
+        self.assertEqual(scenario["investmentContext"]["fields"]["target"]["amount"], "30.0")
+        for query in ("Is it worth importing?", "Should I order it?", "Can I make money from it?",
+                      "What price would I need to break even?", "What's the most I can spend on freight?"):
+            with self.subTest(query=query):
+                reply = ask(query, scenario)
+                self.assertEqual(reply["productOverview"]["name"], "Adafruit 4313 display")
+                self.assertEqual(reply["economicInputs"]["sellingPrice"], 35)
+                self.assertEqual(reply["investmentContext"]["goal"], "profit")
+                self.assertFalse(any(row["label"] == "Projected order contribution"
+                                     for group in reply["sections"] for row in group["items"]))
+
     def test_explicit_or_quote_quantity_constraints_take_precedence_over_default(self):
         first=ask("Adafruit 4313 display")
         for quantity in ("Quantity: 0","Quantity: -2","Quantity: 1.5","Quantity: 3 to 5"):

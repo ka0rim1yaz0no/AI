@@ -3,6 +3,7 @@ import WebsiteEvidence from './WebsiteEvidence'
 import { EvidencePanel, chinaCheckTime, verifiedURL } from './EvidencePanel'
 import SourceQuality from './SourceQuality'
 import ProductDataTable from './ProductDataTable'
+import ImportDecision from './ImportDecision'
 import OfferComparison from './OfferComparison'
 import PlatformCoverage from './PlatformCoverage'
 
@@ -66,10 +67,12 @@ function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
   const priceSource = verifiedURL(observation?.recordUrl || observation?.sourceUrl) || listing
   const price = priceSource && (textValue(observation?.value) || textValue(observation))
   const date = textValue(observation?.observationDate || observation?.checkedAt).slice(0,10)
-  const priceLabel = observation?.priceRole === 'merchant-retail-ask' ? 'Seller’s one-piece asking price' : 'Observed price'
+  const perSet = Number(observation?.packQuantity || candidate.packQuantity) > 1
+  const priceLabel = observation?.priceRole === 'merchant-retail-ask' && !perSet ? 'Seller’s one-piece asking price' : 'Seller’s published price'
   const dispatch = candidate.dispatchTerms
   const dispatchSource = verifiedURL(dispatch?.recordUrl)
   const delivered = candidate.deliveredCost
+  const beforeDuty = candidate.beforeDutySubtotal
   const shipping = candidate.internationalDelivery
   const availability = observation?.availabilityStatus === 'reported-available'
   const minimum = textValue(candidate.minimumOrder?.value)
@@ -86,6 +89,10 @@ function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
       <p><b>{delivered.value}</b> delivered to {textValue(delivered.destinationRegion)}
         {shipping?.value && <> · {shipping.value} international shipping</>} · Import charges included</p>
       <EvidencePanel item={delivered}/>
+    </div>}
+    {!delivered && beforeDuty?.value && verifiedURL(beforeDuty.recordUrl) && <div className="product-shortlist-note">
+      <p><b>{beforeDuty.value}</b> for goods and published shipping. Import charges are separate.</p>
+      <EvidencePanel item={beforeDuty}/>
     </div>}
     {(availability || minimum || dispatchSource) && <p className="product-shortlist-note">
       {[availability && (observation.purchaseVariantVerified ? 'Seller reports in stock' : 'Seller reports model in stock'),
@@ -120,12 +127,14 @@ export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
   const ItemHeading = standalone ? 'h2' : 'h3'
   const guidance = textValue(report.categoryShortlist.guidance)
   const overBudget = report.categoryShortlist.overBudget
+  const multipleCategories = textValue(report.categoryShortlist.category).includes(' + ')
+  const comparisons = report.sections?.find(section=>section.title === 'Seven-day seller asking price comparison')?.items || []
   return <section className="product-shortlist" aria-label={overBudget ? 'Closest priced option' : 'Product recommendation'}>
     <article className="product-shortlist-lead">
       <ShortlistProduct entry={lead} Heading={Heading} onEstimate={onEstimate} busy={busy} featured/>
       {guidance && <Answer value={guidance}/>}
     </article>
-    {alternatives.length > 0 && <details className="product-shortlist-alternatives">
+    {alternatives.length > 0 && <details className="product-shortlist-alternatives" open={multipleCategories || undefined}>
       <summary>Other products to compare <ChevronDown size={15} aria-hidden="true"/></summary>
       <ul className="product-shortlist-list">
         {alternatives.map(entry=><li key={entry.index}>
@@ -133,6 +142,9 @@ export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
         </li>)}
       </ul>
     </details>}
+    {comparisons.length > 0 && <div className="product-shortlist-note">
+      {comparisons.map(row=><EvidencePanel key={row.label} item={row} label={`View price history evidence for ${row.variant || row.label}`}/>)}
+    </div>}
   </section>
 }
 
@@ -353,7 +365,7 @@ function ResearchActions({turn,onReport,onEvidence,onRecheck,busy}) {
     <Sources items={result.sources}/>
   </div>
 }
-export default function Conversation({turns,queue,onReport,onRetry,onEvidence,onScanMore,onRecheck,onEstimate,onCategory,onChinaProducts,busy}) {
+export default function Conversation({turns,queue,onReport,onRetry,onEvidence,onScanMore,onRecheck,onEstimate,onScenario,onCategory,onChinaProducts,busy}) {
   return <section className="conversation" aria-label="Conversation"><h1>Analyst chat</h1>
     {turns.map(turn=>{
       const overview = turn.result && selectedProductOverview(turn.result)
@@ -364,6 +376,7 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
       <div className="assistant-message"><img className="chat-avatar" src="/AISSISTLY.svg" alt=""/><div className="answer-body"><strong className="speaker">AI/SSISTLY</strong>
         {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.categoryShortlist?<ProductShortlist report={turn.result} busy={busy} onEstimate={onEstimate && (number=>onEstimate(turn,number))}/>:showProductData?<>
           <ProductIntro overview={overview} direction={turn.result.direction || turn.direction}/>
+          <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>
           <ProductDataTable report={turn.result}/>
           <details className="product-data-details"><summary>Analysis details and source checks</summary>
             <SavedAnswer report={turn.result}/>

@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import WebsiteEvidence from './WebsiteEvidence'
 import SourceQuality from './SourceQuality'
 import ProductDataTable from './ProductDataTable'
+import ImportDecision from './ImportDecision'
 import {legacyCategoryPlaceholder, ProductShortlist, ProductSourceLink, selectedProductOverview} from './Conversation'
 import OfferComparison from './OfferComparison'
 import SupplierRequest from './SupplierRequest'
@@ -183,6 +184,7 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
   </article>;
   const econ=economicsOf(report,direction), inputs=activeInputs(report,direction), decision=assess(report,direction);
   const overview=selectedProductOverview(report);
+  const hasImportDecision=Boolean(overview && report.importDecision && !report.economics);
   const results=calculate(inputs);
   const sections=report.sections?.length?report.sections:emptySections, sources=report.sources || [];
   function apply(key,original,draft,binding,numeric) {
@@ -205,12 +207,13 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     <header className="ec-head"><div><div className="ec-imprint">AI/SSISTLY <span>Product report</span></div><h1>{overview?.name || report.title || 'Product report'}</h1>{overview ? <>{overview.assessment && <p>{overview.assessment}</p>}<ProductSourceLink overview={overview}/></> : <p>{report.description || 'Trade research and order economics'}</p>}</div>
       <div className="ec-actions">{onSave && <button className="ec-primary" onClick={()=>onSave(report)}><Save size={16}/>Save report</button>}{onRefresh && <button onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}<button aria-label="Download report JSON" title="Download report JSON" onClick={()=>exportReport(report,decision)}><Download size={16}/></button></div></header>
     <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
+    {hasImportDecision && <ImportDecision report={report} standalone/>}
     {overview && <ProductDataTable report={report}/>}
     {report.websiteScan && <section className="ec-panel"><h2>{report.websiteScan.language==='zh'?'网站商品分析':'Website findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p><WebsiteEvidence report={report} coverageOnly/></section>}
     {report.chinaTrend && <section className="ec-panel"><h2>Product ranking</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p></section>}
     <SourceQuality report={report}/>
     {report.marketplace && report.answer && <section className="ec-panel marketplace-findings"><h2>{report.marketplace.language==='zh'?'市场研究结果':'Marketplace findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p></section>}
-    <section className="ec-decision"><div className="ec-decision-title"><ShieldCheck size={20}/><span>Decision summary</span></div><h2>{decision.verdict}</h2><p>{decision.reason}</p><dl><div><dt>Biggest risk</dt><dd>{decision.risk}</dd></div><div><dt>Next fact to verify</dt><dd>{decision.next}</dd></div></dl></section>
+    {!hasImportDecision && <section className="ec-decision"><div className="ec-decision-title"><ShieldCheck size={20}/><span>Decision summary</span></div><h2>{decision.verdict}</h2><p>{decision.reason}</p><dl><div><dt>Biggest risk</dt><dd>{decision.risk}</dd></div><div><dt>Next fact to verify</dt><dd>{decision.next}</dd></div></dl></section>}
     {results.maxFreight!==null && <section className="ec-panel"><h3>Maximum freight at target margin</h3><p>{results.maxFreight<0?'The target margin is missed even with zero freight.':`${currencyText(results.maxFreight,inputs.currency)} per shipment at a ${results.target}% target margin.`}</p><FigureEvidence name="Maximum freight at target margin" report={report} direction={direction}/></section>}
     <Conflicts report={report} direction={direction} onChange={onChange}/>
     <Findings report={report} inputs={inputs}/>

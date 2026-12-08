@@ -280,6 +280,11 @@ def worker():
             if result.get("kind") != "general":
                 previous_evidence(job["owner"], result, job.get("chatId"))
                 result = annotate_report(result)
+                if result.get("productOverview"):
+                    from import_decision import build_import_decision
+
+                    if decision := build_import_decision(result):
+                        result["importDecision"] = decision
             finish_job(job, result)
         except Exception:
             logging.exception("Research worker interrupted")
