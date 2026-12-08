@@ -21,12 +21,13 @@ COMPARISON = "marketplace-comparable-sale"
 SALE_WINDOW_DAYS = 90
 CHECKED_AT = "2026-12-08T15:59:14+00:00"
 MOTOR_CHECKED_AT = "2026-12-08T16:04:29+00:00"
+RIGOL_CHECKED_AT = "2026-12-08T17:19:58+00:00"
 POLICY = "https://www.ebay.com/help/selling/selling-tools/terapeak-research-and-SEO?id=4853"
 
 
 def sale(item, observed, amount, variant, brand, mpn, seller_location, category, aliases, *,
          identity_url=None, gtin=None, category_id=None, context="", context_url=None,
-         packaged_weight_lb=None, package_record=None, checked_at=CHECKED_AT):
+         packaged_weight_lb=None, package_record=None, checked_at=CHECKED_AT, condition="new"):
     url = "https://www.ebay.com/itm/" + item
     identity_inputs = [{"label": "Catalog variant", "value": f"{variant} · {mpn}", "recordUrl": identity_url,
                         "recordLocator": f"Product catalog · {mpn}", "checkedAt": checked_at,
@@ -38,7 +39,7 @@ def sale(item, observed, amount, variant, brand, mpn, seller_location, category,
                                 "conditions": "Catalog retail-box weight, excluding any additional outbound packing.",
                                 **(package_record or {})})
     terms = (f"Manually reviewed sold item price from a U.S. listing in {seller_location}. "
-             "The price is for one new retail unit. Buyer postcode, actual delivery charge, checkout tax, "
+             f"The price is for one {condition} unit. Buyer postcode, actual delivery charge, checkout tax, "
              "merchant selling fees and post-sale refunds are outside the public price record.")
     if context:
         terms += " " + context
@@ -49,7 +50,7 @@ def sale(item, observed, amount, variant, brand, mpn, seller_location, category,
     return {
         "label": "eBay US · completed sale item price", "value": f"USD {Decimal(amount):,.2f}",
         "amount": amount, "currency": "USD", "country": "US", "market": "eBay US · U.S.-located listing",
-        "marketplace": MARKETPLACE, "transactionId": item, "condition": "new", "quantity": 1,
+        "marketplace": MARKETPLACE, "transactionId": item, "condition": condition, "quantity": 1,
         "packQuantity": 1, "unit": "USD per retail unit", "variant": variant, "brand": brand, "mpn": mpn,
         "status": "sourced", "priceRole": ROLE, "saleState": "completed", "saleMarketType": "consumer-resale",
         "priceBasis": "item-only", "recordLocator": f"Item {item} · Sold price and date · Item specifics",
@@ -112,6 +113,27 @@ REVIEWED = (
      "calculationInputs":[{"label":"Original eBay listing photo", "value":"Six tips and a stand shown",
                            "recordUrl":"https://i.ebayimg.com/images/g/cAMAAeSwO5do~ana/s-l1600.webp", "recordLocator":"Item 406322391866 · first gallery photo",
                            "sourceName":"eBay", "checkedAt":"2026-12-08T16:43:00+00:00", "status":"sourced"}]},
+    {**sale("178564848266", "2026-11-19", "273.06", "Rigol DS1054Z 50 MHz four-channel oscilloscope (used)",
+            "Rigol", "DS1054Z", "Morristown, Tennessee", "Electronic test equipment",
+            ("Rigol DS1054Z", "Rigol DS1054Z oscilloscope", "Rigol DS1054Z digital oscilloscope",
+             "Rigol DS1054Z 50 MHz oscilloscope", "Rigol DS1054Z Digital Oscilloscope 50 MHz DSO 4 Channels G1N"),
+            checked_at=RIGOL_CHECKED_AT, condition="used"),
+     "bundleKey": "ds1054z-used-with-probe-leads-and-power-cable",
+     "conditions": ("The original listing records one used Rigol DS1054Z sold at 12:04:59 p.m. Pacific time. "
+                    "The seller's photos show the labeled scope, probe leads, a power cable and foam packing. "
+                    "The seller lists the unit as-is and the exact parcel dimensions and weight are unpublished. "
+                    "The archived listing shows free buyer delivery to 97201. The final checkout and seller's postage are private. "
+                    "The seller's Brand field says 3M, while the photographed faceplate and listing title identify Rigol DS1054Z."),
+     "calculationInputs": [
+         {"label": "Original used unit and accessories", "value": "Rigol DS1054Z, probe leads, cable and foam inserts",
+          "recordUrl": "https://www.ebay.com/itm/178564848266", "recordLocator": "See original listing · gallery photos 3, 5 and 6",
+          "sourceName": "eBay", "checkedAt": RIGOL_CHECKED_AT, "status": "sourced"},
+         {"label": "Manufacturer's packaged weight reference", "value": "3.8 kg ± 0.5 kg",
+          "recordUrl": "https://assets.testequity.com/te1/Documents/pdf/rigol/Rigol-DS1054Z-Specification.pdf#page=8",
+          "recordLocator": "RIGOL MSO1000Z/DS1000Z User’s Guide · Chapter 18 · Weight with package",
+          "sourceName": "RIGOL", "checkedAt": RIGOL_CHECKED_AT, "unit": "kg",
+          "conditions": "Manufacturer package reference. The parcel used in the completed sale can differ.", "status": "sourced"},
+     ]},
 )
 
 
@@ -141,13 +163,20 @@ def exact_match(product, row, *, match_code=True):
         return False
     raw_name = str(product.get("name") or "").strip()
     text_name = identity(raw_name)
-    if re.search(r"\b(?:used|refurbished|open box|pre owned|like new|not new)\b", text_name):
+    if re.search(r"\b(?:refurbished|open box|like new|not new|for parts)\b", text_name):
+        return False
+    used = r"(?:used|pre owned)"
+    if re.search(rf"\b{used}\b", text_name):
+        if row.get("condition") != "used":
+            return False
+        text_name = re.sub(rf"^{used}\s+|\s+{used}$", "", text_name)
+    if row.get("condition") == "used" and re.search(r"^(?:brand )?new\b|\b(?:new|sealed)$", text_name):
         return False
     if any(ebay_item_url(link) == row["recordUrl"] for link in
            (raw_name, product.get("productUrl"), product.get("url"))):
         return True
     name = text_name.removeprefix("brand new ").removeprefix("new ")
-    names = {identity(label) for label in (row["variant"], *row["_aliases"])}
+    names = {re.sub(rf"\s+{used}$", "", identity(label)) for label in (row["variant"], *row["_aliases"])}
     if match_code:
         names.update(identity(row[key]) for key in ("mpn", "gtin") if row.get(key))
     if re.fullmatch(r"[0-9]+", name) and name != row.get("gtin"):

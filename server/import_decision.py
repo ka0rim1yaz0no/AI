@@ -7,7 +7,7 @@ from automatic_economics import (
 )
 from delivered_offers import BEFORE_DUTIES, DELIVERED, ROUTES, cash, current_offer, fresh
 from resale_economics import (
-    BENCHMARK_CEILING, BENCHMARK_NET, BENCHMARK_RESALE_FLOOR, COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time,
+    AUCTION_PRICE_BASIS, BENCHMARK_CEILING, BENCHMARK_NET, BENCHMARK_RESALE_FLOOR, COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time,
     usable_completed_sale,
 )
 from site_products import amount_key, boundary
@@ -225,14 +225,18 @@ def build_import_decision(report):
                             [net])
         if scenario_net and landed:
             asking = scenario_net.get("marketBasis") == "matching U.S. asking price"
+            auction = scenario_net.get("marketBasis") == AUCTION_PRICE_BASIS
             channel_name = scenario_net.get("marketplaceName")
-            headline = (f"One-unit resale modeled from a matching {channel_name} sale." if channel_name else
+            headline = ("One-unit eBay resale modeled at the same-model auction hammer price." if auction else
+                        f"One-unit resale modeled from a matching {channel_name} sale." if channel_name else
                         "One-unit resale modeled at a matching U.S. asking price." if asking else
                         "One-unit resale modeled from a matching completed sale.")
+            scope = ("The auction price is a resale benchmark. The example applies eBay fees and modeled US postage." if auction else
+                     "Assumes the item sells at the asking price and applies published selling fees and postage." if asking else
+                     "Uses the completed item price and published selling fees and postage.")
             return decision(outcome(calculated_amount(scenario_net)), headline,
                             "Check the packed weight, listing plan and delivery address for your order.",
-                            (checkpoint("scope", "Modeled sale", ("Assumes the item sells at the asking price and applies published selling fees and postage."
-                                                                   if asking else "Uses the completed item price and published selling fees and postage.")),),
+                            (checkpoint("scope", "Modeled sale", scope),),
                             [landed, scenario_net])
         if spread and landed:
             return decision("pending", "A comparable sale establishes the item-price spread.",

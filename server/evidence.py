@@ -351,4 +351,6 @@ def annotate_report(report, *, as_of=None):
                                "recordCount":sum(counts.values()),"excludedInputs":withheld}
     from offer_comparison import attach_live_comparison
     attach_live_comparison(report, as_of)
+    from competitor_analysis import attach_competitor_analysis
+    attach_competitor_analysis(report)
     return report

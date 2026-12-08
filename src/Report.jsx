@@ -5,6 +5,7 @@ import ProductDataTable from './ProductDataTable'
 import ImportDecision from './ImportDecision'
 import {legacyCategoryPlaceholder, ProductShortlist, ProductSourceLink, selectedProductOverview} from './Conversation'
 import OfferComparison from './OfferComparison'
+import CompetitorAnalysis from './CompetitorAnalysis'
 import SupplierRequest from './SupplierRequest'
 import PlatformCoverage from './PlatformCoverage'
 import Opportunity from './Opportunity'
@@ -216,6 +217,7 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
     {hasImportDecision && <ImportDecision report={report} standalone/>}
     {overview && <ProductDataTable report={report}/>}
+    <CompetitorAnalysis analysis={report.competitorAnalysis} expanded={report.competitorRequested}/>
     {report.websiteScan && <section className="ec-panel"><h2>{report.websiteScan.language==='zh'?'网站商品分析':'Website findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p><WebsiteEvidence report={report} coverageOnly/></section>}
     {report.chinaTrend && <section className="ec-panel"><h2>Product ranking</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p></section>}
     <SourceQuality report={report}/>

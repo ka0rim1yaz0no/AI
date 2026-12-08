@@ -76,6 +76,24 @@ class CompletedSaleRecordsTests(unittest.TestCase):
         self.assertEqual((row["currency"], row["categoryId"], row["quantity"]), ("USD", "262324", 1))
         self.assertNotIn("soldCount", row)
 
+    def test_rigol_name_finds_the_used_us_sale_and_preserves_bundle_scope(self):
+        as_of = "2026-12-08T17:25:00Z"
+        name = "Rigol DS1054Z"
+        for prompt in (name, f"Used {name}", f"{name} pre-owned"):
+            row, = reviewed_completed_sales(prompt, "CN_US", as_of=as_of)["rows"]
+            self.assertEqual((row["transactionId"], row["amount"], row["observationDate"], row["condition"]),
+                             ("178564848266", "273.06", "2026-11-19", "used"))
+            self.assertEqual(row["bundleKey"], "ds1054z-used-with-probe-leads-and-power-cable")
+            self.assertNotIn("packagedWeightLb", row)
+            self.assertIn("3.8 kg", row["calculationInputs"][1]["value"])
+        for product in (
+            f"New {name}",
+            f"{name} for parts",
+            {"name": name, "condition": "new"},
+            {"name": name, "bundleKey": "body-only"},
+        ):
+            self.assertEqual(reviewed_completed_sales(product, "CN_US", as_of=as_of)["rows"], [])
+
     def test_evidence_is_isolated_between_requests(self):
         lookup = lambda: reviewed_completed_sales("F5020-B-X", "CN_US", as_of=AS_OF)["rows"][0]
         lookup()["calculationInputs"][0].clear()

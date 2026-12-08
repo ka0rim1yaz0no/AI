@@ -230,3 +230,29 @@ class ResaleEconomics(unittest.TestCase):
         pango = sale(marketplace="pangobooks-us", standardCopyConfirmed=True, variant="Example book")
         landed = {**cost(), "postalCode":"97201"}
         self.assertEqual(self.alternate(ebay, pango, landed)[BENCHMARK_FEE]["label"], "Modeled eBay selling fee")
+
+    def test_single_verified_auction_drives_only_an_explicit_ebay_scenario(self):
+        from tool_resale_records import TEKTRONIX_MODEL, reviewed_tool_records
+
+        check = "2026-12-08T17:30:00+00:00"
+        records = reviewed_tool_records(TEKTRONIX_MODEL, "CN_US", as_of=check)["rows"]
+        auction = next(row for row in records if row["priceRole"] == "auction-archive-hammer")
+        delivered = next(row for row in records if row["priceRole"] == "merchant-delivered-landed-cost")
+        fee = next(row for row in observations(check) if row.get("generalReference") and row.get("rateTiers"))
+        report = {"direction":"CN_US", "checkedAt":check, "economicInputs":{"quantity":1},
+                  "investmentContext":{"goal":"profit", "fields":{}}, "sections":[{"items":[auction, delivered, fee]}]}
+        postage = record("postage", "25.00", conditions="Eligible 15-pound Zone 1 parcel")
+        with patch("postal_rates.us_domestic_postage", return_value=postage):
+            add_public_resale_scenario(report)
+        actual = {row["priceRole"]:row for section in report["sections"][1:] for row in section["items"]}
+        net = actual[BENCHMARK_NET]
+        self.assertEqual(net["value"], "USD -483.44")
+        self.assertIn("GovDeals hammer price", net["label"])
+        self.assertIn("Buyer premium", net["conditions"])
+        self.assertEqual(net["recordUrl"], auction["recordUrl"])
+        self.assertNotIn(PROJECTED_NET, actual)
+        reference = {**auction,"priceRole":"auction-archive-price-reference"}
+        from resale_economics import auction_benchmark_pair
+        from site_products import boundary
+        for source in (reference, {**auction, "quantity": 2}, {**auction, "condition":"new"}):
+            self.assertIsNone(auction_benchmark_pair([source, delivered], boundary(check)))

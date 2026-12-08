@@ -15,6 +15,7 @@ BENCHMARK_CEILING = "benchmark-landed-cost-ceiling"
 BENCHMARK_NET = "benchmark-one-unit-net"
 BENCHMARK_RESALE_FLOOR = "benchmark-resale-floor-after-fees"
 ALTERNATE_PROCEEDS = "alternate-marketplace-net-proceeds"
+AUCTION_PRICE_BASIS = "government auction hammer price"
 SALE_WINDOW_DAYS = 90
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
 DELAWARE_TAX = "https://revenue.delaware.gov/business-tax-forms/exemption-certificates/"
@@ -370,6 +371,21 @@ def local_asking_pair(rows, as_of):
     return min(pairs, key=lambda pair: (amount_key(pair[0]["amount"]), amount_key(pair[1]["amount"])), default=None)
 
 
+def auction_benchmark_pair(rows, as_of):
+    """Use a checked single-unit auction as the price in a separate retail selling scenario."""
+    auctions = [sale for sale in rows if sale.get("priceRole") == "auction-archive-hammer"
+                and sale.get("singleAuctionUnitConfirmed") is True and sale.get("status") == "sourced"
+                and sale.get("country") == "US" and sale.get("currency") == "USD" and sale.get("condition")
+                and sale.get("sourceName") and sale.get("variant") and sale.get("conditions")
+                and type(sale.get("quantity")) is int and sale["quantity"] == 1 and sale.get("packQuantity") == 1
+                and usable_completed_sale(sale, as_of) and (amount := amount_key(sale.get("amount"))) and amount > 0]
+    pairs = [(sale, offer) for offer in available_delivered_orders(rows, "CN_US", as_of)
+             if offer.get("currency") == "USD" and applies_to_portland(offer) and offer.get("condition")
+             and type(offer.get("packQuantity")) is int and offer["packQuantity"] == 1
+             for sale in auctions if same_catalog_item(offer, sale)]
+    return max(pairs, key=lambda pair:pair_priority(pair, as_of), default=None)
+
+
 def alternate_fulfillment(as_of, marketplace, revenue):
     from marketplace_fee_sources import MANA_POOL, mana_pool_single_shipping, pango_buyer_paid_postage
     from postal_rates import us_domestic_nonmachinable_letter, us_domestic_postage
@@ -519,7 +535,10 @@ def add_public_resale_scenario(report):
     if not ebay:
         return report
     if not paired and not state.get("photoIdentification") and (not basis or basis[1] != "completed sale"):
-        if asking_pair := local_asking_pair(rows, as_of):
+        if auction_pair := auction_benchmark_pair(rows, as_of):
+            paired = auction_pair
+            basis = (auction_pair[0], AUCTION_PRICE_BASIS)
+        elif asking_pair := local_asking_pair(rows, as_of):
             paired = asking_pair
             basis = (asking_pair[0], "matching U.S. asking price")
     rates = [row for row in rows if row.get("priceRole") == "marketplace-fee-schedule"
@@ -534,6 +553,7 @@ def add_public_resale_scenario(report):
             delivered_resale_floor(report, rows, as_of, general, margin)
         return report
     price, basis_label = basis
+    auction = basis_label == AUCTION_PRICE_BASIS
     category = price.get("categoryId")
     schedule = next((row for row in rates if category and row.get("categoryId") == category), None)
     schedule = schedule or general
@@ -544,6 +564,10 @@ def add_public_resale_scenario(report):
     if fee is None:
         return report
     assumptions = EBAY_SCENARIO
+    if auction:
+        assumptions += (f" The eBay scenario uses the prior {price['sourceName']} hammer price as its item price. "
+                        "That auction’s tested condition, accessories and pickup terms can differ from a shipped retail sale. "
+                        f"{price['conditions']}")
     state_tax = {"label":"Oregon general sales tax", "value":"No general sales tax", "recordUrl":OREGON_TAX,
                  "recordLocator":"Sales Tax in Oregon > Sales tax", "sourceName":"Oregon Department of Revenue", "country":"US"}
     sources = [*components(price, schedule, state_tax), *price.get("calculationInputs", []),
@@ -551,7 +575,8 @@ def add_public_resale_scenario(report):
     common = {"status":"calculated", "currency":"USD", "country":"US", "quantity":1,
               "unit":"USD per one-unit order", "checkedAt":report["checkedAt"], "variant":price["variant"],
               "marketBasis":basis_label, "conditional":True, "displayOnly":True, "useForCost":False,
-              "recordUrl":price["recordUrl"], "recordLocator":price["recordLocator"]}
+              "recordUrl":price["recordUrl"], "recordLocator":price["recordLocator"],
+              **({"observationDate":price["observationDate"], "sourceName":price["sourceName"]} if auction else {})}
 
     def figure(role, label, amount, terms, proof, formula=None, publisher=None):
         return {**common, "priceRole":role, "label":label, "amount":str(amount), "value":cash("USD", amount),
@@ -596,7 +621,8 @@ def add_public_resale_scenario(report):
         _, cost = paired
         acquisition = amount_key(cost["amount"])
         net = net_before_acquisition - acquisition
-        label = ("Modeled net after landed cost, eBay fees and postage" if basis_label == "completed sale"
+        label = (f"Modeled eBay net at the {price['sourceName']} hammer price" if auction else
+                 "Modeled net after landed cost, eBay fees and postage" if basis_label == "completed sale"
                  else "Modeled net if it sells at the matching asking price")
         profit = figure(BENCHMARK_NET, label, net, terms,
                         [*cost["calculationInputs"], *net_sources],

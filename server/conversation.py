@@ -512,7 +512,7 @@ def product_link_request(payload, previous):
         product={"name":label or f"eBay item {item_id}","kind":"user-supplied listing link","productUrl":exact,"itemId":item_id}
         if variant:product["variationId"]=variant
         return product_look(payload,previous,product)
-    if path_kind(url)!="product" or not (sales_request_match(q) or
+    if path_kind(url)!="product" or not (payload.get("_competitorRequested") or sales_request_match(q) or
             product_investment.COST_QUESTION.search(q) or product_investment.COST_INTENT.search(q)):
         return None
     if re.search(r"(?:^|\.)ebay\.[a-z.]+$",urlsplit(url).hostname or "",re.I):
@@ -1087,6 +1087,26 @@ def respond(payload,previous=None):
             return identified
         if chosen_quote := select_quote(payload, previous):
             return chosen_quote
+        from competitor_analysis import attach_competitor_analysis, requested_product as competitor_product
+
+        context = previous or (payload.get("_investmentReference") if not direction_changed else None) or {}
+        candidates = product_investment.candidate_rows(context)
+        selection = (context.get("investmentContext") or {}).get("selected", 0 if len(candidates) == 1 else None)
+        selected = candidates[selection] if type(selection) is int and 0 <= selection < len(candidates) else None
+        name = competitor_product(q, selected["name"] if selected else None)
+        if name is not None:
+            if not name:
+                return {"kind":"general", "title":"Competitor analysis", "query":q, "direction":payload["direction"],
+                        "checkedAt":now(), "answer":"Which product should I compare? Send its exact name or a listing.",
+                        "sources":[], "warnings":[], "clarifications":[]}
+            focused = {**payload, "_freshSources":True, "_competitorRequested":True}
+            current = selected if selected and product_investment.identity(selected["name"]) == product_investment.identity(name) else {
+                "name":name, "kind":"user-named"}
+            result = (product_link_request(focused, previous) if research.URL.search(name) else None) or product_look(focused, previous, current)
+            result["competitorRequested"] = True
+            if "competitorAnalysis" not in result:
+                attach_competitor_analysis(result)
+            return result
     if not image and previous and re.match(r"^(?:please\s+)?(?:which|what) (?:product|item|model) did (?:we|i) (?:choose|pick|select)\b",q,re.I):
         rows=product_investment.candidate_rows(previous)
         selection=(previous.get("investmentContext") or {}).get("selected")

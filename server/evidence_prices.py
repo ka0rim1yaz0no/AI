@@ -840,6 +840,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from reviewed_offer_records import reviewed_import_offers
     from mana_pool_sales import lookup_mana_pool_sales, subject_scope as card_scope
     from pango_sales import lookup_pango_sales
+    from cameraworth_sales import eligible as camera_archive, lookup_cameraworth_sales
+    from tool_resale_records import reviewed_tool_records
+    from ux_auction_export import eligible as auction_export, lookup_ux_auction_sales
 
     def checkout_records(candidate, *, discovered=False, lookup=lookup_public_merchant_offer):
         offer = lookup(candidate, direction, as_of=stamp, order_text=order_text) or {}
@@ -886,6 +889,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["observations"].extend(row for row in reviewed["rows"] if row["priceRole"] == "merchant-retail-ask")
         dossier["facts"].extend(row for row in reviewed["rows"] if row["priceRole"] != "merchant-retail-ask")
         dossier["attempts"].extend(reviewed["attempts"])
+        equipment = reviewed_tool_records(subject, direction, as_of=stamp, order_text=order_text)
+        dossier["observations"].extend(row for row in equipment["rows"] if row["priceRole"] == "merchant-retail-ask")
+        dossier["facts"].extend(row for row in equipment["rows"] if row["priceRole"] != "merchant-retail-ask")
+        dossier["attempts"].extend(equipment["attempts"])
         duty_subject = next((url for url in original_product_urls(previous, name) if duty_paid_eligible(url, direction)), name)
         if duty_paid_eligible(duty_subject, direction):
             tasks.insert(0, ("China-direct seller catalogs",None,"merchant",
@@ -899,6 +906,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         tasks.insert(0, ("OSH Park fabrication and shipping", OSHPARK_PROJECT, "merchant",
                          lambda: oshpark_observations(name, direction, as_of=stamp)))
     term = sales_search_identity(subject)
+    if not photo and not completed_rows:
+        for label, eligible, lookup in (("Public tools and equipment sale records", auction_export, lookup_ux_auction_sales),
+                                        ("CameraWorth electronics sale records", camera_archive, lookup_cameraworth_sales)):
+            if eligible(subject, direction):
+                def equipment_sales(reader=lookup):
+                    outcome = reader(subject, direction, as_of=stamp)
+                    return outcome["rows"], outcome["attempts"]
+
+                tasks.insert(0, (label,None,"facts",equipment_sales))
     direct_auction = eligible_auction_subject(name, direction)
     if direct_auction or (direction == "CN_US" and term and not photo and (not completed_rows or refresh) and not comparable_terms(name)):
         def archive_sales():

@@ -829,7 +829,7 @@ def quote_scope_issue(quote,quantity,stamp):
 def product_overview(report, product, zh):
     """Surface an evidence-backed outcome before the full cost worksheet."""
     from delivered_offers import BEFORE_DUTIES, DELIVERED, fresh
-    from resale_economics import ALTERNATE_PROCEEDS, BENCHMARK_NET, PROJECTED_NET, usable_completed_sale
+    from resale_economics import ALTERNATE_PROCEEDS, AUCTION_PRICE_BASIS, BENCHMARK_NET, PROJECTED_NET, usable_completed_sale
     from site_products import boundary
 
     overview = {"name": product["name"]}
@@ -857,6 +857,9 @@ def product_overview(report, product, zh):
     if report.get("economicInputs", {}).get("quantity") == 1 and not set(state.get("fields") or {}) - {"quantity", "budget", "target"}:
         modeled = finding(PROJECTED_NET, "calculated") or finding(BENCHMARK_NET, "calculated")
         if modeled:
+            if modeled.get("marketBasis") == AUCTION_PRICE_BASIS:
+                return with_source(modeled, (f"以同型号拍卖槌价在 eBay 转售的情景计算，到岸成本、销售费用和美国运费扣除后为 {modeled['value']}。" if zh else
+                                             f"One-unit eBay scenario at the same-model auction price yields {modeled['value']} after landed cost, fees and US postage."))
             if modeled.get("marketBasis") == "matching U.S. asking price":
                 return with_source(modeled, (f"按同款标价卖出时，单件预计净额为 {modeled['value']}。" if zh else
                                              f"Modeled one-unit net is {modeled['value']} if it sells at the matching U.S. asking price."))

@@ -5,6 +5,7 @@ import SourceQuality from './SourceQuality'
 import ProductDataTable from './ProductDataTable'
 import ImportDecision from './ImportDecision'
 import OfferComparison from './OfferComparison'
+import CompetitorAnalysis from './CompetitorAnalysis'
 import PlatformCoverage from './PlatformCoverage'
 
 function Inline({text}) {
@@ -401,14 +402,16 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
           {focused ? <header className="chat-product-overview"><h2>{overview.name}</h2></header> :
             <ProductIntro overview={overview} direction={turn.result.direction || turn.direction}/>}
           {!focused && <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>}
+          {!focused && turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis} expanded/>}
           <ProductDataTable report={turn.result}/>
+          {!focused && !turn.result.competitorRequested && <CompetitorAnalysis analysis={turn.result.competitorAnalysis}/>}
           {!focused && <details className="product-data-details"><summary>Analysis details and source checks</summary>
             <SavedAnswer report={turn.result}/>
             <InvestmentEvidence report={turn.result}/>
           </details>}
         </>:legacyCategory?<Answer value="Recheck sources for product options in this category."/>:turn.result.trendRoundup?<TrendAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>:turn.result.marketplace?.categoryRanking?<EbayCategoryAnswer report={turn.result} busy={busy} onEstimate={number=>onEstimate(turn,number)} onCategory={name=>onCategory(turn,name)}/>:<SavedAnswer report={turn.result}/>}
           {turn.result.marketplace && <MarketplaceEvidence market={turn.result.marketplace} busy={busy} onEstimate={number=>onEstimate(turn,number)}/>}
-          {turn.result.offerComparison && <OfferComparison comparison={turn.result.offerComparison}/>}
+          {turn.result.offerComparison && !turn.result.competitorRequested && <OfferComparison comparison={turn.result.offerComparison}/>}
           {turn.result.platformCoverage && <PlatformCoverage entries={turn.result.platformCoverage}/>}
           {turn.result.inlineEstimate && !turn.result.categoryShortlist && !legacyCategory && <Answer value={turn.result.inlineEstimate}/>}
           {turn.result.marketplace?.platform==='eBay'&&turn.result.marketplace.status==='pending'&&turn.result.marketplace.marketTimeZone==='Asia/Shanghai'&&<button className="chat-action" disabled={busy} onClick={()=>onChinaProducts(turn)}>See today’s Taobao, Tmall and JD products <ArrowUpRight size={12}/></button>}

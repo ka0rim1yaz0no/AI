@@ -6,7 +6,9 @@ import './productDataTable.css'
 const metricLabels = {
   origin: 'Manufacturing origin', chinaPrice: 'Mainland China sellers', usPrice: 'US retail offers', price: 'Price',
   orderMinimum: 'Seller’s order minimum', itemSpecs: 'Product specifications', alternateSellers: 'Other international sellers',
-  completed: 'Completed sale price', sales: 'Sold count', wholesaleDeliveries: 'Wholesale deliveries',
+  completed: 'Completed sale price', auction: 'Auction hammer price', auctionReference: 'Auction price references',
+  cameraArchive: 'Camera resale records',
+  sales: 'Sold count', wholesaleDeliveries: 'Wholesale deliveries',
   delivery: 'Buyer shipping', freight: 'Import freight', outbound: 'US resale postage',
   tax: 'Import duty and tax', landed: 'Landed cost', sellingFees: 'Selling fees', profit: 'Projected profit',
 }
@@ -14,7 +16,9 @@ const metricLabels = {
 const priceRoles = new Map([
   ['merchant-retail-ask', 'price'], ['shortlist-seller-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'],
   ['iowa-wholesale-bottle-price', 'price'], ['iowa-wholesale-delivered-bottles', 'wholesaleDeliveries'],
-  ['municipal-completed-sale', 'completed'], ['marketplace-completed-sale', 'completed'], ['auction-archive-hammer', 'completed'],
+  ['municipal-completed-sale', 'completed'], ['marketplace-completed-sale', 'completed'],
+  ['auction-archive-hammer', 'auction'], ['auction-archive-price-reference', 'auctionReference'],
+  ['camera-archive-completed-sale', 'cameraArchive'],
   ['marketplace-comparable-sale', 'completed'],
   ['merchant-declared-origin', 'origin'],
   ['merchant-order-minimum', 'orderMinimum'], ['merchant-minimum-order', 'orderMinimum'],
@@ -109,6 +113,7 @@ function stateFor(row) {
   if (row.priceRole === 'county-catalog-price' && row.status === 'sourced') return 'Catalog reference'
   if (row.priceRole === 'merchant-comparable-ask' && row.status === 'sourced') return 'Category example'
   if (row.priceRole === 'marketplace-comparable-sale' && row.status === 'sourced') return 'Different kit'
+  if (row.priceRole === 'auction-archive-price-reference' && row.status === 'sourced') return 'Final price unconfirmed'
   if (['merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) &&
     row.status === 'sourced') return 'Possible photo match'
   if (row.salesEvidenceMode === 'saved-publisher-record') return 'Saved publisher record'
@@ -150,7 +155,7 @@ function scopeFor(row) {
   const effective = dateLabel(row.effectiveDate || quality?.effectiveDate)
   const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
   const scope = [when]
-  if (metricFor(row) === 'completed') scope.push(row.market || row.country, row.condition)
+  if (['completed', 'auction', 'auctionReference', 'cameraArchive'].includes(metricFor(row))) scope.push(row.market || row.country, row.condition)
   if (['merchant-comparable-ask', 'merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) ||
     row.priceRole === 'marketplace-comparable-sale' || row.comparableExample) scope.unshift(row.variant)
   if (row.marketBasis) scope.unshift(row.marketBasis)
@@ -342,7 +347,8 @@ export default function ProductDataTable({report}) {
       </tr>}
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
-        if (['origin', 'orderMinimum', 'itemSpecs', 'alternateSellers', 'wholesaleDeliveries', 'outbound'].includes(metric) && !items.length) return null
+        if (['origin', 'orderMinimum', 'itemSpecs', 'alternateSellers', 'wholesaleDeliveries', 'outbound', 'auction',
+          'auctionReference', 'cameraArchive'].includes(metric) && !items.length) return null
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)

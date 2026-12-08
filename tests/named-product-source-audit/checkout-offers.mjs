@@ -51,7 +51,7 @@ async function check({ name, direction, seller, auction, feeReference, wholesale
       const record = rows.find(row => row.priceRole === 'auction-archive-hammer')
       assert.match(record?.recordUrl || '', /^https:\/\/uxsearch\.app\/sold\//)
       assert.ok(record.listingUrl && record.observationDate && record.useForCost === false)
-      const completedSales = table.getByRole('row', { name: /^Completed sale price/ })
+      const completedSales = table.getByRole('row', { name: /^Auction hammer price/ })
       await expect(completedSales).toContainText(record.value)
       await completedSales.getByText('View evidence', { exact: true }).first().click()
       await expect(completedSales.getByRole('link', { name: 'Open listing' })).toBeVisible()
