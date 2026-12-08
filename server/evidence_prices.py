@@ -507,6 +507,11 @@ def sales_search_identity(subject):
     name=subject_name(subject).strip()
     if open_prices.sku_key(name):return merchant_search_identity(name)
     if not catalog_phrase(name):return ""
+    if isinstance(subject,dict) and subject.get("kind")=="photo category":
+        from photo_market_refs import BLACK_CAP
+
+        if BLACK_CAP.search(name):return '"black flat bill snapback cap"'
+        return f'"{name}"' if comparable_terms(name) else ""
     if part:=pololu_shipping.PART_NUMBER.fullmatch(name):return f'"Pololu" "{part[1]}"'
     if term:=merchant_search_identity(name):return term
     county_product=county_sales.product_request(name)
@@ -785,6 +790,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from beelle_offers import eligible_beelle_subject, lookup_beelle_offer
     from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
     from auction_sale_sources import METHODOLOGY, discover_auction_sales, eligible_auction_subject, lookup_auction_sales
+    from photo_market_refs import CANDIDATE, observations as photo_observations, scope as photo_scope
 
     def checkout_records(candidate, *, discovered=False):
         offer = lookup_public_merchant_offer(candidate, direction, as_of=stamp, order_text=order_text) or {}
@@ -809,6 +815,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     deadline=time.monotonic()+9
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
     tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
+    photo = photo_scope(subject)
+    if photo:
+        tasks.insert(0, ("Photo candidate catalog and comparable listings",None,"facts",
+                         lambda:photo_observations(subject,direction,discover,stamp)))
     from oshpark_shipping import PRODUCT as OSHPARK_PROJECT, eligible as oshpark_eligible, observations as oshpark_observations
 
     if oshpark_eligible(name, direction):
@@ -816,7 +826,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                          lambda: oshpark_observations(name, direction, as_of=stamp)))
     term = sales_search_identity(subject)
     direct_auction = eligible_auction_subject(name, direction)
-    if direct_auction or (direction == "CN_US" and term and not comparable_terms(name)):
+    if direct_auction or (direction == "CN_US" and term and not photo and not comparable_terms(name)):
         def archive_sales():
             reader = lookup_auction_sales if direct_auction else discover_auction_sales
             outcome = reader(name, direction, as_of=stamp) or {}
@@ -853,7 +863,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if adafruit:links=["https://www.adafruit.com/product/"+adafruit[1]]
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
-    if term:
+    if term and not photo:
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
         primary_hosts=(*primary_hosts, *sorted(seller_hosts))
         tasks.append(("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts)))
@@ -863,18 +873,20 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             tasks.append(("WooCommerce · "+urlsplit(origin).hostname,origin,"merchant",lambda host=origin:(woo_observations(host,name,buyer_market,query=term.replace('"',"")),[])))
         if direction=="CN_US" and isinstance(subject,dict):
             tasks.append(("Mainland China seller search",None,"facts",lambda:china_merchants()))
-            from marketplace_directory import MIC_DISCOVERY, supplier_links
-            dossier["supplierLinks"]=[]
-            tasks.append(("Made-in-China supplier discovery",MIC_DISCOVERY,"supplierLinks",lambda:(supplier_links(term,discover,refresh=refresh),[])))
         if direction=="US_CN":
             tasks.append(("US retail source-market search",None,"facts",lambda:us_merchants()))
+    if term and direction=="CN_US" and isinstance(subject,dict):
+        from marketplace_directory import MIC_DISCOVERY, supplier_links
+
+        dossier["supplierLinks"]=[]
+        tasks.append(("Made-in-China supplier discovery",MIC_DISCOVERY,"supplierLinks",lambda:(supplier_links(term,discover,refresh=refresh),[])))
     scanned=previous.get("websiteScan") or {}
     scanned_urls={product_url(page.get("url")) for page in scanned.get("pages",[])
                   if (checked_at:=boundary(page.get("checkedAt"))) and 0<=(clock-checked_at).total_seconds()<=86400}
     tasks.extend(merchant_task(url) for url in links[:2] if urlsplit(url).hostname not in seller_hosts
                  and (refresh or product_url(url) not in scanned_urls))
     from ebay_auto import configured as browse_configured
-    if direction=="CN_US" and browse_configured() and merchant_search_identity(name):
+    if direction=="CN_US" and not photo and browse_configured() and merchant_search_identity(name):
         tasks.append(("eBay Browse listings",EBAY,"facts",lambda:browse_offers(name)))
     def probe(task):
         label,url,key,read=task
@@ -901,7 +913,11 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 return key,[],[{**checked(label,url,"blocked","This publisher refused access (HTTP 403). Other public publishers remain eligible."),"httpStatus":403}]
             return key,[],[checked(label,url,"unavailable",str(exc))]
 
-    def read_independent(urls, task, target_roles):
+    def coverage_found(rows, coverage):
+        observed = {row.get("priceRole") for row in rows if row.get("status") == "sourced"}
+        return all(observed & alternatives for alternatives in coverage)
+
+    def read_independent(urls, task, coverage):
         remaining=list(dict.fromkeys(urls))[:4]
         blocked=set()
         observations,attempts=[],[]
@@ -917,12 +933,12 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                     if any(item["status"]=="blocked" or re.search(r"\bHTTP (?:401|429|451)\b|robots|crawl policy|challenge", item.get("reason",""),re.I)
                            for item in details if item["status"] in ("unavailable","blocked")):
                         blocked.add(merchant_host(url))
-                if any(row.get("status")=="sourced" and row.get("priceRole") in target_roles for row in observations):
+                if coverage_found(observations, coverage) or time.monotonic() >= deadline:
                     break
                 remaining=[url for url in remaining if url not in batch and merchant_host(url) not in blocked]
         return observations,attempts
 
-    def search_merchants(market,task,roles,*,excluded=(),**options):
+    def search_merchants(market,task,coverage,*,excluded=(),**options):
         # A qualified search can miss a named product entirely. Widen the candidate pool
         # with its catalog identity alone, retaining all first-round failures for the report.
         seen={merchant_host("https://"+host) for host in excluded}
@@ -935,16 +951,18 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 attempts.append(checked("Product-name search" if plain else "Marketplace product search",None,"unavailable",exc))
                 continue
             fresh=[url for url in urls if not ebay_host(url) and merchant_host(url) not in seen]
-            rows,details=read_independent(fresh,task,roles)
+            rows,details=read_independent(fresh,task,coverage)
             attempts.extend(details)
             observations.extend(rows)
-            if any(row.get("status")=="sourced" and row.get("priceRole") in roles for row in rows):
+            if coverage_found(observations, coverage) or time.monotonic() >= deadline:
                 break
             seen.update(merchant_host(item["url"]) for item in details if item.get("url"))
         return observations,attempts
 
     def public_merchants(primary_hosts):
-        return search_merchants(direction,merchant_task,{"merchant-reported-sold-units","merchant-retail-ask"},excluded=primary_hosts)
+        coverage = ({"merchant-retail-ask"}, {"merchant-buyer-shipping"},
+                    {"merchant-reported-sold-units", "marketplace-completed-sale"})
+        return search_merchants(direction, merchant_task, coverage, excluded=primary_hosts)
 
     def us_merchants():
         import pololu_shipping
@@ -957,7 +975,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             if rows:return rows,attempts
         def task(url):
             return urlsplit(url).hostname,url,"facts",lambda:(merchant_record(url,name,"US_CN",us_sellers=True),[])
-        rows,details=search_merchants("CN_US",task,{"us-source-retail-ask"},us_sellers=True)
+        rows,details=search_merchants("CN_US",task,({"us-source-retail-ask"},),us_sellers=True)
         return rows,[*attempts,*details]
 
     def china_merchants():
@@ -997,7 +1015,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         def task(url):
             return urlsplit(url).hostname,url,"facts",lambda:offer_rows(url)
 
-        return search_merchants("US_CN",task,{"china-seller-ask"},excluded=(checkout_host,) if checkout_host else (),china_sellers=True)
+        return search_merchants("US_CN",task,({"china-seller-ask"}, {DELIVERED}),
+                                excluded=(checkout_host,) if checkout_host else (),china_sellers=True)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         for key,rows,attempts in pool.map(probe,tasks):
@@ -1020,6 +1039,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} identifies {row['variant']} with {row['label'].split(' · ')[-1]} {row['value']}. A matching, available offer with a confirmed price is still needed.")
     for row in [r for r in dossier["facts"] if r["priceRole"]=="merchant-comparable-ask"][:2]:
         dossier["summary"].append(f"One listing in this category is {row['variant']} at {row['value']} from {urlsplit(row['recordUrl']).hostname}.")
+    for row in [r for r in dossier["facts"] if r["priceRole"]==CANDIDATE][:2]:
+        dossier["summary"].append(f"A possible photo match is {row['variant']}. {urlsplit(row['recordUrl']).hostname} publishes a catalog price of {row['value']}. {row['conditions']}")
     for row in [r for r in dossier["facts"] if r["priceRole"]=="china-seller-ask"][:3]:
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} lists {row['variant']} at {row['value']} for mainland China buyers.")
     if any(a["url"]==XTECHZ and a["status"]=="unavailable" for a in dossier["attempts"]):

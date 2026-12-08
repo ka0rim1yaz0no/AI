@@ -1,7 +1,11 @@
 import unittest
+from unittest.mock import patch
 
 from marketplace_fee_sources import observations
-from resale_economics import COMPLETED_SPREAD, PROJECTED_NET, TRANSACTION_FEE, add_completed_resale
+from resale_economics import (
+    BENCHMARK_CEILING, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE, COMPLETED_SPREAD, PROJECTED_NET,
+    TRANSACTION_FEE, add_completed_resale, add_public_resale_scenario,
+)
 
 
 STAMP = "2026-12-08T15:00:00+00:00"
@@ -88,3 +92,41 @@ class ResaleEconomics(unittest.TestCase):
         amounts = figures(cost(), sale(), self.buyer_shipping, self.buyer_tax, self.fulfillment, self.local_tax,
                           {**self.schedule, "expiresAt": "2026-12-01"})
         self.assertEqual([row["priceRole"] for row in amounts], [COMPLETED_SPREAD])
+
+    def benchmark(self, *rows, photo=None, target=None, postage="10.05"):
+        fee = next(row for row in observations(STAMP) if row.get("generalReference") and row.get("rateTiers"))
+        report = {"direction":"CN_US", "checkedAt":STAMP, "economicInputs":{"quantity":1},
+                  "investmentContext":{"goal":"profit", "photoIdentification":photo,
+                                       "fields":{"target":target} if target else {}},
+                  "sections":[{"items":[*rows, fee]}]}
+        quote = record("postage", postage, conditions="One-pound Zone 1 parcel") if postage else None
+        with patch("postal_rates.us_domestic_postage", return_value=quote):
+            add_public_resale_scenario(report)
+        self.assertEqual(report["economicInputs"], {"quantity":1})
+        return {row["priceRole"]:row for row in report["sections"][-1]["items"]}
+
+    def test_photo_asking_price_yields_landed_cost_limit_but_no_profit(self):
+        ask = record("merchant-photo-candidate-ask", "45.00", variant="Black cap", unit="listed offer")
+        figures = self.benchmark(ask, cost(), sale(variant="Example"), photo={"name":"Black cap"})
+        self.assertEqual(figures[BENCHMARK_FEE]["amount"], "6.52")
+        self.assertEqual(figures[BENCHMARK_POSTAGE]["amount"], "10.05")
+        self.assertEqual(figures[BENCHMARK_CEILING]["amount"], "28.43")
+        self.assertIn("photo match", figures[BENCHMARK_CEILING]["marketBasis"])
+        self.assertNotIn(BENCHMARK_NET, figures)
+        target = self.benchmark(ask, target={"currency":"%", "amount":"15"})
+        self.assertEqual(target[BENCHMARK_CEILING]["amount"], "21.68")
+
+    def test_recent_sale_and_matched_duty_paid_offer_can_model_net(self):
+        recent_sale = sale(variant="Example soldering iron")
+        landed = {**cost(), "postalCode":"97201"}
+        figures = self.benchmark(recent_sale, landed)
+        self.assertEqual(figures[BENCHMARK_NET]["amount"], "25.95")
+        self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "postalCode":"90210"}))
+        self.assertNotIn(BENCHMARK_NET, self.benchmark(recent_sale, {**landed, "mpn":"DIFFERENT"}))
+
+    def test_missing_postage_uses_only_the_fee_adjusted_remainder(self):
+        recent_sale = sale(variant="Example lens")
+        figures = self.benchmark(recent_sale, {**cost(), "postalCode":"97201"}, postage=None)
+        self.assertEqual(figures[BENCHMARK_CEILING]["amount"], "86.00")
+        self.assertNotIn(BENCHMARK_NET, figures)
+        self.assertIn("Domestic shipping", figures[BENCHMARK_CEILING]["conditions"])

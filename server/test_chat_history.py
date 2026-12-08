@@ -211,6 +211,37 @@ class ChatHistoryTests(unittest.TestCase):
             stranger = submit("another-owner", 1, "What would it cost now? What glaze did I mention earlier?")
             self.assertEqual((stranger["remembered"],stranger["older"],stranger["external"]), ({},[],[]))
 
+    def test_same_chat_can_reinspect_a_legacy_photo_after_an_unrelated_message(self):
+        image="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAOjyYV8AAAAASUVORK5CYII="
+        original=app.respond
+
+        def respond(payload, previous):
+            if payload["query"] in ("", "Thanks"):
+                return {**answer(payload,previous),"answer":"An old reply claims a brand."}
+            return original(payload,previous)
+
+        def submit(owner, chat, seq, query, **extra):
+            job=app.submit(owner,turn(chat,seq,query,**extra))
+            app.PENDING.join()
+            result=self.get(owner,job)
+            self.assertEqual(result["status"],"done")
+            return result["result"]
+
+        photo={"name":"Black flat-brim baseball cap","candidates":["Tribal T-Star snapback"],"question":""}
+        question="is this product is best to invest and profitable?"
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}),patch.object(app,"respond",side_effect=respond), \
+             patch("research.inspect_product_image",return_value=photo) as inspect_image:
+            submit("me","legacy",1,"",image=image)
+            submit("me","legacy",2,"Thanks")
+            followup=submit("me","legacy",3,question)
+            self.assertEqual(followup["productEvidence"]["subject"],photo["name"])
+            self.assertEqual(followup["productCandidates"][0]["kind"],"photo category")
+            self.assertNotIn("old reply",followup["answer"])
+            submit("different-owner","legacy",1,question)
+            submit("me","other-chat",1,question)
+            submit("me","legacy",4,question,direction="US_CN",previousDirection="CN_US")
+            inspect_image.assert_called_once_with(image)
+
     def test_active_turn_bounds_and_idempotent_retries(self):
         release = threading.Event()
         def waiting(payload, previous):

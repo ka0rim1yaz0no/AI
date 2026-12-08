@@ -1,4 +1,5 @@
 """Compare a published acquisition offer with a matching completed resale."""
+from decimal import Decimal, ROUND_FLOOR
 from urllib.parse import urlsplit
 
 from delivered_offers import DELIVERED, ROUTES, cash, components, current_offer, fresh, same_catalog_item, valid_on
@@ -8,7 +9,12 @@ from site_products import amount_key, boundary
 COMPLETED_SPREAD = "completed-resale-item-spread"
 TRANSACTION_FEE = "marketplace-completed-sale-fee"
 PROJECTED_NET = "completed-resale-projected-net"
+BENCHMARK_FEE = "benchmark-marketplace-fee"
+BENCHMARK_POSTAGE = "benchmark-domestic-fulfillment"
+BENCHMARK_CEILING = "benchmark-landed-cost-ceiling"
+BENCHMARK_NET = "benchmark-one-unit-net"
 SALE_WINDOW_DAYS = 90
+OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
 
 
 def exact_record(row):
@@ -145,4 +151,118 @@ def add_completed_resale(report):
                             "calculationInputs": [*evidence, *components(shipping[1], outbound[1], tax[1], fee[1]),
                                                   *fee[1].get("calculationInputs", [])]})
     report["sections"].append({"title": "Completed resale and order economics", "items": figures})
+    return report
+
+
+def public_resale_basis(rows, state, as_of):
+    """Prefer a single documented sold price, then clearly scoped asking prices."""
+    from investment_checks import MARKETS, market_offer
+
+    candidate_rows = {"merchant-photo-candidate-ask", "merchant-comparable-ask"}
+    sales = {}
+    for row in rows:
+        if (row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
+                and row.get("marketplace") == "ebay-us" and row.get("country") == "US"
+                and row.get("currency") == "USD" and row.get("quantity") == 1
+                and row.get("saleState") == "completed" and row.get("saleMarketType") == "consumer-resale"
+                and row.get("priceBasis") == "item-only" and row.get("transactionId") and row.get("variant")
+                and observed_sale_time(row, as_of) and fresh(row, as_of) and exact_record(row)
+                and amount_key(row.get("amount"))):
+            sales.setdefault(row["transactionId"], {})[amount_key(row["amount"])] = row
+    if sales and not state.get("photoIdentification"):
+        matched = [next(iter(offers.values())) for offers in sales.values() if len(offers) == 1]
+        if matched:
+            return max(matched, key=lambda row: (observed_sale_time(row, as_of), -amount_key(row["amount"]))), "completed sale"
+    currency, countries = MARKETS["USA"]
+    offers = [(item, row) for row in rows if row.get("priceRole") != "county-catalog-price"
+              and (item := market_offer(row, rows, currency, countries, as_of)) and item[4] in countries]
+    if offers:
+        offer, row = max(offers, key=lambda entry: (
+            entry[1].get("priceRole") not in candidate_rows,
+            entry[1].get("priceRole") == "merchant-photo-candidate-ask",
+            entry[0][1], -entry[0][3]))
+        basis = {"merchant-photo-candidate-ask":"possible photo match’s asking price",
+                 "merchant-comparable-ask":"comparable item’s asking price"}.get(row["priceRole"], "asking price")
+        return {**row, "amount":str(offer[3])}, basis
+    return None
+
+
+def add_public_resale_scenario(report):
+    """Calculate a decision threshold from observed prices without claiming missing transaction amounts."""
+    from marketplace_fee_sources import scheduled_fee
+    from postal_rates import us_domestic_postage
+
+    state = report.get("investmentContext") or {}
+    fields = state.get("fields") or {}
+    as_of = boundary(report.get("checkedAt"))
+    if (not as_of or report.get("direction") != "CN_US" or state.get("goal") == "landed-cost"
+            or state.get("channel") not in (None, "eBay") or report.get("economicInputs", {}).get("quantity") != 1
+            or set(fields) - {"quantity", "target", "budget"} or state.get("quoteBlocker") or state.get("shipmentChargeBlocks")):
+        return report
+    rows = [row for section in report["sections"] for row in section["items"]]
+    if any(row.get("priceRole") == PROJECTED_NET for row in rows):
+        return report
+    schedule = next((row for row in rows if row.get("priceRole") == "marketplace-fee-schedule"
+        and row.get("marketplace") == "ebay-us" and row.get("plan") == "no-store" and row.get("generalReference") is True
+        and row.get("rateTiers") and row.get("orderFeeTiers") and exact_record(row)), None)
+    basis = public_resale_basis(rows, state, as_of)
+    if not schedule or not basis:
+        return report
+    price, basis_label = basis
+    revenue = amount_key(price["amount"])
+    fee = scheduled_fee({**schedule, "generalReference":False}, sale_basis=revenue, order_total=revenue)
+    if fee is None:
+        return report
+    assumptions = ("Models one sale to an Oregon buyer with seller-paid shipping, under eBay's published Most Categories "
+                   "No Store schedule, within the free insertion allowance. It assumes the listing qualifies for that schedule "
+                   "and has no paid promotions, handling, or account surcharges. Oregon has no general sales tax.")
+    state_tax = {"label":"Oregon general sales tax", "value":"No general sales tax", "recordUrl":OREGON_TAX,
+                 "recordLocator":"Sales Tax in Oregon > Sales tax", "sourceName":"Oregon Department of Revenue", "country":"US"}
+    sources = components(price, schedule, state_tax)
+    common = {"status":"calculated", "currency":"USD", "country":"US", "quantity":1,
+              "unit":"USD per one-unit order", "checkedAt":report["checkedAt"], "variant":price["variant"],
+              "marketBasis":basis_label, "conditional":True, "displayOnly":True, "useForCost":False,
+              "recordUrl":price["recordUrl"], "recordLocator":price["recordLocator"]}
+
+    def figure(role, label, amount, terms, proof, formula=None):
+        return {**common, "priceRole":role, "label":label, "amount":str(amount), "value":cash("USD", amount),
+                "conditions":terms, "calculationInputs":proof, **({"formula":formula} if formula else {})}
+
+    figures = [figure(BENCHMARK_FEE, "Modeled eBay selling fee", fee, assumptions, sources)]
+    cap = revenue - fee
+    deduction = f"{cash('USD', revenue)} {basis_label} − {cash('USD', fee)} eBay fee"
+    postage = us_domestic_postage()
+    tail = "Domestic shipping, packing, returns and overhead must fit within this amount along with acquisition."
+    if postage and (amount := amount_key(postage.get("amount"))):
+        sources.extend(components(postage))
+        figures.append(figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, postage["conditions"], components(postage)))
+        cap -= amount
+        deduction += f" − {cash('USD', amount)} local postage"
+        tail = ("Uses the published local USPS rate for an eligible packed parcel up to one pound. "
+                "Packing, returns and overhead reduce the amount available for acquisition.")
+    target = fields.get("target") or {}
+    margin = amount_key(target.get("amount")) if target.get("currency") == "%" else None
+    margin_reserve = (revenue * margin / 100) if margin is not None and 0 < margin < 100 else Decimal(0)
+    if margin_reserve:
+        cap = (cap - margin_reserve).quantize(Decimal(".01"), rounding=ROUND_FLOOR)
+        deduction += f" − {margin:f}% of item revenue"
+        sources.append({"label":"Your target margin", "value":f"{margin:f}%", "status":"user-provided",
+                        "recordLocator":"Scenario input · target margin", "unit":"% of item revenue"})
+    has_postage = len(figures) > 1
+    label = ("Maximum landed cost at your target margin" if margin_reserve else "Maximum landed cost at break-even") if has_postage else "Cost limit after modeled selling fees"
+    terms = f"Price basis: {basis_label} for {price['variant']}. {assumptions} {tail}"
+    figures.append(figure(BENCHMARK_CEILING, label, cap, terms, sources,
+                          f"{deduction} = {cash('USD', cap)}"))
+    if has_postage and basis_label == "completed sale" and not margin_reserve:
+        landed = [row for row in rows if row.get("priceRole") == DELIVERED and row.get("status") == "calculated"
+                  and row.get("postalCode") == "97201" and row.get("route") == "CN_US" and current_offer(row, as_of)
+                  and row.get("calculationInputs") and amount_key(row.get("amount")) and eligible_sale(price, row, "US", as_of)]
+        if landed:
+            cost = min(landed, key=lambda row:amount_key(row["amount"]))
+            acquisition = amount_key(cost["amount"])
+            net = cap - acquisition
+            figures.append(figure(BENCHMARK_NET, "Modeled net after landed cost, eBay fees and postage", net, terms,
+                                  [*cost["calculationInputs"], *sources],
+                                  f"{deduction} − {cash('USD', acquisition)} duty-paid acquisition = {cash('USD', net)}"))
+    report["sections"].append({"title":"One-unit US resale scenario", "items":figures})
     return report

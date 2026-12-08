@@ -7,7 +7,7 @@ const metricLabels = {
   origin: 'Manufacturing origin', chinaPrice: 'Mainland China sellers', usPrice: 'US retail offers', price: 'Price',
   orderMinimum: 'Seller’s order minimum', itemSpecs: 'Product specifications', alternateSellers: 'Other international sellers',
   completed: 'Completed sale price', sales: 'Sold count', wholesaleDeliveries: 'Wholesale deliveries',
-  delivery: 'Buyer shipping', freight: 'Import freight',
+  delivery: 'Buyer shipping', freight: 'Import freight', outbound: 'US resale postage',
   tax: 'Import duty and tax', landed: 'Landed cost', sellingFees: 'Selling fees', profit: 'Projected profit',
 }
 
@@ -20,7 +20,7 @@ const priceRoles = new Map([
   ['merchant-packaging-spec', 'itemSpecs'], ['merchant-dispatch-terms', 'freight'],
   ['alternate-seller-availability', 'alternateSellers'], ['alternate-listing-gross-weight', 'alternateSellers'],
   ['alternate-seller-delivery-policy', 'alternateSellers'], ['alternate-seller-shipping-rate', 'alternateSellers'],
-  ['merchant-comparable-ask', 'price'],
+  ['merchant-comparable-ask', 'price'], ['merchant-photo-candidate-ask', 'price'], ['merchant-photo-candidate-shipping', 'delivery'],
   ['china-seller-ask', 'chinaPrice'], ['china-price-reference', 'chinaPrice'],
   ['us-source-retail-ask', 'usPrice'],
   ['china-domestic-shipping', 'delivery'], ['china-goods-scenario', 'landed'],
@@ -33,7 +33,9 @@ const priceRoles = new Map([
   ['merchant-delivered-landed-cost', 'landed'], ['merchant-delivered-gross-spread', 'profit'],
   ['completed-resale-item-spread', 'profit'], ['completed-resale-projected-net', 'profit'],
   ['marketplace-fee-schedule', 'sellingFees'], ['marketplace-withdrawal-fee-reference', 'sellingFees'],
-  ['marketplace-completed-sale-fee', 'sellingFees'],
+  ['marketplace-completed-sale-fee', 'sellingFees'], ['benchmark-marketplace-fee', 'sellingFees'],
+  ['benchmark-domestic-fulfillment', 'outbound'], ['benchmark-landed-cost-ceiling', 'landed'],
+  ['benchmark-one-unit-net', 'profit'],
   ['merchant-price-and-international-delivery', 'landed'],
   ['published-freight-shortfall', 'profit'],
   ['china-us-origin-surcharge-reference', 'tax'], ['china-us-origin-surcharge-scenario', 'tax'],
@@ -103,6 +105,8 @@ function stateFor(row) {
   if (row.priceRole === 'historical-manufacturer-rrp') return 'Historical'
   if (row.priceRole === 'county-catalog-price' && row.status === 'sourced') return 'Catalog reference'
   if (row.priceRole === 'merchant-comparable-ask' && row.status === 'sourced') return 'Category example'
+  if (['merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) &&
+    row.status === 'sourced') return 'Possible photo match'
   if (row.salesEvidenceMode === 'saved-publisher-record') return 'Saved publisher record'
   if (evidenceStates[quality?.status]) return evidenceStates[quality.status]
   if (row.status === 'user-provided') return 'User-provided'
@@ -141,7 +145,14 @@ function scopeFor(row) {
   const when = start && end ? (start === end ? start : `${start} to ${end}`) : observed || (effective && `Effective ${effective}`)
   const scope = [when]
   if (metricFor(row) === 'completed') scope.push(row.market || row.country, row.condition)
-  if (row.priceRole === 'merchant-comparable-ask' || row.comparableExample) scope.unshift(row.variant)
+  if (['merchant-comparable-ask', 'merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) ||
+    row.comparableExample) scope.unshift(row.variant)
+  if (row.marketBasis) scope.unshift(row.marketBasis)
+  if (row.priceRole === 'merchant-photo-candidate-ask') {
+    if (row.availabilityStatus === 'reported-unavailable') scope.push('Sold out')
+    else if (row.availabilityStatus === 'reported-available') scope.push('Seller reports in stock')
+    else scope.push('Stock unconfirmed')
+  }
   if (['china-seller-ask', 'china-price-reference', 'us-source-retail-ask'].includes(row.priceRole)) scope.unshift(row.variant)
   if (row.priceRole === 'merchant-retail-ask' && row.sourceName === 'BEELLE') {
     scope.unshift(row.offerBasis === 'exact-sku' ? row.sku : 'Model-level price')
@@ -230,14 +241,15 @@ function completeFigure(metric, figure) {
   if (uncertainStates.has(figure.status)) return false
   if (metric === 'chinaPrice') return figure.row.priceRole === 'china-seller-ask' ||
     (figure.row.priceRole === 'merchant-retail-ask' && figure.row.crossBorderOffer && figure.row.shipsFromCountry === 'CN')
-  if (metric === 'price') return !['county-catalog-price', 'merchant-comparable-ask'].includes(figure.row.priceRole)
+  if (metric === 'price') return !['county-catalog-price', 'merchant-comparable-ask', 'merchant-photo-candidate-ask'].includes(figure.row.priceRole)
   if (metric === 'sales') return figure.status !== 'Estimated' && Boolean(figure.row.periodStart && figure.row.periodEnd)
-  if (metric === 'delivery') return figure.row.priceRole !== 'china-domestic-shipping'
+  if (metric === 'delivery') return !['china-domestic-shipping', 'merchant-photo-candidate-shipping'].includes(figure.row.priceRole)
   if (metric === 'freight') return figure.row.label === 'International freight per order' || figure.row.priceRole === 'exact-international-freight'
   if (metric === 'tax') return figure.row.label === 'Combined entry charges for this order quantity' || figure.row.priceRole === 'seller-prepaid-import-charges'
   if (metric === 'landed') return figure.row.label === 'Projected landed cash cost' || figure.row.priceRole === 'merchant-delivered-landed-cost'
-  if (metric === 'sellingFees') return figure.row.priceRole === 'marketplace-completed-sale-fee'
-  if (metric === 'profit') return figure.row.label === 'Projected order contribution' || figure.row.priceRole === 'completed-resale-projected-net'
+  if (metric === 'sellingFees') return ['marketplace-completed-sale-fee', 'benchmark-marketplace-fee'].includes(figure.row.priceRole)
+  if (metric === 'profit') return figure.row.label === 'Projected order contribution' ||
+    ['completed-resale-projected-net', 'benchmark-one-unit-net'].includes(figure.row.priceRole)
   return true
 }
 
@@ -308,7 +320,7 @@ export default function ProductDataTable({report}) {
       </tr>}
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
-        if (['origin', 'orderMinimum', 'itemSpecs', 'alternateSellers', 'wholesaleDeliveries'].includes(metric) && !items.length) return null
+        if (['origin', 'orderMinimum', 'itemSpecs', 'alternateSellers', 'wholesaleDeliveries', 'outbound'].includes(metric) && !items.length) return null
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)

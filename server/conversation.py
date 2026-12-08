@@ -406,8 +406,11 @@ def estimate_state(payload, previous, product=None):
     same_scope=carries and old.get("destination")==target and old.get("channel")==channel
     fields=with_order_scope(old.get("fields") or {}) if same_scope else {}
     goal="profit" if COST_INTENT.search(q) else "landed-cost" if COST_QUESTION.search(q) else (old.get("goal") if same_scope else None) or "profit"
-    return {"candidates":[product] if product else [],"selected":0 if product else None,"destination":target,
-            "fields":{**fields,**field_matches(q)},"chatDirection":payload["direction"],"goal":goal,"channel":channel}
+    state={"candidates":[product] if product else [],"selected":0 if product else None,"destination":target,
+           "fields":{**fields,**field_matches(q)},"chatDirection":payload["direction"],"goal":goal,"channel":channel}
+    if product and product.get("kind")=="photo category" and product.get("photoIdentification"):
+        state.update(photoIdentification=product["photoIdentification"],choices=old.get("choices") or [])
+    return state
 
 
 def product_look(payload, previous, product, identification="", category=None):
@@ -1095,6 +1098,11 @@ def respond(payload,previous=None):
         q,re.I)
     if not image and (RECHECK.fullmatch(q) or scoped_recheck):
         return recheck_previous(payload,previous,messages)
+    if (not image and not direction_changed and not NEW_SCENARIO.search(q) and
+            not product_investment.candidate_rows(previous) and (photo:=payload.get("_productPhoto")) and
+            product_investment.photo_research_request(q)):
+        if intake:=product_investment.product_intake({**payload,"image":photo},previous):
+            return intake
     if not image:
         if shortlist := category_shortlist(payload, previous):
             return shortlist

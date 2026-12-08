@@ -66,6 +66,8 @@ def _ebay_records():
            "unit":"USD per order", "conditions":"Published reference for standard orders. Some categories or programs have exceptions."}
     yield {**_record("eBay", EBAY_STANDARD, "Basic fees for most categories > Most categories", "eBay US · No Store · Most categories",
                      "13.6% through USD 7,500; 2.35% on the excess"), **general, "unit":"Percentage of fee basis per item",
+           "rateTiers":[{"through":"7500","percent":"13.6"},{"through":None,"percent":"2.35"}],
+           "orderFeeTiers":[{"through":"10.00","amount":"0.30"},{"through":None,"amount":"0.40"}],
            "conditions":"Published reference for most categories. A seller’s exact plan, listing category and fee basis determine applicability."}
     for category, (name, path, category_url, store_row, store_rate) in EBAY_CATEGORIES.items():
         category_record = _record("eBay", category_url, f"U.S. catalog · category {category}", "Listing category", path)

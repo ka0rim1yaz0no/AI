@@ -41,8 +41,8 @@ def market_offer(row, records, currency, markets, as_of):
         return None
     role = row.get("priceRole")
     catalog = role == "county-catalog-price"
-    example = role == "merchant-comparable-ask"
-    if role not in ("merchant-retail-ask", "county-retail-ask", "county-catalog-price", "merchant-comparable-ask") and not (
+    example = role in {"merchant-comparable-ask", "merchant-photo-candidate-ask"}
+    if not example and role not in ("merchant-retail-ask", "county-retail-ask", "county-catalog-price") and not (
         role == "ebay-browse-observation" and row.get("label") == "Asking price"
     ):
         return None
@@ -56,7 +56,11 @@ def market_offer(row, records, currency, markets, as_of):
             return None
     except ValueError:
         return None
-    observed, checked = (boundary(row.get(key), end=True) for key in ("observationDate", "checkedAt"))
+    observed = boundary(row.get("observationDate"), end=True)
+    manual_same_day = role == "merchant-photo-candidate-ask" and row.get("checkedMethod") == "manual-storefront"
+    if manual_same_day and row.get("checkedAt") != as_of.date().isoformat():
+        return None
+    checked = boundary(row.get("checkedAt"), end=not manual_same_day)
     if not observed or not checked or not -5 <= (as_of-checked).total_seconds()/60 <= 24*60:
         return None
     if not 0 <= (as_of.date()-observed.date()).days <= (30 if catalog else 7):
@@ -137,9 +141,9 @@ def add_market_break_even(report):
     eligible = [record for row in records if (record := market_offer(row, records, currency, markets, as_of))]
     if not eligible:
         return report
-    exact = [item for item in eligible if item[-1].get("priceRole") != "merchant-comparable-ask"]
+    exact = [item for item in eligible if item[-1].get("priceRole") not in {"merchant-comparable-ask", "merchant-photo-candidate-ask"}]
     catalog, _, _, price, country, delivery, record = max(exact, key=lambda item: (not item[0], item[1], item[2])) if exact else eligible[0]
-    example = record.get("priceRole") == "merchant-comparable-ask"
+    example = record.get("priceRole") in {"merchant-comparable-ask", "merchant-photo-candidate-ask"}
     total = price * count
 
     def money(number):

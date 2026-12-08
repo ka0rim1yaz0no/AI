@@ -45,6 +45,7 @@ CATEGORY_MARKETS = (
     (r"camera|laptop|keyboard|display|computer|electronics|电脑|相机|显示器", ["Best Buy", "Newegg"]),
     (r"tool|drill|hardware|building|lumber|工具|电钻|建材", ["Home Depot", "Lowe's"]),
     (r"furniture|sofa|table|desk|家居|桌|沙发", ["Wayfair", "Target"]),
+    (r"\b(?:snapbacks?|baseball (?:caps?|hats?)|headwear)\b|棒球帽|鸭舌帽", ["Shopify", "Poshmark", "Mercari"]),
     (r"shoe|dress|clothing|jeans|handbag|apparel|衣|鞋|服装", ["Poshmark", "SHEIN Marketplace"]),
     (r"grocery|beer|vodka|food|rice|snack|饮料|食品|零食", ["Walmart", "Costco"]),
 )

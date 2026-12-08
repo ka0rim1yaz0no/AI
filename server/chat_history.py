@@ -241,6 +241,7 @@ def memory_rows(db, owner, row, before):
                   ELSE json_extract(request,'$.query') END,1,?) AS excerpt,
       substr(json_extract(result,'$.answer'),1,?) AS answer,
       json_extract(result,'$.kind') AS kind,
+      json_type(request,'$.image')='text' AS has_photo,
       (json_type(result,'$.marketplace')='object' OR json_type(result,'$.trendRoundup')='object' OR
        json_type(result,'$.websiteScan')='object') AS market_scope,
       (json_array_length(result,'$.investmentContext.candidates')>0 OR json_array_length(result,'$.productCandidates')>0 OR
@@ -269,16 +270,16 @@ def older_excerpts(history, query, recent_sequences):
 
 
 def remembered_product(db, owner, row, payload, history, previous, reference):
-    from product_investment import SUGGESTION_HEADING, SUGGESTION_INTENT, candidate_rows, keeps_product_context
+    from product_investment import SUGGESTION_HEADING, SUGGESTION_INTENT, candidate_rows, keeps_product_context, product_photo_request
 
     direction_changed = payload.get("previousDirection") not in (None,row["direction"])
     if payload.get("image") or direction_changed and reference is None or not wants_product_memory(payload["query"]):
-        return None
+        return None, None
     for index, past in enumerate(history):
         question = past["question"] or ""
         structured = index == 0 or past["has_product"]
         suggested = past["kind"] == "general" and (SUGGESTION_INTENT.search(question) or SUGGESTION_HEADING.search(past["answer"] or ""))
-        if structured or suggested:
+        if structured or suggested or past["has_photo"]:
             if index == 0 and previous is not None:
                 report = previous
             else:
@@ -286,12 +287,19 @@ def remembered_product(db, owner, row, payload, history, previous, reference):
                                     (owner,row["chat"],past["seq"],row["direction"])).fetchone()
                 report = json.loads(record["result"]) if record and record["result"] else None
             if candidate_rows(report):
-                return report if report is not previous else None
+                return (report if report is not previous else None), None
+            if past["has_photo"] and past["kind"]=="general" and product_photo_request(question):
+                if report and report.get("investmentContext",{}).get("photoIdentification"):
+                    return (report if report is not previous else None), None
+                # Reinspect a legacy chat upload locally. The old assistant's prose is not a product identifier.
+                photo=db.execute("SELECT json_extract(request,'$.image') AS photo FROM chat_turns WHERE owner=? AND chat=? AND seq=? AND direction=?",
+                                 (owner,row["chat"],past["seq"],row["direction"])).fetchone()
+                return None, photo["photo"] if photo else None
         if RESET_TOPIC.search(question) or ((past["market_scope"] or past["kind"] != "general" or COMMERCE_TOPIC.search(question))
                                             and not (keeps_product_context(question) or wants_product_memory(question))):
             # An unrelated trade request starts a new investigation. A casual detour does not change the previous product.
             break
-    return None
+    return None, None
 
 
 def start(db, owner, job_id):
@@ -339,7 +347,7 @@ def start(db, owner, job_id):
         answer = parsed.get("answer") or (decision.get("reason") if isinstance(decision,dict) else "") or parsed.get("title") or ""
         messages[0:0] = [{"role":"user","content":question[:1800]},{"role":"assistant","content":str(answer)[:1800]}]
     history = list(memory_rows(db,owner,row,before)) if before>1 else []
-    investment_reference = remembered_product(db,owner,row,payload,history,previous,ref)
+    investment_reference, product_photo = remembered_product(db,owner,row,payload,history,previous,ref)
     excerpts = older_excerpts(history,payload["query"],recent_sequences)
     if row["seq"] == 1:
         parent = db.execute("""SELECT r.body FROM chats c JOIN reports r ON r.id=c.parent_report AND r.owner=c.owner
@@ -350,7 +358,7 @@ def start(db, owner, job_id):
             messages = [{"role":"user","content":str(previous.get("query") or previous.get("title"))[:1800]},
                         {"role":"assistant","content":str(previous.get("answer") or (decision.get("reason") if isinstance(decision,dict) else "") or previous.get("title"))[:1800]}]
     return {**payload,"mode":"chat","messages":messages,"_externalHistory":external_history[-4:],
-            "_investmentReference":investment_reference,"_chatMemory":{"messages":excerpts}}, previous
+            "_investmentReference":investment_reference,"_productPhoto":product_photo,"_chatMemory":{"messages":excerpts}}, previous
 
 
 def finish(db, owner, job_id, result=None, error=None):

@@ -1,0 +1,69 @@
+import json
+import unittest
+from unittest.mock import patch
+
+import marketplace_directory
+import photo_market_refs as photos
+from sources import SourceHTTPError
+from test_site_crawl import Publisher, html
+
+
+CAP = "Black flat-brim baseball cap"
+SUBJECT = {"kind": "photo category", "name": CAP,
+           "photoIdentification": {"name": CAP, "candidates": ["Tribal T-Star snapback"]}}
+STAMP = "2026-12-08T15:42:00+00:00"
+
+
+class PhotoMarketplaceReferences(unittest.TestCase):
+    def test_snapshot_is_bound_to_observation_day_and_does_not_supply_transaction_inputs(self):
+        def reader(url, *_args, **_kwargs):
+            if url == photos.TRIBAL:
+                raise SourceHTTPError(429)
+            return []
+
+        with patch.object(photos, "read_catalog", side_effect=reader):
+            rows, attempts = photos.observations(SUBJECT, "CN_US", lambda *_a, **_k: [], STAMP)
+            later, _ = photos.observations(SUBJECT, "CN_US", lambda *_a, **_k: [], "2026-12-09T00:01:00+00:00")
+        self.assertEqual([row["priceRole"] for row in rows], [photos.CANDIDATE, photos.CANDIDATE_DELIVERY])
+        offer, shipping = rows
+        self.assertEqual((offer["recordUrl"], offer["value"], offer["observationDate"]), (photos.TRIBAL_VARIANT, "USD 45.00", "2026-12-08"))
+        self.assertEqual((shipping["recordUrl"], shipping["value"], shipping["quantity"]), (photos.TRIBAL_POLICY, "USD 7.00", 1))
+        self.assertTrue(all(row["displayOnly"] and not row["useForCost"] for row in rows))
+        self.assertEqual(attempts[0]["httpStatus"], 429)
+        self.assertFalse(later)
+
+    def test_a_reopened_product_overrides_snapshot_even_when_sold_out(self):
+        result = {"priceRole": photos.CANDIDATE, "value": "USD 42.00", "availabilityStatus": "reported-unavailable"}
+        with patch.object(photos, "read_catalog", side_effect=lambda url,*_args,**_kwargs: [result] if url == photos.TRIBAL else []):
+            rows, _ = photos.observations(SUBJECT, "CN_US", lambda *_a, **_k: [], STAMP)
+        self.assertEqual(rows, [result])
+
+    def test_selects_only_black_adjustable_variant_with_independent_us_market_evidence(self):
+        black = "YP Classics Premium Flat Bill Snapback Cap, Black, Adjustable"
+        camo = "YP Classics Premium Flat Bill Snapback Cap, Black/Camo, Adjustable"
+
+        def product(title, sku, amount):
+            return {"@type":"Product", "name":title,"sku":sku,
+                    "offers":{"@type":"Offer","price":amount,"priceCurrency":"USD", "availability":"https://schema.org/InStock"}}
+
+        products = [product(camo, "CAMO", "9.31"), product(black, "BLACK", "8.69")]
+        markup = '<script type="application/ld+json">'+json.dumps(products)+'</script>'
+        robots = "User-agent: *\nAllow: /"
+        page = html(black, '<p>37+ of this style ship free to the continental US.</p>'+markup)
+        pubs = {"https://standardblanks.com/robots.txt":robots, photos.BLANK_CAP:page}
+        with patch("site_crawl.pace"), patch("site_crawl.read_public", side_effect=Publisher(pubs)):
+            row, = photos.read_catalog(photos.BLANK_CAP,CAP,"CN_US",photos.COMPARABLE,
+                                       title_check=lambda product:product["name"]==black)
+            foreign = photos.read_catalog(photos.BLANK_CAP,CAP,"US_CN",photos.COMPARABLE,
+                                          title_check=lambda product:product["name"]==black)
+        self.assertEqual((row["variant"], row["sku"], row["country"], row["value"]), (black,"BLACK","US","USD 8.69"))
+        self.assertTrue(row["comparableExample"])
+        self.assertFalse(row["useForCost"])
+        self.assertFalse(foreign)
+
+    def test_photo_scope_and_directory_keep_catalog_sources_separate(self):
+        image = {**SUBJECT, "photoIdentification":{"candidates":["Tribal T-Star snapback", "private order email"]}}
+        self.assertEqual(photos.scope(image), (CAP, ("Tribal T-Star snapback",)))
+        self.assertIsNone(photos.scope({**SUBJECT, "kind":"user-named"}))
+        plan = marketplace_directory.select(CAP, "CN_US")
+        self.assertEqual([row["platform"] for row in plan["platforms"]][:4], ["Shopify", "Poshmark", "Mercari", "eBay"])

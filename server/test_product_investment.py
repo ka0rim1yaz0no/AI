@@ -188,7 +188,7 @@ class ProductInvestment(unittest.TestCase):
 
     def test_photo_waits_for_confirmation_before_using_a_product_match(self):
         intro=ask(READY)
-        with patch("research.identify_image",return_value=(["Portable label printer","Mini thermal receipt printer"],"Find the model label.")):
+        with patch("research.inspect_product_image",return_value={"name":"","candidates":["Portable label printer","Mini thermal receipt printer"],"question":"Find the model label."}):
             photo=ask("Here's the product photo.",intro,image="test-image")
         self.assertIn("Possible matches",photo["answer"])
         self.assertTrue(photo["investmentContext"]["awaitingProduct"])
@@ -197,6 +197,43 @@ class ProductInvestment(unittest.TestCase):
         self.assertEqual(selected["productCandidates"][0]["name"],"Mini thermal receipt printer")
         self.assertIn("assumes an order quantity of 1 unit",selected["answer"])
         self.assertNotIn("sellingPrice",selected["economicInputs"])
+
+    def test_blank_photo_and_profit_followups_keep_visual_category_and_hypotheses_separate(self):
+        observation={"name":"Black flat-brim baseball cap","candidates":["Tribal T-Star snapback"],"question":"Find the inside label."}
+        with patch("research.inspect_product_image",return_value=observation) as vision:
+            photo=ask("",image="fixture")
+            self.assertEqual(photo["title"],"Black flat-brim baseball cap")
+            self.assertIn("Possible matches",photo["answer"])
+            self.assertNotIn("economicInputs",photo)
+            followup=ask("is this product is best to invest and profitable?",photo)
+            vision.assert_called_once_with("fixture")
+        item=followup["productCandidates"][0]
+        self.assertEqual(item["kind"],"photo category")
+        self.assertEqual(followup["productEvidence"]["subject"],observation["name"])
+        self.assertEqual(item["photoIdentification"]["candidates"],["Tribal T-Star snapback"])
+        self.assertEqual(followup["economicInputs"]["quantity"],1)
+        self.assertNotIn("unitPrice",followup["economicInputs"])
+        self.assertNotIn("sellingPrice",followup["economicInputs"])
+        self.assertIn("Photo-based comparison",followup["productOverview"]["assessment"])
+        for query in ("Is it profitable?", "Should I import this product?", "What about import tax?"):
+            with self.subTest(query=query):
+                report=ask(query,followup)
+                self.assertEqual(report["productCandidates"][0]["name"],observation["name"])
+                self.assertIn("photoIdentification",report["investmentContext"])
+        selected=ask("1",followup)
+        self.assertEqual(selected["productCandidates"][0]["kind"],"user-confirmed photo candidate")
+        self.assertEqual(selected["productEvidence"]["subject"],"Tribal T-Star snapback")
+        self.assertNotIn("photoIdentification",selected["investmentContext"])
+
+    def test_commercial_qualifiers_do_not_become_product_names(self):
+        from product_investment import requested_names
+
+        for query in ("is this product is best to invest and profitable?", "Would it be safe to invest or profitable?",
+                      "Is it worth it to invest?", "Is the product profitable?"):
+            with self.subTest(query=query):
+                self.assertEqual(requested_names(query),[])
+        self.assertEqual(requested_names("Would importing a USB-C hub be profitable?"),["USB-C hub"])
+        self.assertEqual(requested_names("Is investing in a Tribal T-Star snapback profitable?"),["Tribal T-Star snapback"])
 
     def test_expired_or_wrong_tier_quote_stays_visible_without_feeding_the_estimate(self):
         waiting=ask(READY)

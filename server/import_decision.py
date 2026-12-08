@@ -6,7 +6,7 @@ from automatic_economics import (
     DELIVERED_MINIMUM, GOODS_TARGET_MINIMUM, TARGET_MINIMUM, evidence_input, is_exact_single_piece_goods,
 )
 from delivered_offers import BEFORE_DUTIES, DELIVERED, ROUTES, cash, current_offer, fresh
-from resale_economics import COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time
+from resale_economics import BENCHMARK_CEILING, BENCHMARK_NET, COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time
 from site_products import amount_key, boundary
 
 
@@ -199,6 +199,10 @@ def build_import_decision(report):
     before_duties = current_delivery(rows, BEFORE_DUTIES, route, product, checked)
     goods = before_duties or (unique(row for row in rows if is_exact_single_piece_goods(row, checked)
                                    and scope_matches(row, product)) if route == "CN_US" else None)
+    benchmark = next((row for row in rows if row.get("priceRole") == BENCHMARK_CEILING and row.get("conditional")
+                      and row.get("calculationInputs") and exact_amount(row, checked)), None)
+    scenario_net = next((row for row in rows if row.get("priceRole") == BENCHMARK_NET and row.get("conditional")
+                         and row.get("calculationInputs") and exact_amount(row, checked)), None)
     sale = None
     if goal != "landed-cost" and not set(fields) - TRADE_FIELDS:
         net, spread, sale = resale_records(rows, market, state.get("channel"), product, checked)
@@ -208,11 +212,15 @@ def build_import_decision(report):
                             "Check that the purchase terms and selling costs still apply to your order.",
                             (checkpoint("resale", "Completed sale", "The comparison uses the matched condition, pack, and payment records."),),
                             [net])
+        if scenario_net and landed:
+            return decision("scenario", "See the one-unit result using published resale fees and local postage.",
+                            "Confirm the parcel, seller account and delivery address before ordering.",
+                            figures=[landed, scenario_net])
         if spread and landed:
             return decision("pending", "A comparable sale establishes the item-price spread.",
                             "Verify the seller fee, local purchase tax, buyer shipping charge, and outbound fulfillment for the matched sale.",
                             (checkpoint("resale", "Completed sale", "The spread compares item price with delivered acquisition."),),
-                            [spread])
+                            [spread, *([benchmark] if benchmark else [])])
     if landed:
         figures = [landed]
         details = [checkpoint("cost", "Published delivered acquisition", "The seller includes import charges for the cited delivery scope.")]
@@ -266,6 +274,10 @@ def build_import_decision(report):
         return decision("pending", "A completed sale provides a price benchmark.",
                         "Confirm the seller’s one-unit acquisition offer, freight, and import charges before comparing costs.",
                         (checkpoint("sales", "Completed sale", "Check the documented variant and condition against the purchase option."),),
-                        [sale])
+                        [sale, *([benchmark] if benchmark else [])])
+    if benchmark:
+        return decision("scenario", "The observed price gives this order a cost limit.",
+                        "Compare the limit with the delivered cost for the exact product. An asking price shows what a seller requests.",
+                        figures=[benchmark])
     return decision("pending", "The records checked leave the one-unit import decision unresolved.",
                     "Confirm the exact variant and a seller’s deliverable one-unit price for your destination.")
