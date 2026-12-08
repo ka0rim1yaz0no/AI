@@ -77,6 +77,7 @@ def image_payload(data):
 
 def inspect_product_image(data):
     import openai_provider
+    from evidence_prices import MODEL_CODE
     if os.getenv("AISSISTLY_HOSTED", "") == "1":
         raise SourceError("Image recognition runs on the local PC. Add the label or material in the online workspace.")
     if os.getenv("AISSISTLY_VISION", "on").lower() == "off":
@@ -86,7 +87,7 @@ def inspect_product_image(data):
     if not re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", model) or "cloud" in model.lower():
         raise SourceError("Choose a locally installed vision model.")
     response = openai_provider.complete(local_json,url + "/api/chat", {
-        "model": model, "stream": False, "format": "json",
+        "model": model, "stream": False, "think": False, "format": "json",
         "options": {"temperature": 0, "num_predict": 120, "num_ctx": 2048},
         "messages": [{"role": "user", "images": [image_payload(data)], "content":
             'Give JSON only: "observedType" is a short generic product type with visible color or shape, '
@@ -102,9 +103,10 @@ def inspect_product_image(data):
         names, observed_type, question = (info.get(field) for field in ("matches", "observedType", "question"))
         visible_text = clipped(info.get("visibleText"), 80) if isinstance(info.get("visibleText"), str) else ""
         mark = clipped(info.get("mark"), 100) if isinstance(info.get("mark"), str) else ""
+        identity_parts = (visible_text, *MODEL_CODE.findall(visible_text))
         matches = [clipped(item, 100) for item in (names if isinstance(names, list) else [])
-                   if len(visible_text) >= 3 and isinstance(item, str)
-                   and re.search(r"(?<!\w)" + re.escape(visible_text.casefold()) + r"(?!\w)", item.casefold())][:2]
+                   if isinstance(item, str) and any(len(part) >= 3 and re.search(
+                       r"(?<!\w)" + re.escape(part) + r"(?!\w)", item, re.I) for part in identity_parts)][:2]
         return {"name": clipped(observed_type, 100) if isinstance(observed_type, str) else "",
                 "mark": mark, "candidates": matches, "question": clipped(question, 250) if isinstance(question, str) else ""}
     except (KeyError, ValueError, TypeError, AttributeError) as exc:

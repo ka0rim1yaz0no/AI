@@ -18,4 +18,4 @@ for _ in {1..20}; do
     if curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then break; fi
     sleep 1
 done
-curl -fsS --max-time 900 http://127.0.0.1:11434/api/pull -H 'Content-Type: application/json' -d '{"model":"gemma3:4b","stream":false}' | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d); assert d.get("status")=="success"'
+curl -fsS --max-time 900 http://127.0.0.1:11434/api/pull -H 'Content-Type: application/json' -d '{"model":"qwen3.5:2b","stream":false}' | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d); assert d.get("status")=="success"'

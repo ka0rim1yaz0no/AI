@@ -67,12 +67,16 @@ class PhotoMarketplaceReferences(unittest.TestCase):
                     "matches":["Unrelated name"], "question":"Side label"}
         def inspect(fields):
             response = {"message":{"content":json.dumps(fields)}}
-            with patch("research.image_payload", return_value="demo"), patch("openai_provider.complete", return_value=response):
-                return inspect_product_image("demo")
+            with patch("research.image_payload", return_value="demo"), patch("openai_provider.complete", return_value=response) as complete:
+                photo = inspect_product_image("demo")
+            self.assertIs(complete.call_args.args[2]["think"], False)
+            return photo
 
         self.assertEqual(inspect(observed)["candidates"], [])
         self.assertEqual(inspect({**observed, "visibleText":"Tribal", "matches":["Tribal T-Star", "Unrelated name"]})["candidates"],
                          ["Tribal T-Star"])
+        self.assertEqual(inspect({**observed, "visibleText":"松禾保温杯\nSH-480", "matches":[
+            "松禾保温杯", "SH-4800", "SH-480 insulated bottle"]})["candidates"], ["SH-480 insulated bottle"])
 
     def test_selects_only_black_adjustable_variant_with_independent_us_market_evidence(self):
         black = "YP Classics Premium Flat Bill Snapback Cap, Black, Adjustable"
