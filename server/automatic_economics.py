@@ -43,12 +43,16 @@ def add_published_costs(report):
         return report
     sections = report["sections"]
     rows = [row for section in sections for row in section["items"]]
+    if quantity == 1 and any(row.get("priceRole") in {"merchant-delivered-landed-cost", "merchant-price-and-international-delivery"}
+           and row.get("route") == report["direction"]
+           and row.get("status") == "calculated" and recent(row, checked) for row in rows):
+        return report
     parts = []
     included = []
 
     if report["direction"] == "US_CN":
         # A foreign retail purchase is an example budget for goods, never a verified wholesale offer.
-        offers = [offer for row in rows if row.get("priceRole") == "us-source-retail-ask"
+        offers = [offer for row in rows if row.get("priceRole") == "us-source-retail-ask" and row.get("standalonePurchase") is not False
                   and (offer := market_offer({**row, "priceRole": "merchant-retail-ask"}, [], "USD", {"US"}, checked))]
         if not offers:
             return report

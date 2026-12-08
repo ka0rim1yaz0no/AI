@@ -8,6 +8,7 @@ const executablePath = process.env.AISSISTLY_CHROME || (existsSync(localChrome) 
 const browser = await chromium.launch({ executablePath, headless: true })
 const cases = [
   { name: 'OXO Good Grips Swivel Peeler', reverse: true },
+  { name: 'OXO Good Grips Swivel Peeler', reverse: false },
   { name: 'Pololu 2133', reverse: true },
   { name: 'Smirnoff Vodka 750 mL', reverse: false },
   { name: 'Allagash White 6-Pack', reverse: false },
@@ -41,10 +42,19 @@ async function check({ name, reverse }) {
     assert.equal(model.direction, reverse ? 'US_CN' : 'CN_US')
     const figures = (model.sections || []).flatMap(section => section.items || [])
     const postage = figures.find(row => row.label === 'USPS published small-parcel postage benchmark')
+    const delivery = figures.find(row => row.priceRole === 'exact-international-freight')
     const subtotal = figures.find(row => row.priceRole === 'published-cost-subtotal')
     if (reverse) {
-      assert.ok(postage?.recordUrl?.startsWith('https://pe.usps.com/'))
-      await expect(table.getByRole('row', { name: /^Import freight/ })).toContainText(postage.value)
+      assert.ok(delivery?.recordUrl || postage?.recordUrl?.startsWith('https://pe.usps.com/'))
+      await expect(table.getByRole('row', { name: /^Import freight/ })).toContainText((delivery || postage).value)
+    }
+    if (name === 'OXO Good Grips Swivel Peeler') {
+      const offer = figures.find(row => row.sourceName === 'Hardware Supply' && /retail asking price/i.test(row.label))
+      assert.match(offer?.recordUrl || '', /^https:\/\/www\.myhardwaresupply\.com\//)
+      await expect(table.getByRole('row', { name: /^Manufacturing origin/ })).toContainText('China')
+      await expect(table.getByRole('row', { name: /^Seller’s order minimum/ })).toContainText('USD')
+      await expect(table.getByText(offer.value, { exact: true }).first()).toBeVisible()
+      assert.equal(figures.some(row => row.priceRole === 'china-us-origin-surcharge-scenario'), false)
     }
     if (name === 'Pololu 2133') {
       assert.ok(subtotal?.calculationInputs.length >= 2)

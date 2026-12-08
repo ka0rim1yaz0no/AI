@@ -1071,20 +1071,26 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     from marketplace_directory import attach_plan
     attach_plan(report,name,payload.get("query",""),links=dossier.get("supplierLinks",[]),budget=budget)
     report=add_cost_checks(report,payload)
-    if not postage and q == 1 and "freight" not in fields:
+    has_delivery=any(row.get("priceRole")=="exact-international-freight"
+                     for section in report["sections"] for row in section["items"])
+    if not postage and not has_delivery and q == 1 and "freight" not in fields:
         from postal_rates import lookup_usps_benchmark
+        from sf_rates import lookup_sf_benchmark
 
-        benchmark=lookup_usps_benchmark(route,variant=name,query=payload.get("query",""))
+        lookup_benchmark=lookup_usps_benchmark if route=="US_CN" else lookup_sf_benchmark
+        benchmark=lookup_benchmark(route,variant=name,query=payload.get("query",""))
         if benchmark and benchmark.get("rows"):
-            report["sections"].append({"title":"Published small-parcel postage","items":benchmark["rows"]})
+            report["sections"].append({"title":"Published international parcel rates","items":benchmark["rows"]})
             report["sources"].extend({"url":row["recordUrl"],"title":row["sourceName"],"evidenceRole":"record",
                                       "recordLocator":row["recordLocator"],"checkedAt":row["checkedAt"]}
                                      for row in benchmark["rows"] if row.get("recordUrl"))
         if benchmark and benchmark.get("attempts"):
             report.setdefault("costSourceChecks",[]).extend(benchmark["attempts"])
     from automatic_economics import add_published_costs
+    from delivered_offers import add_delivered_spread
 
     report=add_published_costs(report)
+    report=add_delivered_spread(report)
     if not cost_only:
         report=add_market_break_even(report)
     if postage and postage.get("attempts"):

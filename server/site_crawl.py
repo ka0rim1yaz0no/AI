@@ -397,7 +397,7 @@ def map_locations(body):
     return root,urls
 
 
-def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000,frontier=None,visited=None):
+def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000,frontier=None,visited=None,on_page=None):
     """Return bounded page records and a resumable URL frontier for an explicitly supplied site."""
     count_limit=max(1,min(int(max_pages),12))
     seconds=max(0.1,min(float(max_seconds),45))
@@ -550,6 +550,8 @@ def scan_site(seed_url,query="",*,max_pages=8,max_seconds=24,max_bytes=6_000_000
         products=extract_products(html,final,checked)
         if not (doc.passages or doc.headings or doc.tables or products or doc.description or doc.links):
             raise PageSkip("unreadable","No readable product, policy or catalog content was available in the public HTML.")
+        if on_page is not None:
+            on_page(final,html)
         seen.update((requested,final))
         pending.pop(final,None)
         useful=[]

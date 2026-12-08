@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from reference_checks import federal_exchange, reference_plan, vat_provision
 from site_products import amount_key, boundary
 from sources import SourceError, exact_tariff_line, now, read_public
+import cn_commercial
 import us_excise
 
 
@@ -35,6 +36,8 @@ UPFRONT_FIELDS = {"quantity", "unitPrice", "fx", "freight", "insurance", "entryC
 
 def market_offer(row, records, currency, markets, as_of):
     """Verify the dated offer basis for an illustrative resale scenario."""
+    if row.get("crossBorderOffer"):
+        return None
     role = row.get("priceRole")
     catalog = role == "county-catalog-price"
     example = role == "merchant-comparable-ask"
@@ -354,6 +357,13 @@ def excise_record(report):
         return [], str(exc)[:240]
 
 
+def china_surcharge_record(report):
+    try:
+        return cn_commercial.references(report),None
+    except (SourceError, OSError, ValueError, LookupError, http.client.HTTPException, InvalidOperation) as exc:
+        return [],str(exc)[:240]
+
+
 def add_cost_checks(report, payload):
     if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","true","yes"):
         return report
@@ -379,18 +389,22 @@ def add_cost_checks(report, payload):
         customs_label="PRC VAT Law"
         customs_url=next((ref["url"] for ref in reference_plan("US_CN",["cn-duty"],query) if ref["id"]=="cn_vat"),None)
     check_excise=us_excise.eligible(report)
-    with ThreadPoolExecutor(max_workers=len(checks)+bool(customs_url)+check_excise) as pool:
+    check_cn_surcharge=state.get("destination")=="China"
+    with ThreadPoolExecutor(max_workers=len(checks)+bool(customs_url)+check_excise+check_cn_surcharge) as pool:
         jobs = {k:pool.submit(lookup,k,bool(payload.get("_freshSources"))) for k in checks}
         if customs_url:
             jobs["customs"]=pool.submit(customs_record,code,customs_url)
         if check_excise:
             jobs["excise"]=pool.submit(excise_record,report)
+        if check_cn_surcharge:
+            jobs["cn_surcharge"]=pool.submit(china_surcharge_record,report)
         results = {k:job.result() for k,job in jobs.items()}
     rows = []
     attempts = []
     name = report["description"]
     for key,(records,error) in results.items():
         url,title = ((customs_url,customs_label) if key=="customs" else (us_excise.RATES,us_excise.TTB) if key=="excise" else
+                     (cn_commercial.POLICY_INDEX,cn_commercial.PUBLISHER) if key=="cn_surcharge" else
                      (SELLER_FEES,"eBay US selling fees") if key=="ebay" else (H10,"Federal Reserve H.10"))
         attempts.append({"sourceName":title,"url":records[0]["recordUrl"] if records else url,
                          "status":"unavailable" if error else "confirmed",
@@ -399,12 +413,12 @@ def add_cost_checks(report, payload):
         for row in records:
             if row.get("storePhoneRow") and not re.search(r"\b(phone|iphone|smartphone|huawei mate|galaxy s\d+)\b",name,re.I):
                 continue
-            rows.append(row if key=="excise" else {**row, "variant":name})
+            rows.append(row if key in ("excise","cn_surcharge") else {**row, "variant":name})
     report["costSourceChecks"]=attempts
     if not rows:
         return report
     sections = report.setdefault("sections",[])
-    customs_rows=[*results.get("customs",([],None))[0],*results.get("excise",([],None))[0]]
+    customs_rows=[*results.get("customs",([],None))[0],*results.get("excise",([],None))[0],*results.get("cn_surcharge",([],None))[0]]
     reference_rows=[row for row in rows if not any(row["recordUrl"]==r["recordUrl"] and row["recordLocator"]==r["recordLocator"] for r in customs_rows)]
     if reference_rows:
         sections.append({"title":"Exchange rate and selling-cost references" if wants_fees else "Exchange rate reference","items":reference_rows})
@@ -418,10 +432,12 @@ def add_cost_checks(report, payload):
             if scenario:=general_duty_example(row,fields.get("customs",{})):
                 sections[-1]["items"].append(scenario)
                 report["answer"]+="\n\nThe General-column scenario is "+scenario["formula"]+". Other applicable duties, taxes and entry fees are separate."
-        elif state.get("destination")=="China":
+        elif state.get("destination")=="China" and results.get("customs",([],None))[0]:
             report["answer"]+="\n\n"+customs_rows[0]["value"]+" The exact product VAT rate and any consumption tax still need the Chinese tariff line and entry date."
         if excise:=results.get("excise",([],None))[0]:
             report["answer"]+=f"\n\nThe standard federal excise scenario is {excise[0]['value']} for {excise[0]['quantity']} × {excise[0]['variant']}, before credits or refunds. See the source and formula in the tax row."
+        if (surcharge:=results.get("cn_surcharge",([],None))[0]) and len(surcharge)==2:
+            report["answer"]+=f"\n\nThe published U.S.-origin measure would add {surcharge[1]['value']} under the stated commercial import assumptions. Other entry charges remain separate."
     sources = report.setdefault("sources",[])
     for row in rows:
         if not any(s.get("url")==row["recordUrl"] and s.get("recordLocator")==row["recordLocator"] for s in sources):

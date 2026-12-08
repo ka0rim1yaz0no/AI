@@ -47,7 +47,7 @@ class CostChecks(unittest.TestCase):
                  "observationDate":"2026-12-08","country":"US","currency":"USD","value":"USD 18.50",
                  "variant":"Packing cube","unit":"listed item","recordUrl":"https://store.example/products/cube",
                  "recordLocator":"Product.Offer.price"}
-        for changed in ({"status":"unverified"},{"observationDate":"2026-11-28"},{"expiresAt":"2026-12-07"},
+        for changed in ({"status":"unverified"},{"observationDate":"2026-11-28"},{"expiresAt":"2026-12-07"}, {"crossBorderOffer":True},
                         {"checkedAt":"2026-12-06T10:00:00Z"},{"value":"USD 0.00"},{"quantity":2}):
             with self.subTest(changed=changed):
                 self.assertNotIn("sections",checks.add_market_break_even(self.market_report({**current,**changed})))

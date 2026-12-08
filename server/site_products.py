@@ -500,6 +500,10 @@ class Records:
                                          "condition":offer.get("itemCondition") or scope.get("condition"),"seller":offer.get("seller")},
                                       **region,amount=amount,currency=currency,shippingTerms=service,shippingOrigin=", ".join(origin.values()) if origin else None,
                                       quantity=quantity,quantityScope=str(quantity or "unspecified"),
+                                      shipsFromCountry=origin.get("country") if origin else None,
+                                      shippingOption=self.loc[id(details)],offerRecordLocator=self.loc[id(node)],
+                                      deliveryDescription=exact_text(details.get("description")),
+                                      offerAvailability=offer.get("availabilityStatus"),
                                       unit="published shipping rate",conditions=conditions,
                                       effectiveDate=offer.get("effectiveDate"),expiresAt=offer.get("expiresAt"),
                                       priceRole="merchant-buyer-shipping",displayOnly=True):

@@ -109,7 +109,7 @@ def clipped(text, length):
 
 
 def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_000, until=None,
-                on_bytes=None, on_headers=None, socket_timeout=5, csv_data=False):
+                on_bytes=None, on_headers=None, socket_timeout=5, csv_data=False, pdf_data=False):
     """Resolve each hop once and connect to the validated address; preserve TLS SNI."""
     for _ in range(redirects + 1):
         if guard:
@@ -146,7 +146,7 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
             query = quote(parsed.query, safe="=&%+/?@:$,;!()*'-._~")
             conn.request("GET", urlunsplit(("", "", path, query, "")), headers={
                 "User-Agent": "AISSISTLY/1.0 (local product research)",
-                "Accept": "text/csv" if csv_data else "application/json" if json_data else "text/html, application/xml, application/xhtml+xml, text/plain",
+                "Accept": "application/pdf" if pdf_data else "text/csv" if csv_data else "application/json" if json_data else "text/html, application/xml, application/xhtml+xml, text/plain",
                 "Accept-Encoding": "identity",
             })
             res = conn.getresponse()
@@ -160,7 +160,9 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
             mime = res.headers.get_content_type()
             json_attachment = (json_data and host == "hts.usitc.gov" and parsed.path == "/reststop/exportList"
                                and mime == "application/octet-stream" and res.headers.get_filename()=="htsdata.json")
-            if mime not in ("text/html", "application/xhtml+xml", "text/plain", "text/xml", "application/xml", "application/rss+xml", "application/atom+xml") and not (json_data and mime == "application/json") and not (csv_data and mime == "text/csv") and not json_attachment:
+            if pdf_data and mime != "application/pdf":
+                raise SourceError("The publisher did not return a PDF.")
+            if not pdf_data and mime not in ("text/html", "application/xhtml+xml", "text/plain", "text/xml", "application/xml", "application/rss+xml", "application/atom+xml") and not (json_data and mime == "application/json") and not (csv_data and mime == "text/csv") and not json_attachment:
                 raise SourceError("This source requires a text or HTML version.")
             deadline = min(time.monotonic() + 8,until if until is not None else float("inf"))
             raw = bytearray()
@@ -179,7 +181,7 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
                 raw.extend(part)
             if len(raw) > limit:
                 raise SourceError("The page exceeds its research byte limit.")
-            return url, raw.decode(res.headers.get_content_charset() or "utf-8", errors="replace")
+            return url, bytes(raw) if pdf_data else raw.decode(res.headers.get_content_charset() or "utf-8", errors="replace")
         finally:
             if until is not None:
                 SOCKET_DEADLINES.discard(sock)
