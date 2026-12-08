@@ -116,14 +116,17 @@ class ProductPromptResearch(unittest.TestCase):
             result=self.ask("How many units did Smirnoff Vodka 750ml sell on eBay today?")
         self.assertIn("did not establish a dated sales count",result["answer"])
         self.assertEqual(result["productEvidence"]["facts"],[row])
+        self.assertFalse(result["productQueryScope"]["items"])
 
     def test_direct_sales_followup_refreshes_stale_dossier_and_keeps_the_exact_variant(self):
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
+        from product_query_scope import market_day
         stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
+        day=market_day("CN",None,datetime.fromisoformat(stamp))[0]-timedelta(days=1)
         product={"name":"Northline Trail Torch PX-38","kind":"user-confirmed photo candidate","sku":"PX38-W",
                  "productUrl":"https://torch.example/products/northline-px38-white"}
         row={"label":"Merchant-reported units sold","value":"3","status":"sourced","priceRole":"merchant-reported-sold-units",
-             "recordUrl":product["productUrl"],"recordLocator":"Offer.sales","periodStart":"2025-01-01","periodEnd":"2025-01-31",
+             "recordUrl":product["productUrl"],"recordLocator":"Offer.sales","periodStart":day.isoformat(),"periodEnd":day.isoformat(),"country":"CN",
              "checkedAt":stamp}
         dossier={"subject":product["name"],"checkedAt":stamp,"facts":[row],"summary":[],"attempts":[],"observations":[]}
         state={"candidates":[product],"selected":0,"destination":"China","chatDirection":"US_CN",
@@ -136,6 +139,7 @@ class ProductPromptResearch(unittest.TestCase):
         self.assertEqual(lookup.call_args.args[1:3],(product,"US_CN"))
         self.assertTrue(lookup.call_args.kwargs["refresh"])
         self.assertIn("published sales figures",repeat["answer"])
+        self.assertEqual(repeat["productQueryScope"]["items"],[row])
         self.assertEqual(repeat["productEvidence"]["facts"],[row])
 
     def test_direct_merchant_listing_runs_the_same_product_evidence_flow(self):

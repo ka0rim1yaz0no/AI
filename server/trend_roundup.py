@@ -57,6 +57,33 @@ FAMILIES={"pool loungers":("home","outdoor"),"artificial flowers":("home",),"sma
           "shopping baskets":("household",),"end-of-bed benches":("furniture",),"decorative signs":("home",),
           "skating equipment":("sports",)}
 GENERAL_ALIASES={word for group in (*PLATFORMS.values(),*GROUPS.values()) for word in group}
+MONTH_NAME = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+ABSOLUTE_DAY = (rf"(?:20\d\d[-/]\d{{1,2}}[-/]\d{{1,2}}|{MONTH_NAME}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+20\d\d|"
+                rf"\d{{1,2}}(?:st|nd|rd|th)?\s+{MONTH_NAME}\.?\s+20\d\d)")
+REQUEST_PERIOD = re.compile(
+    rf"\b(?:(?:as of|on|from|to|through|since|for|during|in)\s+)?(?P<day>{ABSOLUTE_DAY})\b"
+    rf"|\b(?P<relative>yesterday|tomorrow|(?:last|previous|this|next)\s+(?:week|month|year)|(?:last|past|previous|next)\s+\d{{1,3}}\s+(?:days?|weeks?|months?)|\d{{1,3}}\s+days?\s+ago)\b"
+    rf"|\b(?:during|in|for)\s+(?P<month>{MONTH_NAME}(?:\s+20\d\d)?|20\d\d)\b"
+    rf"|\b(?:last|on|next)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+    r"|(?P<zhday>20\d\d年\d{1,2}月\d{1,2}日)|(?P<zhrelative>昨天|昨日|明天|上周|上星期|本周|这周|上个?月|本月|去年|今年|过去\d{1,3}天|近\d{1,3}天)", re.I)
+
+
+def query_period(query):
+    found = list(REQUEST_PERIOD.finditer(query))
+    if not found:
+        return query, None
+    window = {"label": " – ".join(match[0].strip() for match in found)}
+    if len(found) == 1:
+        hit = found[0]
+        raw = hit["day"] or hit["zhday"] or ""
+        cleaned = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b|[,.]", "", raw)
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y年%m月%d日", "%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y"):
+            try:
+                window["day"] = datetime.strptime(cleaned, fmt).date().isoformat()
+                break
+            except ValueError:
+                continue
+    return " ".join(REQUEST_PERIOD.sub(" ", query).split()), window
 
 
 def norm(text):
@@ -177,7 +204,7 @@ def _existing_scope(payload, previous):
             "differentWindow":bool(re.search(r"\b(?:last (?:year|month|week)|yesterday|in 20\d\d|this (?:year|month|week))\b|去年|上月|昨天|上周|本周|本月",q))}
 
 
-def scoped(payload, previous):
+def _scope_without_period(payload, previous):
     q=norm(payload.get("query"))
     if has(q,("china","chinese","taobao","tmall","jd","中国","淘宝","天猫","京东")):
         q=re.sub(r"\b(?:to|into) (?:the )?(?:u\.?s\.?a?\.?|united states)\b","",q)
@@ -202,6 +229,18 @@ def scoped(payload, previous):
             "positions":[int(n) for n in re.findall(r"(?:#|\bno\.?\s*)\s*(\d{1,3})\b",q)],
             "salesOnly":bool(SALES.search(q) or retail.COMMERCE.search(q) and re.search(r"shel(?:f|ves)|selling|sellers?|sales|buying|卖|抢购", q)) or bool(not TREND.search(q) and prior.get("salesOnly")),
             "reviewOnly":bool(re.search(r"\breview(?:s|ed)?\b|好评",q)),"repeatOnly":bool(re.search(r"\brepeat purchase|\brepurchase|复购",q))}
+
+
+def scoped(payload, previous):
+    query, window = query_period(norm(payload.get("query")))
+    prior = ((previous or {}).get("trendRoundup") or {}).get("scope") or {}
+    if window and prior and re.fullmatch(r"(?:what|how) about[?!. ]*|and[?!. ]*|那[呢？? ]*|[?!. ]*", query):
+        scope = dict(prior)
+    else:
+        scope = _scope_without_period({**payload, "query": query}, previous)
+    if window and scope is not None:
+        scope = {**scope, "requestedWindow": window, "differentWindow": window.get("day") != cn_date(now()).isoformat()}
+    return scope
 
 
 def physical_charts(scope):
@@ -394,12 +433,16 @@ def today_proof(row,day):
         return None
     if row.get("platform")=="DiuJi" and any(cn_date(row.get(key))!=day for key in ("chartUpdatedAt","rowUpdatedAt")):
         return None
-    if row.get("periodEnd"):
-        basis="publisher measurement period end"
-        locator=row.get("dateLocator") or row.get("recordLocator")
-    else:
-        basis="publisher chart observation"
-        locator=row.get("dateLocator")
+    # A publisher observation reporting a window ending later than that observation
+    # cannot make yesterday's item current. A row locator alone is not a date locator.
+    for field in ("observationDate", "periodStart", "periodEnd", "publicationDate"):
+        value = row.get(field)
+        if value and (cn_date(value) is None or cn_date(value) > day):
+            return None
+    if row.get("periodEnd") and row.get("observationDate") and cn_date(row["observationDate"]) < cn_date(row["periodEnd"]):
+        return None
+    basis = "publisher measurement period end" if row.get("periodEnd") else "publisher chart observation"
+    locator = row.get("dateLocator")
     if not locator:
         return None
     return {"day":day.isoformat(),"basis":basis,"locator":locator}
@@ -453,13 +496,31 @@ def analyze(payload,previous=None,*,saved_scope=None):
     query=payload.get("query","")
     prev_scope=((previous or {}).get("trendRoundup") or {}).get("scope") or {}
     expanded=bool(re.search(r"\b(?:list|shortlist|several|multiple|more|different products|across categories)\b|多个|清单|列表",norm(query)))
-    scope={**scope,"firstOnly":bool(scope.get("firstOnly") or FIRST.search(norm(query)) or
+    multiple_ranks = any(position > 1 for position in scope.get("positions", []))
+    scope={**scope,"firstOnly":not multiple_ranks and bool(scope.get("firstOnly") or FIRST.search(norm(query)) or
                                    (not TREND.search(norm(query)) and not expanded and prev_scope.get("firstOnly")))}
     zh=bool(re.search(r"[\u3400-\u9fff]",query)) and not re.search(r"\b(?:what|which|is the|in china|trending|give me)\b",query,re.I)
     # Rechecking a broad report saved before physical-product discovery uses today's default markets.
     if saved_scope is not None and not scope.get("retailScope") and not scope.get("platforms") and not scope.get("categories"):
         scope={**scope,"retailScope":True,"physicalOnly":True,"platforms":list(retail.MARKETS),"categories":[]}
     physical=scope.get("retailScope")
+    window = scope.get("requestedWindow") or {}
+    if window:
+        # An explicit day that was current when the chat was saved stays that day on a later recheck.
+        scope["differentWindow"] = window.get("day") != cn_date(now()).isoformat()
+    if scope.get("differentWindow") and (window or saved_scope is not None):
+        stamp = now()
+        label = window.get("label") or ("指定时段" if zh else "the requested period")
+        outlets = ", ".join(retail.MARKETS.get(p, p) for p in scope.get("platforms", [])) or ("中国" if zh else "China")
+        categories = " / ".join(scope.get("categories", []))
+        subject = " · ".join(part for part in (outlets, categories, scope.get("candidate"), label) if part)
+        summary = (f"{subject}。目前没有已核实的该时段原始榜单。需要含统计日期、商品和名次的历史榜单或授权导出。" if zh else
+                   f"{subject}. No verified chart for that period is available from this lookup. A publisher archive or authorized export covering that period, product and rank would establish the result.")
+        report = result(payload, "指定时段的商品排名" if zh else "Product ranking for the requested period", summary, [], stamp, summary)
+        report["trendRoundup"] = {"date": cn_date(stamp).isoformat(), "policyVersion": "publisher-today-v1",
+                                  "scope": scope, "summary": summary, "requestedWindow": window, "records": [], "unavailable": [],
+                                  "excludedRecords": 0, "chartsChecked": 0}
+        return report
     charts=physical_charts(scope) if physical else [entry for entry in catalog() if chart_matches(entry[0],scope)]
     requested_markets=[retail.MARKETS[p] for p in scope["platforms"]] if physical else []
     records,unavailable=check_charts(charts,bool(payload.get("_freshSources")),requested_markets)
@@ -488,10 +549,17 @@ def analyze(payload,previous=None,*,saved_scope=None):
     if scope.get("candidate"):
         key=re.sub(r"[\W_]","",scope["candidate"])
         records=[r for r in records if key and key==re.sub(r"[\W_]","",norm(r["product"]))]
+    top = re.search(r"\btop[\s-]+(\d{1,2})(?!\d)\b", norm(query))
+    limit = int(top[1]) if top and 1 <= int(top[1]) <= 40 else None
+    if saved_scope is not None and not limit:
+        limit = scope.get("topCount")
+    if limit:
+        scope["topCount"] = limit
     accepted=[]
     for row in records:
         proof=today_proof(row,today)
-        if proof and (not scope["firstOnly"] or row["rank"]==1) and (not scope.get("positions") or row["rank"] in scope["positions"]):
+        if (proof and (not scope["firstOnly"] or row["rank"]==1) and (not limit or row["rank"] <= limit)
+                and (not scope.get("positions") or row["rank"] in scope["positions"])):
             accepted.append({**row,"timing":"today","dateProof":proof})
     excluded=len(records)-len(accepted)
     records=accepted
@@ -503,6 +571,8 @@ def analyze(payload,previous=None,*,saved_scope=None):
     ordered=sorted(records,key=priority)
     if physical:
         ordered=shortlist(ordered)
+    if limit and limit > 1:
+        ordered = ordered[:limit]
     dated=[r for r in ordered if r["timing"] in ("today","recent")]
     title=("中国实物商品趋势" if zh else "Physical products trending in China") if physical else ("中国商品趋势" if zh else "Products trending in China")
     summary=(f"中国市场 · {today.isoformat()}。各榜单分别衡量其平台和品类。" if zh else
@@ -571,7 +641,8 @@ def analyze(payload,previous=None,*,saved_scope=None):
             alt_source=alt["chartUrl"]
             items.append({**row,"label":"Other publisher observation","value":alt["rank"],"platform":alt["platform"],
                           "unit":"chart rank","source":alt_source,"recordUrl":alt_source,"recordLocator":alt["recordLocator"],
-                          "checkedAt":alt["checkedAt"],"period":alt.get("period"),"observationDate":alt.get("observationDate"),
+                          "checkedAt":alt["checkedAt"],"period":alt.get("period"),"periodStart":alt.get("periodStart"),
+                          "periodEnd":alt.get("periodEnd"),"observationDate":alt.get("observationDate"),"variant":alt["product"],
                           "publicationDate":alt.get("publicationDate"),"excerpt":alt["recordLocator"],
                           "conditions":f"{alt['platform']} · {alt['category']} · {alt['metric']}. {alt.get('signal') or ''} See each chart's period and coverage."})
             sources.append({"title":alt["chartTitle"],"url":alt_source,"evidenceRole":"record","publisher":alt["platform"],"checkedAt":alt["checkedAt"],"chartRecord":True})

@@ -184,6 +184,13 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
   </article>;
   const econ=economicsOf(report,direction), inputs=activeInputs(report,direction), decision=assess(report,direction);
   const overview=selectedProductOverview(report);
+  if (overview && report.productQueryScope) return <article className="ec-page ec-report">
+    <header className="ec-head"><div><div className="ec-imprint">AI/SSISTLY <span>Product report</span></div><h1>{overview.name}</h1></div>
+      <div className="ec-actions">{onSave && <button className="ec-primary" onClick={()=>onSave(report)}><Save size={16}/>Save report</button>}
+        {onRefresh && <button disabled={busy} onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}</div>
+    </header>
+    <ProductDataTable report={report}/>
+  </article>;
   const hasImportDecision=Boolean(overview && report.importDecision && !report.economics);
   const results=calculate(inputs);
   const sections=report.sections?.length?report.sections:emptySections, sources=report.sources || [];

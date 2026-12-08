@@ -82,6 +82,12 @@ class MerchantOffers(unittest.TestCase):
         price, shipping = self.lookup("Wavecrest whale", "2026-12-26T08:00:00+00:00")["rows"]
         self.assertEqual((price["amount"], price["expiresAt"], shipping["amount"]), ("160.00", "", "7.95"))
 
+    def test_matching_structured_price_does_not_revive_expired_promotion(self):
+        self.docs.update(catalog_record(merchant.CATALOG[-1], 14080))
+        price = self.lookup("MoveArtly Wavecrest")["rows"][0]
+        self.assertEqual((price["amount"], price["expiresAt"]), ("140.80", "2026-12-25"))
+        self.assertEqual(self.lookup("MoveArtly Wavecrest", "2026-12-26T08:00:00+00:00")["rows"], [])
+
     def test_direct_links_can_verify_other_exact_eligible_life_easy_parts(self):
         variant = ("Life Easy Supply", merchant.LIFE_HOST, "replacement-five-pin-control-cord", 123456789, "TEST-5",
                    "Replacement five-pin control cord", "")
@@ -99,6 +105,33 @@ class MerchantOffers(unittest.TestCase):
         self.assertEqual(self.lookup()["rows"], [])
         self.docs[merchant.MOVE_POLICY] = TEST_MOVE_POLICY.replace("$7.95", "$9.95")
         self.assertEqual(self.lookup("Wavecrest whale")["rows"], [])
+
+    def test_duplicate_and_different_variant_ids_cannot_confirm_same_price(self):
+        _, host, handle, variant_id, _, _, _ = merchant.CATALOG[0]
+        link = f"{host}/products/{handle}"
+        self.assertIsNone(self.lookup(f"{link}?variant=123&variant={variant_id}"))
+        self.assertIsNone(self.lookup(f"{link}?variant={variant_id}&Variant=123"))
+        self.assertIsNone(self.lookup(f"{link}?variant=123"))
+        self.assertEqual(self.lookup(f"{link}?variant={variant_id}")["rows"][0]["amount"], "23.99")
+        self.docs[link] = self.docs[link].replace(f"?variant={variant_id}", "?variant=123")
+        self.assertEqual(self.lookup(link)["rows"], [])
+
+    def test_fresh_explicit_selection_cannot_use_old_item_or_variant(self):
+        def lookup(**params):
+            return merchant.lookup_public_merchant_offer("LES-XC-1145", "CN_US", as_of=STAMP, **params)
+
+        self.assertFalse(lookup(variant="RemoP40LA")["rows"])
+        self.assertFalse(lookup(order_text="Use SKU: TEST-5 and estimate import costs.")["rows"])
+        self.assertFalse(lookup(order_text="Check the RemoP40LA instead.")["rows"])
+        self.read.assert_not_called()
+        self.assertEqual(lookup(variant="LES-XC-1145", order_text="Use SKU: LES-XC-1145")["rows"][0]["sku"],
+                         "LES-XC-1145")
+
+    def test_uncovered_addresses_do_not_inherit_contiguous_us_rates(self):
+        for query, address in (("LES-XC-1145", "Ship to Guam"), ("LES-XC-1145", "Ship to P.O. Box 103"),
+                               ("Wavecrest whale", "Ship to American Samoa")):
+            result = merchant.lookup_public_merchant_offer(query, "CN_US", as_of=STAMP, order_text=address)
+            self.assertEqual(result["rows"], [])
 
     def test_current_robots_document_is_read_before_public_records(self):
         self.docs[merchant.LIFE_HOST + "/robots.txt"] = "<!DOCTYPE html><title>Log in</title>"

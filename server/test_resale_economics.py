@@ -76,3 +76,15 @@ class ResaleEconomics(unittest.TestCase):
                          sale(priceRole="auction-archive-hammer"), sale(saleState="unpaid")):
             self.assertEqual(figures(cost(), mismatch), [])
         self.assertEqual(figures(cost(), sale(), {**sale(), "amount": "95.00"}), [])
+
+    def test_historical_transaction_date_is_preserved_but_a_future_timestamp_is_rejected(self):
+        completed = sale(observationDate="2026-11-29")
+        spread, = figures(cost(), completed)
+        self.assertEqual((spread["observationDate"], spread["checkedAt"]), ("2026-11-29", STAMP))
+        self.assertEqual(figures(cost(), sale(observationDate="2026-12-08T18:00:00Z")), [])
+        self.assertEqual(figures({**cost(), "observationDate": "2026-11-29"}, completed), [])
+
+    def test_expired_fee_schedule_only_supports_spread(self):
+        amounts = figures(cost(), sale(), self.buyer_shipping, self.buyer_tax, self.fulfillment, self.local_tax,
+                          {**self.schedule, "expiresAt": "2026-12-01"})
+        self.assertEqual([row["priceRole"] for row in amounts], [COMPLETED_SPREAD])

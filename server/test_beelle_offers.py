@@ -49,11 +49,11 @@ class BeelleOffersTest(unittest.TestCase):
         self.enterContext(patch.object(beelle, "_PRODUCT_CACHE", {}))
         self.enterContext(patch.object(beelle, "_CATALOG_CACHE", {}))
 
-    def sale(self, body, subject="B-171-WHT", variant=None, *, shipping=SHIPPING, terms=TERMS):
+    def sale(self, body, subject="B-171-WHT", variant=None, *, shipping=SHIPPING, terms=TERMS, order_text=""):
         with (patch.object(beelle, "_POLICY_CACHE", {}), patch.object(beelle, "_PRODUCT_CACHE", {}),
               patch.object(beelle, "read_public", side_effect=[("robots", ROBOTS), ("shipping", shipping),
                                                             ("terms", terms), ("item", body)])):
-            return beelle.lookup_beelle_offer(subject, "CN_US", variant, as_of=STAMP)
+            return beelle.lookup_beelle_offer(subject, "CN_US", variant, as_of=STAMP, order_text=order_text)
 
     def test_exact_ask_separates_goods_from_freight_and_gross_weight(self):
         result = self.sale(listing())
@@ -85,6 +85,15 @@ class BeelleOffersTest(unittest.TestCase):
     def test_descriptive_color_mismatch_cannot_use_another_variant(self):
         self.assertEqual(self.sale(listing(), subject="BEELLE B-171 in Black")["rows"], [])
         self.assertEqual(self.sale(listing(), subject="B-171", variant="B171-WHT")["rows"][0]["sku"], "B-171-WHT")
+
+    def test_changed_variant_from_followup_cannot_use_previous_model_entry(self):
+        for edit in ("Check the black one instead", "Show me B-171-BLK", "What if I sell it in black for $50?",
+                     "Color: black", "Switch to BEELLE B-76", "Check blue instead"):
+            with self.subTest(edit=edit):
+                self.assertFalse(self.sale(listing(), subject="B-171", order_text=edit)["rows"])
+        same = self.sale(listing(), subject="B-171", order_text="Check the white one")
+        borough = self.sale(listing(), subject="B-171", order_text="What if the order ships to White Plains, NY?")
+        self.assertEqual([result["rows"][0]["sku"] for result in (same, borough)], ["B-171-WHT", "B-171-WHT"])
 
     def test_currency_prices_stock_and_policy_must_agree(self):
         for body in (listing(currency="CAD"), listing().replace("$26", "$25"),
@@ -202,6 +211,18 @@ class BeelleOffersTest(unittest.TestCase):
         self.assertEqual((first["rows"][0]["amount"], second["rows"][0]["amount"]), ("26.00", "28.00"))
         self.assertEqual(second["rows"][0]["checkedAt"], next_day)
         self.assertEqual([call.args[0] for call in read.call_args_list], date_records * 2)
+
+    def test_explicit_refresh_reopens_public_terms_and_price_without_redating_cache(self):
+        later = "2026-12-08T12:00:20+00:00"
+        documents = [("r", ROBOTS), ("s", SHIPPING), ("t", TERMS), ("p", listing())]
+        observed = [*documents[:-1], ("p", listing(price="28"))]
+        with patch.object(beelle, "read_public", side_effect=[*documents, *observed]) as read:
+            first = beelle.lookup_beelle_offer("B-171", "CN_US", as_of=STAMP)
+            cached = beelle.lookup_beelle_offer("B-171", "CN_US", as_of=later)
+            reread = beelle.lookup_beelle_offer("B-171", "CN_US", as_of=later, refresh=True)
+        self.assertEqual([result["rows"][0]["amount"] for result in (first, cached, reread)], ["26.00", "26.00", "28.00"])
+        self.assertEqual([result["rows"][0]["checkedAt"] for result in (first, cached, reread)], [STAMP, STAMP, later])
+        self.assertEqual(read.call_count, 8)
 
     def test_policy_blocks_and_http_backoff_stop_further_reads(self):
         def guarded_read(url, *, guard, **_):

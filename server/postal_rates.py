@@ -3,7 +3,7 @@ import http.client
 import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING
 from html import unescape
 from urllib.parse import quote, urlsplit
@@ -39,6 +39,7 @@ DESTINATION_EXCEPTIONS = re.compile(
 UNSUPPORTED = re.compile(r"\b(?:commercial (?:base|plus|rate)|DDP|roll(?:ed)? (?:tube|package)|(?:tube|cylinder) packaging)\b", re.I)
 OTHER_SHIPPING_SERVICE = re.compile(r"\b(?:pallets?|FCL|LCL|container load|ocean freight|sea freight|air freight|air cargo|"
                                    r"DHL|FedEx|UPS|Maersk|SF Express)\b|海运|空运|整柜|拼箱|托盘|顺丰", re.I)
+REFRESH_POSTAGE = re.compile(r"\b(?:recheck|refresh|verify again|check again|latest|current(?:ly)?|today|as of now)\b|今天|最新|重新查询", re.I)
 ALTERNATIVE = re.compile(rf"\s*(?:[-–—±/]|\b(?:to|or|and)\b)\s*(?:\$|USD\s*)?{NUMBER}", re.I)
 
 
@@ -245,14 +246,21 @@ def carry_postage(previous, query, direction, variant, quantity, freight, as_of)
     """Keep the dated rate when the same order explicitly uses it as scenario freight."""
     if (not previous or direction != "US_CN" or previous.get("direction") != direction or not quantity or
         previous.get("economicInputs", {}).get("quantity") != quantity or freight is None or
-        any(pattern.search(query) for pattern in (PACKAGES, WEIGHT, DIMENSIONS, VALUE, DESTINATION_EXCEPTIONS, UNSUPPORTED, SERVICE_NAME))):
+        any(pattern.search(query) for pattern in (PACKAGES, WEIGHT, DIMENSIONS, VALUE, DESTINATION_EXCEPTIONS,
+                                                  UNSUPPORTED, SERVICE_NAME, REFRESH_POSTAGE))):
         return None
     rows = next((section["items"] for section in previous.get("sections", []) if section.get("title") == "Official USPS parcel rate"), [])
     rate = next((row for row in rows if row.get("label") == "USPS published base postage" and row.get("variant") == variant), None)
-    if not rate or Decimal(rate["amount"]) != Decimal(str(freight)):
+    if not rate:
         return None
-    age = (datetime.fromisoformat(as_of) - datetime.fromisoformat(rate["checkedAt"])).total_seconds()
-    if not 0 <= age < 86400:
+    try:
+        checked = datetime.fromisoformat(rate["checkedAt"])
+        current = datetime.fromisoformat(as_of)
+        matched_amount = Decimal(rate["amount"]) == Decimal(str(freight))
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return None
+    if (not matched_amount or checked.tzinfo is None or current.tzinfo is None or checked > current
+            or checked.astimezone(timezone.utc).date() != current.astimezone(timezone.utc).date()):
         return None
     return {"rows": rows, "attempts": [], "reason": (
         f"This scenario uses the previously checked USPS base postage of {rate['value']} for the same parcel. "

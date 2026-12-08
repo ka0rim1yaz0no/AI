@@ -170,6 +170,7 @@ class AutomaticEconomicsTests(unittest.TestCase):
         self.assertIn("would increase the loss", figure["conditions"])
         self.assertEqual(case["economicInputs"], {"quantity": 1})
         for alternative, exchange, q in (({**price, "priceRole":"merchant-comparable-ask"},fx,1),
+                                         ({**price,"observationDate":"2026-12-05"},fx,1),
                                          (price,{**fx,"observationDate":"2026-11-01"},1),(price,fx,2)):
             other = report("CN_US", freight, exchange, quantity=q)
             other["productEvidence"] = {"observations": [alternative]}

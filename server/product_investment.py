@@ -4,10 +4,15 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 
 from product_grounding import result
+from product_query_scope import CURRENT, market_day
 from sources import SourceError, clipped, now
 
 
 PROFIT=re.compile(r"\b(?:profits?|profitable|invest(?:ment|ing)?|import cost|landed cost|break[- ]even)\b|利润|投资|进口成本|到岸成本",re.I)
+DELIVERY_SCOPE = re.compile(
+    r"\b(?:alaska|hawaii|puerto rico|guam|u\.?s\.? virgin islands|apo|fpo|dpo|zip(?: code)?|post(?:al)? code|p\.?o\.? box)\b", re.I)
+COMMERCIAL_CHECK = re.compile(r"\b(?:prices?|prices? out|freight|shipping|tax(?:es)?|dut(?:y|ies)|stock|available|availability|sales|sold|fees|costs?)\b|运费|税费|关税|售价|价格|库存|销量", re.I)
+DOSSIER_WINDOW = timedelta(minutes=15)
 REFER=re.compile(r"\b(?:that|this|these|those|the same|the selected|the first|the second) (?:one|product|item|model|sku)|\bfrom the shortlist|\bfor it\b|这款|那款|该产品|这个产品|这件商品",re.I)
 COST_QUESTION=re.compile(r"\b(?:cost(?:s)?(?: me| us)? (?:to|of|for) (?:import(?:ing)?|bring(?:ing)? in)|cost(?:s)? if (?:I|we) import|(?:I|we) import.{1,100}(?:what|how much).{0,25}cost|how much (?:to|would it be to) import|landed cost (?:of|for)|cost to (?:ship|bring) (?:this|that)|how much (?:would|does|will).{1,75} cost to import)\b|进口.{1,45}(?:多少钱|成本多少|需要多少)|(?:到岸成本|进口成本).{0,30}(?:这款|该产品)",re.I)
 INVEST_VERB=re.compile(r"\b(?:invest(?:ing)?(?:\s+(?:in|into|on|to))?|import(?:ing)?|resell(?:ing)?|selling|bring(?:ing)?\s+in)\s+|(?:投资|进口|倒卖)\s*",re.I)
@@ -808,6 +813,16 @@ def product_overview(report, product, zh):
     return overview
 
 
+def dossier_is_current(dossier, scope, stamp):
+    from site_products import boundary
+
+    earlier, current = boundary(dossier.get("checkedAt")), boundary(stamp)
+    if not earlier or not current or dossier.get("scope") != scope or not timedelta(0) <= current - earlier <= DOSSIER_WINDOW:
+        return False
+    country = "CN" if scope["direction"] == "US_CN" else "US"
+    return market_day(country, scope["marketplace"], current)[0] == market_day(country, scope["marketplace"], earlier)[0]
+
+
 def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     name=product["name"]
     fields=dict(state["fields"])
@@ -1099,12 +1114,10 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
                   "checkedAt":product.get("checkedAt"),"status":"sourced","conditions":"Identification from the selected record. Supplier and selling prices require separate evidence."}
         sections.insert(0,{"title":"Product identity","items":[identity_row]})
     dossier=state.get("dossier")
-    refresh=bool(payload.get("_freshSources"))
-    if dossier and payload.get("_salesLookup") and not refresh:
-        from site_products import boundary
-
-        earlier, current=boundary(dossier.get("checkedAt")),boundary(stamp)
-        refresh=not earlier or not current or not timedelta(0)<=current-earlier<=timedelta(hours=1)
+    query=payload.get("query","")
+    scope={"direction":route,"marketplace":channel,"quantity":str(q),"subject":identity(name)}
+    refresh=bool(payload.get("_freshSources") or CURRENT.search(query) and COMMERCIAL_CHECK.search(query) or
+                 dossier and (not dossier_is_current(dossier,scope,stamp) or DELIVERY_SCOPE.search(query)))
     new_check=not dossier or refresh
     if new_check:
         from evidence_prices import product_evidence
@@ -1112,7 +1125,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
         if context.get("websiteScan") and not any(identity(r.get("name"))==identity(name) for r in context["websiteScan"].get("products",[])):
             context.pop("websiteScan")
         dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
-                                 order_text=payload.get("query", ""))
+                                 order_text=query)
+        dossier["scope"]=scope
     state["dossier"]=dossier
     price_rows=dossier.get("observations",[])
     if dossier.get("facts"):sections.append({"title":"Product and market evidence","items":dossier["facts"]})

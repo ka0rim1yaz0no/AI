@@ -2,7 +2,7 @@
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP, localcontext
 from urllib.parse import urlsplit
 
-from delivered_offers import DELIVERED, cash, fresh
+from delivered_offers import DELIVERED, cash, current_offer, fresh
 from investment_checks import market_offer
 from site_products import amount_key, boundary
 
@@ -22,12 +22,12 @@ def money(amount):
 
 
 def recent(row, checked):
-    observed = boundary(row.get("checkedAt"))
-    expires = boundary(row.get("expiresAt"), end=True)
-    url = urlsplit(str(row.get("recordUrl") or ""))
-    return (observed and -300 <= (checked - observed).total_seconds() <= 86400
-            and (not row.get("expiresAt") or expires and checked <= expires)
-            and url.scheme == "https" and url.hostname and row.get("recordLocator"))
+    try:
+        url = urlsplit(str(row.get("recordUrl") or ""))
+        return bool(url.scheme == "https" and url.hostname and not url.username and not url.password
+                    and row.get("recordLocator") and fresh(row, checked))
+    except ValueError:
+        return False
 
 
 def evidence_input(row):
@@ -80,7 +80,7 @@ def is_exact_single_piece_goods(row, checked):
         and row.get("availabilityStatus") == "reported-available" and row.get("sku") and row.get("variant")
         and all(type(row.get(key)) is int and row[key] == 1 for key in ("quantity", "packQuantity", "minimumOrderQuantity"))
         and row.get("recordUrl") == row.get("offerRecordUrl") and row.get("conditions")
-        and recent(row, checked) and fresh(row, checked)
+        and recent(row, checked) and current_offer(row, checked)
         and row.get("observationDate") == boundary(row["checkedAt"]).date().isoformat()
         and bool(urlsplit(row["recordUrl"]).path.strip("/"))
     )
@@ -103,7 +103,7 @@ def add_published_costs(report):
         delivered_offers = [row for row in rows if row.get("priceRole") in {
             DELIVERED, "merchant-price-and-international-delivery"}
             and row.get("route") == report["direction"] and row.get("status") == "calculated"
-            and recent(row, checked) and fresh(row, checked)]
+            and recent(row, checked) and current_offer(row, checked)]
         if delivered_offers:
             if state.get("goal") != "landed-cost":
                 thresholds = []
@@ -131,6 +131,7 @@ def add_published_costs(report):
     if report["direction"] == "US_CN":
         # A foreign retail purchase is an example budget for goods, never a verified wholesale offer.
         offers = [offer for row in rows if row.get("priceRole") == "us-source-retail-ask" and row.get("standalonePurchase") is not False
+                  and current_offer(row, checked)
                   and (offer := market_offer({**row, "priceRole": "merchant-retail-ask"}, [], "USD", {"US"}, checked))]
         if not offers:
             return report
@@ -151,7 +152,8 @@ def add_published_costs(report):
                  "Entry charges, optional services and other transport costs are outside this subtotal.")
     else:
         for row in rows:
-            if row.get("priceRole") == "china-goods-scenario" and row.get("status") == "calculated" and recent(row, checked):
+            if (row.get("priceRole") == "china-goods-scenario" and row.get("status") == "calculated"
+                    and recent(row, checked) and current_offer(row, checked)):
                 if (goods := amount_key(row.get("amount"))) is not None and goods > 0:
                     parts.append(goods)
                     included.append(row)
@@ -212,7 +214,7 @@ def add_freight_screen(report):
     dossier = report.get("productEvidence") or {}
     records = [*dossier.get("observations", []), *dossier.get("facts", [])]
     market, currency = ("US", "USD") if report["direction"] == "CN_US" else ("CN", "CNY")
-    comparisons = [offer for row in records if row.get("priceRole") == "merchant-retail-ask"
+    comparisons = [offer for row in records if row.get("priceRole") == "merchant-retail-ask" and current_offer(row, checked)
                    and (offer := market_offer(row, records, currency, {market}, checked))]
     if not comparisons:
         return report

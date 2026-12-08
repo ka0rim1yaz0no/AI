@@ -510,23 +510,27 @@ class ProductInvestment(unittest.TestCase):
         self.assertEqual(shipping["investmentContext"]["goal"],"landed-cost")
 
     def test_evidence_lookup_uses_current_named_subject_rechecks_and_reuses_for_quote_math(self):
-        dossier={"observations":[],"facts":[],"attempts":[],"summary":["Matched reference X."],"nextStep":"Confirm quote."}
+        from sources import now
+        dossier={"checkedAt":now(),"observations":[],"facts":[],"attempts":[],"summary":["Matched reference X."],"nextStep":"Confirm quote."}
         with patch("evidence_prices.product_evidence",return_value=dossier) as lookup:
             initial=ask(NAMED+" on ebay")
             self.assertEqual(lookup.call_count,1)
             self.assertEqual(lookup.call_args.args[1:3],({"name":"Huawei Mate 60 Pro","kind":"user-named"},"CN_US"))
             self.assertEqual(lookup.call_args.kwargs["marketplace"],"eBay")
-            second=ask("Quantity: 40",initial)
+            ask("Selling price USD 500",initial)
             self.assertEqual(lookup.call_count,1)
+            second=ask("Quantity: 40",initial)
+            self.assertEqual(lookup.call_count,2)
+            self.assertEqual(lookup.call_args.kwargs["quantity"],40)
             again=ask("check it",second)
             self.assertTrue(lookup.call_args.kwargs["refresh"])
-            self.assertEqual(lookup.call_count,2)
+            self.assertEqual(lookup.call_count,3)
             self.assertIn("Matched reference X.",again["answer"])
             for q in ("double check all unverified sources and get more information","verify the missing numbers"):
                 again=ask(q,again)
                 self.assertTrue(lookup.call_args.kwargs["refresh"])
                 self.assertIn("Huawei Mate 60 Pro",again["title"])
-            self.assertEqual(lookup.call_count,4)
+            self.assertEqual(lookup.call_count,5)
 
     def test_real_private_job_and_reloaded_chat_match_calculator_inputs(self):
         with TemporaryDirectory() as folder,patch.multiple(app,DB=Path(folder)/"state.db",SECRET=None,JOBS={},PUBLIC=False,HOSTED=False):

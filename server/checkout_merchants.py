@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from threading import Lock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from site_crawl import BOT, Robots, WALL, pace
 from sources import Page, SourceError, SourceHTTPError, clipped, now, products, read_public
@@ -47,22 +47,41 @@ MOVE_COVERAGE = "Duties: to US addresses, import duties and customs fees are pre
 MOVE_DESTINATION = "Shopping from United States, prices in USD."
 US_REGION = "Contiguous United States street address"
 USER_AGENT = f"Agent/{BOT.upper()}"
+LINKS = re.compile(r"https?://[^\s<>()]+", re.I)
+ITEM_SELECTOR = re.compile(r"\b(?:sku|mpn|part number|variant(?: id| number)?)\s*[:=#]\s*([a-z0-9][a-z0-9.-]{0,40})\b", re.I)
+US_TERRITORIES = re.compile(r"\b(?:Puerto Rico|Guam|U\.?S\.? Virgin Islands|American Samoa|Northern Mariana Islands)\b", re.I)
 _backoff = {}
 _merchant_locks = {urlsplit(url).hostname: Lock() for url in (LIFE_HOST, MOVE_HOST)}
 
 
-def _candidate(query, direction):
-    if direction != "CN_US":
-        return None
-    links = re.findall(r"https?://[^\s<>()]+", query, re.I)
+def _variant_url(url, base, variant_id):
+    try:
+        parts = urlsplit(url)
+        options = parse_qsl(parts.query, keep_blank_values=True, max_num_fields=20)
+    except (TypeError, ValueError):
+        return False
+    prefix = f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}"
+    variants = [(key, value) for key, value in options if key.casefold() == "variant"]
+    return (prefix == base and not parts.fragment
+            and (not variants or variants == [("variant", str(variant_id))]))
+
+
+def _known_candidates(query, links):
     candidates = []
     for item in CATALOG:
         _, host, handle, variant_id, _, _, alias = item
-        matched = any(link.rstrip(".,").split("?")[0].rstrip("/") == f"{host}/products/{handle}"
-                      and ("variant=" not in link or re.search(fr"[?&]variant={variant_id}\b", link))
+        matched = any(_variant_url(link.rstrip(".,"), f"{host}/products/{handle}", variant_id)
                       for link in links) if links else re.search(alias, query, re.I)
         if matched:
             candidates.append(item)
+    return candidates
+
+
+def _candidate(query, direction):
+    if direction != "CN_US" or not isinstance(query, str):
+        return None
+    links = LINKS.findall(query)
+    candidates = _known_candidates(query, links)
     if not candidates and len(links) == 1:
         try:
             target = urlsplit(links[0].rstrip(".,"))
@@ -73,6 +92,30 @@ def _candidate(query, direction):
                 and not target.query and not target.fragment and handle[1] not in {item[2] for item in CATALOG}):
             candidates.append(("Life Easy Supply", LIFE_HOST, handle[1], None, "", "", ""))
     return candidates[0] if len(candidates) == 1 else None
+
+
+def _matches_request(candidate, variant, order_text, *, selected=None):
+    _, host, handle, known_id, known_sku, title, _ = candidate
+    option, sku = selected or (known_id, known_sku)
+    base = f"{host}/products/{handle}"
+    identifiers = {str(option).casefold(), sku.casefold()} if option else set()
+    if variant and not (isinstance(variant, str) and (
+            variant.strip().casefold() in identifiers | {title.casefold()}
+            or bool(candidate[-1] and re.fullmatch(candidate[-1], variant.strip(), re.I))
+            or _variant_url(variant.strip(), base, option))):
+        return False
+    links = LINKS.findall(order_text)
+    for url in links:
+        url = url.rstrip(".,")
+        if url.split("?")[0].rstrip("/") == base and not _variant_url(url, base, option):
+            return False
+    if not option:
+        # An exact dynamic SKU can only be checked after the single offer is opened.
+        return True
+    explicit = {match[1].casefold() for match in ITEM_SELECTOR.finditer(order_text)}
+    linked = _known_candidates(order_text, links)
+    named = _known_candidates(LINKS.sub("", order_text), []) if links else []
+    return explicit <= identifiers and all(item[1:3] == candidate[1:3] for item in (*linked, *named))
 
 
 def eligible(name, direction):
@@ -108,7 +151,7 @@ def _product(merchant, page, data, record, handle, variant_id, sku):
                     for offer in (product["offers"] if isinstance(product.get("offers"), list)
                                   else [product.get("offers")])
                     if isinstance(offer, dict) and offer.get("priceCurrency") == "USD"
-                    and str(offer.get("url", "")).split("?")[0] == record.split("?")[0]
+                    and _variant_url(offer.get("url", ""), record.split("?")[0], variant_id)
                     and offer.get("availability", "").endswith("/InStock")
                     and re.fullmatch(r"\d+(?:\.\d+)?", str(offer.get("price", "")))
                     and Decimal(str(offer["price"])) == amount]
@@ -126,7 +169,8 @@ def _life_delivery(price, policy, terms, origin, query):
                       r"Note: Alaska, Hawaii, and military addresses incur a \$(\d+(?:\.\d{2})?) surcharge",
                       policy_text)
     if (not rates or LIFE_HEAD not in policy_text or "For United States customers:" not in policy_text
-            or not re.search(r"Warehouse & Operation center:.{0,150}Shenzhen, China", origin_text)):
+            or not re.search(r"Warehouse & Operation center:.{0,150}Shenzhen, China", origin_text)
+            or US_TERRITORIES.search(query) or re.search(r"\bP\.?\s*O\.?\s+box\b", query, re.I)):
         raise SourceError("The seller's fixed China-direct USD schedule or Shenzhen origin could not be verified.")
     locality = US_REGION
     freight = Decimal(rates[1 if price < 20 else 2])
@@ -152,6 +196,7 @@ def _move_delivery(price, detail, policy, origin, terms, stamp, query):
     if (MOVE_DESTINATION not in detail or MOVE_COVERAGE not in policy_text
             or "ships under our Shipping Policy" not in origin_text or "partner workshops in China" not in origin_text
             or not partner_item
+            or US_TERRITORIES.search(query)
             or re.search(r"\b(?:Alaska|Hawaii|Puerto Rico|APO|FPO|DPO|P\.?O\.? box)\b", query, re.I)):
         raise SourceError("The exact merchandise and domestic address scope were not supported for this import option.")
     if ("These policies are part of these terms:" not in terms_text or
@@ -166,12 +211,15 @@ def _move_delivery(price, detail, policy, origin, terms, stamp, query):
         raise SourceError("The exact product did not publish one U.S. cart price and an applicable standard rate.")
     offer, shipping = Decimal(cart[1]), Decimal(standard_shipping[1])
     expiry = ""
-    if offer != price:
-        if (not sale or "Christmas Sale price · until Dec 25" not in detail or "ends Fri, Dec 25" not in detail
+    if sale and Decimal(sale[1]) == offer:
+        regular = Decimal(sale[2])
+        if ("Christmas Sale price · until Dec 25" not in detail or "ends Fri, Dec 25" not in detail
                 or not "2026-12-01" <= stamp[:10] < "2026-12-25"
-                or Decimal(sale[2]) != price or Decimal(sale[1]) != offer):
+                or not offer < regular or price not in {offer, regular}):
             raise SourceError("The discounted listing price could not be reconciled with the exact current variant.")
         expiry = "2026-12-25"
+    elif offer != price:
+        raise SourceError("The visible cart price does not match the current structured product offer.")
     if freight and Decimal(freight[2]) != shipping:
         raise SourceError("The item shipping rate conflicts with the seller's standard U.S. rate.")
     coverage = {"recordUrl": MOVE_POLICY, "recordLocator": "MoveArtly pieces > Duties",
@@ -231,6 +279,10 @@ def lookup_public_merchant_offer(query, direction, variant=None, *, as_of=None, 
     attempts = []
     result = {"rows": [], "attempts": attempts, "reason": ""}
     stamp = as_of.isoformat() if isinstance(as_of, datetime) else as_of or now()
+    relevant_order = f"{query}\n{order_text}" if order_text else query
+    if variant_id is not None and not _matches_request(candidate, variant, relevant_order):
+        result["reason"] = "The seller record does not verify the requested SKU or variant."
+        return result
     deadline = time.monotonic() + 8
     records = {}
     robots = None
@@ -271,6 +323,8 @@ def lookup_public_merchant_offer(query, direction, variant=None, *, as_of=None, 
                 raise SourceError("The linked SKU could not be matched to the seller's fixed non-actuator shipping category.")
             variant_id, sku, variant_name = variants[0]["id"], variants[0]["sku"], clipped(name, 180)
         product_url = base + f"?variant={variant_id}"
+        if not _matches_request(candidate, variant, relevant_order, selected=(variant_id, sku)):
+            raise SourceError("The seller record does not verify the requested SKU or variant.")
         item_price = _product(merchant, page, data, product_url, handle, variant_id, sku)
         route_details = order_text or query
         observed = (_life_delivery(item_price, *(records[url] for url in policy_urls), route_details) if life else

@@ -13,6 +13,7 @@ import site_analysis
 import china_trends
 import trend_roundup
 import openai_provider
+from product_query_scope import CURRENT, DATES, PERIOD, PRICE, focus_product_report, requested_channel, requested_country
 from analyst_advice import evidence_gap, evidence_requirements, scoped_comparison
 from analyst_model import supplied_calculation, trained_response
 from product_grounding import category_hint, practice_response
@@ -54,10 +55,9 @@ SALES_REQUESTS = tuple(re.compile(pattern,re.I) for pattern in (
 SALES_SCOPE = re.compile(
     r"\s+(?:(?:on|via|through)\s+(?:the\s+)?(?:eBay|Amazon|Etsy|Walmart|Shopify|JD|Taobao|Tmall)\b|"
     r"(?:in|for)\s+(?:the\s+)?(?:China|U\.?S(?:\.?A)?\.?|United States|mainland China)\b|"
-    r"(?:as of |during )?(?:today|this (?:week|month|year)|last (?:week|month|year)|(?:the )?past \d+ days|so far)\b|"
-    r"(?:from|between)\s+\d{4}-\d{2}-\d{2}\b)",re.I)
+    r"(?:as of |during )?(?:today|yesterday|this (?:week|month|year)|last (?:week|month|year|\d+ days)|(?:the )?past \d+ days|so far)\b|"
+    r"(?:on|for|from|between)\s+\d{4}-\d{2}-\d{2}\b)",re.I)
 SALES_CONTEXT = re.compile(r"(?:(?:this|that|the|selected|chosen)\s+(?:one|item|product|model)|it|they|units|pieces|items|cases|这款|那款|该产品|这件商品|它)",re.I)
-DATED_SALES_ROLES = {"merchant-reported-sold-units","county-reported-sold-units","municipal-sold-lots"}
 PRODUCT_LOOKUP = re.compile(r"^(?:(?:please|can you|could you)\s+)*(?:analy[sz]e|research)\s+(?:(?:the )?product\s+)?(.+)$|^(?:请)?(?:分析|调研)(?:一下)?\s*(?:商品|产品)?\s*(.+)$",re.I)
 EBAY_PRODUCT_LOOKUP = re.compile(
     r"^(?:(?:please|can you|could you)\s+)*(?:check|find|look up|show me|what(?:'s| is| are))\s+(?:the\s+)?"
@@ -426,13 +426,15 @@ def sales_request_match(query):
     return next((record for pattern in SALES_REQUESTS if (record:=pattern.search(normalized))),None)
 
 
-def product_sales_request(payload, previous):
+def product_record_request(payload, previous):
     q=payload["query"]
     if WRITING.search(q) or SALES_CLAIM.search(q) or PROVE.search(q) or marketplace.CATEGORY_TOP.search(q):
         return None
-    match=sales_request_match(q)
+    price = PRICE.search(q.strip().replace("’", "'"))
+    match = price or sales_request_match(q)
     if not match:
         return None
+    metric = "price" if price else "sales"
     raw=SALES_SCOPE.split(match[1] or "",maxsplit=1)[0].strip(" .?!。！？")
     if re.match(r"^(?:units?|pieces?|items?|cases?)\s+of\s+",raw,re.I):
         raw=re.sub(r"^(?:units?|pieces?|items?|cases?)\s+of\s+", "", raw,flags=re.I)
@@ -459,34 +461,23 @@ def product_sales_request(payload, previous):
     if not product:
         return None
     state=estimate_state(payload,previous,product)
-    named_market=re.search(r"\bin (?:the )?(mainland China|China|U\.?(?:S)\.?(?:A\.?)?|United States)\b",q,re.I)
-    if named_market:
-        destination="China" if "china" in named_market[1].lower() else "USA"
+    channel = requested_channel(q)
+    country = requested_country(q)
+    if country or channel in ("JD", "Taobao", "Tmall", "京东", "淘宝", "天猫"):
+        destination="China" if country=="CN" or not country else "USA"
         if state["destination"]!=destination:
-            state.update(destination=destination,channel=product_investment.marketplace_channel(q),
-                         fields=product_investment.field_matches(q))
+            state.update(destination=destination,channel=channel,fields=product_investment.field_matches(q))
+    if channel:
+        state["channel"] = channel
     if selected==product and old.get("destination")==state["destination"] and old.get("channel")==state["channel"]:
         for field in ("dossier","ebayCapture"):
             if old.get(field):
                 state[field]=old[field]
     stamp=now()
     zh=marketplace.chinese(q)
-    report=product_investment.estimate({**payload,"_salesLookup":True},state,product,previous,stamp,zh)
-    counts=[row for row in report.get("productEvidence",{}).get("facts",[]) if row.get("status")=="sourced"
-            and row.get("priceRole") in DATED_SALES_ROLES and row.get("periodStart") and row.get("periodEnd")]
-    channel=state.get("channel")
-    if channel:
-        counts=[row for row in counts if channel.casefold() in (urlsplit(row.get("recordUrl") or "").hostname or "").casefold()]
-    if re.search(r"\btoday\b|今天|今日",q,re.I):
-        counts=[row for row in counts if row["periodStart"][:10]==row["periodEnd"][:10]==stamp[:10]]
-    name=product["name"]
-    if counts:
-        report["answer"]=(f"{name} 的已发布销量见表格。每条记录均列出来源和统计时段。" if zh else
-                          f"The table shows the published sales figures I found for {name}, with the source and measurement period for each count.")
-    else:
-        report["answer"]=(f"已查看的公开记录未能确认 {name} 在所问市场和时段的销量。" if zh else
-                          f"The public records checked did not establish a dated sales count for {name} in the requested scope.")
-    return report
+    force = bool(price or payload.get("_freshSources") or CURRENT.search(q) or PERIOD.search(q) or DATES.search(q))
+    report=product_investment.estimate({**payload,"_freshSources":force},state,product,previous,stamp,zh)
+    return focus_product_report(report, q, metric, checked_at=now())
 
 
 def product_link_request(payload, previous):
@@ -992,6 +983,8 @@ def recheck_previous(payload,previous,messages):
         result=marketplace.analyze(request,rank_context)
     elif (rank_context.get("marketplace") or {}).get("platform")=="eBay" and marketplace.named_rank_question(original):
         result=marketplace.analyze(request,rank_context)
+    elif previous.get("productQueryScope"):
+        result=product_record_request(request,previous)
     elif (previous.get("investmentContext") or {}).get("awaitingProduct"):
         seed=(previous.get("websiteScan") or {}).get("seedUrl")
         result=product_investment.product_intake({**request,"query":seed or "go ahead"},previous)
@@ -1121,6 +1114,8 @@ def respond(payload,previous=None):
             venue=marketplace.request(q,market_context)
             if venue and (venue.get("categoryRanking") or venue.get("modes")==["seller-rank"]):
                 return marketplace.analyze(payload,market_context)
+        if record := product_record_request(payload, prior):
+            return record
         product_context=prior
         if not product_investment.candidate_rows(prior) and product_investment.refers_to_estimate(q) and not (direction_changed or NEW_SCENARIO.search(q)):
             reference=payload.get("_investmentReference") or {}
@@ -1172,7 +1167,6 @@ def respond(payload,previous=None):
         if volume:=prior_export_quantity(payload,previous):return volume
         counts=conflicting_sales(q)
         if counts:return sales_conflict_reply(payload,counts)
-        if sales:=product_sales_request(payload,previous):return sales
         change=changed_evidence_market(q,previous)
         if change and not re.search(r"\b(?:shipping|duty|supplier|cost|tariff)\b|运费|关税|供应商",q,re.I):
             if change[1]=="China":

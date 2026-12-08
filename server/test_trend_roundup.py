@@ -70,6 +70,58 @@ class RoundupTests(unittest.TestCase):
     def ask(self,query=EXACT,previous=None,**kwargs):
         return trends.analyze({"query":query,"direction":"CN_US",**kwargs},previous)
 
+    def test_explicit_past_day_and_requested_week_do_not_turn_into_todays_skincare_rank(self):
+        prior = self.ask("What is trending in skincare on JD?")
+        for query in ("What was trending in skincare on JD on May 8, 2026?",
+                      "What was trending in skincare on JD on 2026-05-08?",
+                      "What about last week?", "What about yesterday?"):
+            with self.subTest(query=query):
+                with patch.object(trends, "check_charts", side_effect=AssertionError("must not substitute a current chart")):
+                    report = self.ask(query, prior)
+                scan = report["trendRoundup"]
+                self.assertEqual(scan["scope"]["categories"], ["skincare"])
+                self.assertEqual(scan["scope"]["platforms"], ["jd"])
+                self.assertTrue(scan["requestedWindow"]["label"])
+                self.assertEqual(scan["records"], [])
+                self.assertNotIn("qualifying publisher record dated today", report["answer"])
+                self.assertNotIn("Fictional balm", report["answer"])
+
+    def test_explicit_china_today_is_eligible_and_recheck_after_midnight_keeps_original_date(self):
+        q = "What's trending in skincare on JD on May 10, 2026?"
+        old = self.ask(q)
+        self.assertEqual([r["product"] for r in old["trendRoundup"]["records"]], ["Fictional balm"])
+        self.assertEqual(old["trendRoundup"]["scope"]["requestedWindow"]["day"], DAY)
+        with patch.object(trends, "now", return_value="2026-05-10T16:00:01Z"):
+            newer = trends.analyze({"query": q, "direction": "CN_US"}, saved_scope=old["trendRoundup"]["scope"])
+        self.assertEqual(newer["trendRoundup"]["records"], [])
+        self.assertIn("may 10", newer["answer"].lower())
+
+    def test_stale_observation_or_an_undated_record_locator_does_not_support_a_current_measurement(self):
+        self.data[HOME["id"]]["observationDate"] = "2026-05-09T15:59:59Z"
+        self.data[CARE["id"]].pop("dateLocator")
+        self.data[CARE["id"]].update(periodStart=DAY, periodEnd=DAY)
+        scan = self.ask()["trendRoundup"]
+        self.assertEqual([r["product"] for r in scan["records"]], ["Fictional river atlas"])
+        self.assertEqual(scan["excludedRecords"], 2)
+
+    def test_excluded_books_are_not_a_positive_category_and_numbered_positions_are_preserved(self):
+        scan = self.ask("What is trending in China, but not books?")["trendRoundup"]
+        self.assertEqual(scan["scope"]["excludedCategories"], ["books"])
+        self.assertTrue(scan["records"])
+        self.assertFalse(any(r["category"] == "books" for r in scan["records"]))
+        for key in ("OBSERVATIONS", "FAILURES"):
+            getattr(trends, key).clear()
+        spec = {**CARE, "usesSourceRank": True}
+        self.specs = [spec]
+        base = {**self.data[spec["id"]], "sourcePosition": 1}
+        others = [{**base, "rank": n, "sourcePosition": n, "product": f"Balm {n}", "recordLocator": f"Row {n}"}
+                  for n in (2, 3, 4)]
+        self.data[spec["id"]] = {**base, "additionalRows": others}
+        scan = self.ask("Show #1 and #2 trending in skincare on JD")["trendRoundup"]
+        self.assertEqual([r["rank"] for r in scan["records"]], [1, 2])
+        scan = self.ask("Top 3 skincare products on JD")["trendRoundup"]
+        self.assertEqual([r["rank"] for r in scan["records"]], [1, 2, 3])
+
     def test_two_publishers_three_categories_scope_and_evidence_preserved(self):
         report=self.ask()
         r=report["trendRoundup"]

@@ -84,7 +84,7 @@ FOLLOW = re.compile(r"^(?:what about|how about|only|show me|try|and\b|just\b|wha
 COMMERCE = re.compile(r"\b(?:(?:flying|moving|walking) off (?:the )?shelves|selling (?:well|fast(?:est)?|out|the most)|"
                       r"moving fastest|(?:highest|biggest|most) (?:unit )?sales|in (?:high |hot )?demand|hot sellers?|blowing up|going viral|(?:buyers?|people) (?:are )?buying(?: the most)?)\b|"
                       r"爆卖|卖爆|抢购|卖得最好|卖得最快", re.I)
-NEGATIVE = re.compile(r"(?:\b(?:except(?: for)?|excluding|exclude|without|skip|leave out|other than|anything but|no more|no)\s+(?!\.?\d)|不含|排除)"
+NEGATIVE = re.compile(r"(?:\b(?:except(?: for)?|excluding|exclude|without|skip|leave out|other than|anything but|(?:but )?not(?! (?:just|only|limited to)\b)|no more|no)\s+(?!\.?\d)|不含|排除|不包括|不要)"
                       r"([^.!?;。？！；]+?)(?=\s+(?:but |and )(?:also )?(?:include|show|keep|give)\b|[.!?;。？！；]|$)", re.I)
 QUALIFIER = re.compile(r"\b(?:and |also )?(?:show(?:ing)?|give|include|with|tell me|along with)\s+(?:(?:me|the|their|its|latest|current|exact|supporting)\s+)*"
                        r"(?:sales|ranks?|ranking|dates?|period|evidence|sources?|why|where|data)\b.*$", re.I)
@@ -167,7 +167,8 @@ def unsupported_area(q):
         place=re.split(r"\s+\b(?:today|this|right now|on|for|as of|across|excluding)\b",match[1])[0].strip()
         if not place or re.match(r"^(china|chinese|demand|stock|(?:all|different|every|each|multiple|several|various|any) categor(?:y|ies))\b",place):
             continue
-        if place in DEPARTMENT_NAMES or place in catalog_index():
+        department = re.sub(r"\s+(?:category|department)$", "", place)
+        if department in DEPARTMENT_NAMES or department in catalog_index() or any(department in names for names in CHILDREN.values()):
             continue
         return True
     return False

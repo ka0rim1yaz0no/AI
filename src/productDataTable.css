@@ -56,6 +56,11 @@
 .product-data-details[open] > summary { margin-bottom: .45rem; }
 .product-data-details .investment-evidence a { color: #285e4b; overflow-wrap: anywhere; }
 .product-data-details .investment-evidence ul { padding-left: 1.15rem; font-size: .78rem; }
+.product-query-scope { max-width: 49rem; margin: .35rem 0 1rem; }
+.product-query-scope h3 { margin: 0 0 .22rem; color: var(--ink); font-size: 1rem; }
+.product-query-scope p { margin: .24rem 0; font-size: .82rem; color: #435d51; }
+.product-query-scope > table { margin-top: .65rem; }
+.product-query-scope thead th:first-child { width: 34%; }
 
 .chat-product-overview, .product-shortlist {
   color: var(--ink);

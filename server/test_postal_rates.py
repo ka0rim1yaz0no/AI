@@ -165,3 +165,17 @@ class USPSRates(unittest.TestCase):
         self.assertEqual(postal["checkedAt"], STAMP)
         self.assertFalse(postal["useForCost"])
         self.assertNotIn("previously checked USPS base postage", revised["answer"])
+
+    def test_previous_parcel_rate_cannot_answer_new_date_or_explicit_recheck(self):
+        rates = self.lookup()["rows"]
+        previous = {"direction": "US_CN", "economicInputs": {"quantity": 4},
+                    "sections": [{"title": "Official USPS parcel rate", "items": rates}]}
+
+        def followup(text, date):
+            return postal_rates.carry_postage(previous, text, "US_CN", "Ceramic cup", 4, "28.75", date)
+
+        same_day = followup("Use the USPS postage for this profit scenario.", "2026-12-07T22:00:00+00:00")
+        self.assertEqual(same_day["rows"][0]["checkedAt"], STAMP)
+        self.assertIsNone(followup("Use the USPS postage for this profit scenario.", "2026-12-08T02:00:00+00:00"))
+        self.assertIsNone(followup("Recheck whether today's USPS postage is still that amount.", STAMP))
+        self.assertIsNone(followup("Use the USPS postage for this profit scenario.", "2026-12-07T22:00:00"))

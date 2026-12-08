@@ -103,6 +103,7 @@ def parse(body,permalink,stamp):
     row={"product":name.strip(),"productUrl":"https://store.steampowered.com/"+path,"chartUrl":permalink,"chartTitle":title,
          "platform":"Steam","category":"PC video games","country":"China","rank":1,"metric":"China storefront weekly revenue rank",
          "recordLocator":f"#valve-ssr-data > weekly[strCountryCode=CN].rgRanks[0]: nRank=1, appid={appid}; StoreItem/app_{appid}/default_info.name",
+         "dateLocator":"Dated China weekly chart permalink > title: Weekly Top Sellers > reporting week start and end",
          "periodStart":start.isoformat(),"periodEnd":end.isoformat(),"period":start.isoformat()+" to "+end.isoformat()+" (Valve weekly chart)",
          "methodologyUrl":METHOD,"checkedAt":stamp,
          "detail":"Valve ranks Steam China-region revenue and includes game purchases, DLC and in-game transactions. It does not publish unit sales or revenue amounts. This ranking covers Steam's regional storefront."}

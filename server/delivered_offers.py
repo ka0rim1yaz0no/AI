@@ -23,7 +23,7 @@ SELLER_PAID = re.compile(r"(?:all import duties,? (?:and )?(?:applicable )?taxes
                          r"(?:clearance|brokerage) (?:fees|charges) (?:are )?(?:due|payable) on delivery)", re.I)
 PREPAID_AT_DOOR = re.compile(r"\bto US addresses, import duties and customs fees are prepaid \(DDP\), so nothing is charged at your door\b", re.I)
 FIELDS = ("label", "value", "sourceName", "status", "recordUrl", "recordLocator", "checkedAt", "effectiveDate",
-          "observationDate", "currency", "unit", "country", "variant", "quantity", "conditions")
+          "observationDate", "observationDateBasis", "currency", "unit", "country", "variant", "quantity", "conditions")
 
 
 def components(*rows):
@@ -35,17 +35,40 @@ def cash(currency, amount):
     return f"{currency} {amount:,.{digits}f}"
 
 
-def fresh(row, as_of):
-    observed = boundary(row.get("checkedAt"))
-    if not observed or not -300 <= (as_of - observed).total_seconds() <= 86400:
+def valid_on(row, as_of):
+    if row.get("validityStatus") in {"expired", "future", "not-yet-valid", "conflicting", "conflicting-or-invalid"}:
         return False
-    for key in ("effectiveDate", "expiresAt", "priceValidUntil", "validUntil"):
+    when_ends = {"expiresAt", "priceValidUntil", "validUntil", "validThrough"}
+    for key in ("effectiveDate", "validFrom", *when_ends):
         if value := row.get(key):
-            expires = key != "effectiveDate"
+            expires = key in when_ends
             date = boundary(value, end=expires)
             if not date or (date < as_of if expires else date > as_of):
                 return False
     return True
+
+
+def fresh(row, as_of):
+    checked = boundary(row.get("checkedAt"))
+    return bool(checked and -300 <= (as_of - checked).total_seconds() <= 86400 and valid_on(row, as_of))
+
+
+def current_offer(row, as_of):
+    """Keep a live offer read separate from an explicitly dated older observation."""
+    if (not fresh(row, as_of) or row.get("previousVersion") or row.get("conditionalPrice") is True
+            or row.get("availabilityStatus") in {"out-of-stock", "not-reconfirmed", "reported-unavailable"}):
+        return False
+    observed = row.get("observationDate")
+    if not observed:
+        # Some publisher offer records are undated and are observed when reopened.
+        return True
+    observation = boundary(observed)
+    checked = boundary(row["checkedAt"])
+    if not observation:
+        return False
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(observed)):
+        return observation.date() == checked.date()
+    return -300 <= (checked - observation).total_seconds() <= 86400
 
 
 def same_publisher(left, right):
@@ -74,7 +97,8 @@ def import_coverage(shipping, price, as_of):
                      or not documented):
         return None
     if coverage:
-        return {key:coverage[key] for key in ("recordUrl", "recordLocator", "checkedAt", "conditions")}
+        return {key: coverage[key] for key in ("recordUrl", "recordLocator", "checkedAt", "conditions",
+                                               "observationDate", "effectiveDate", "validUntil") if coverage.get(key)}
     if shipping["recordUrl"] == price["recordUrl"]:
         return {"recordUrl":shipping["recordUrl"], "recordLocator":shipping["shippingOption"]+".description and shipping label",
                 "checkedAt":shipping["checkedAt"], "conditions":description}
@@ -92,7 +116,7 @@ def bind_delivery(records, direction):
                 or shipping.get("offerAvailability") != "reported-available" or not shipping.get("shippingOption") or not shipping.get("recordLocator")
                 or shipping.get("shipsFromCountry") != origin or shipping.get("country") != target
                 or type(shipping.get("quantity")) is not int or shipping["quantity"] != 1 or not identity
-                or not shipping.get("currency") or not fresh(shipping,as_of)):
+                or not shipping.get("currency") or not current_offer(shipping, as_of)):
             continue
         offer = shipping.get("offerRecordLocator")
         record_url = shipping.get("offerRecordUrl") or shipping.get("recordUrl")
@@ -107,7 +131,7 @@ def bind_delivery(records, direction):
                     and all(price.get(k) == shipping.get(k) for k in (identity_key, "currency"))
                     and (not split or price.get("seller") == shipping["seller"])
                     and shipping.get("variant") and shipping["variant"] in (identity, price.get("variant"))
-                    and fresh(price,as_of)]
+                    and current_offer(price, as_of)]
         amount = amount_key(shipping.get("amount"))
         if len(matching) != 1 or amount is None:
             continue
@@ -120,8 +144,10 @@ def bind_delivery(records, direction):
         if amount > 0 and re.search(r"\b(?:free shipping|shipping included)\b", description, re.I):
             continue
         freight = {**shipping, "priceRole": FREIGHT, "label": "Published international delivery for one unit",
-                       "variant": price["variant"], "unit": shipping["currency"] + " per one-unit order",
-                       "observationDate": shipping["checkedAt"][:10]}
+                   "variant": price["variant"], "unit": shipping["currency"] + " per one-unit order"}
+        if not freight.get("observationDate"):
+            freight.update(observationDate=boundary(shipping["checkedAt"]).date().isoformat(),
+                           observationDateBasis="Live record read date")
         result.append(freight)
         currency = shipping["currency"]
         total = value + amount
@@ -147,7 +173,7 @@ def bind_delivery(records, direction):
         clearance = {**freight, **coverage, "source":coverage["recordUrl"], "priceRole": PREPAID,
                      "label": "Seller-paid import duties, taxes and clearance",
                      "value": "Included by seller", "unit": "one delivered offer",
-                     "observationDate": coverage["checkedAt"][:10], "amount": None,
+                     "observationDate": coverage.get("observationDate"), "observationDateBasis": None, "amount": None,
                      "taxTreatment": "Seller-paid under the published DDP terms"}
         result.extend([clearance, {**offered, "priceRole": DELIVERED, "label": "Landed cost at the published delivered price",
                       "taxTreatment": clearance["taxTreatment"],
@@ -173,12 +199,12 @@ def add_delivered_spread(report):
     market = ROUTES[report["direction"]][1]
     currency = "USD" if market == "US" else "CNY"
     published = [r for r in rows if r.get("priceRole") == DELIVERED and r.get("status") == "calculated"
-                 and r.get("route") == report["direction"] and r.get("currency") == currency and fresh(r, as_of)]
+                 and r.get("route") == report["direction"] and r.get("currency") == currency and current_offer(r, as_of)]
     for cost in sorted(published, key=lambda row: Decimal(row["amount"])):
         trades = [offer for row in rows
                   if row.get("priceRole") == "merchant-retail-ask" and row.get("variant") == cost["variant"]
                   and row.get("recordUrl") != cost.get("recordUrl")
-                  and same_catalog_item(cost, row)
+                  and same_catalog_item(cost, row) and current_offer(row, as_of)
                   and (offer := market_offer(row, rows, currency, {market}, as_of))]
         if not trades:
             continue
@@ -198,6 +224,9 @@ def add_delivered_spread(report):
 
 def same_catalog_item(cost, resale):
     if (cost.get("packQuantity") or 1) != (resale.get("packQuantity") or 1):
+        return False
+    conditions = [str(row.get("condition") or "").strip().casefold() for row in (cost, resale)]
+    if all(conditions) and conditions[0] != conditions[1]:
         return False
     if cost.get("gtin") and resale.get("gtin"):
         return cost["gtin"] == resale["gtin"]

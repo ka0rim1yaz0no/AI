@@ -37,8 +37,12 @@ COLLECTIONS = (
     ("crossbody-bags", re.compile(r"\b(?:crossbody|cross[- ]body|sling)\b", re.I)),
     ("handbags", re.compile(r"\b(?:handbags?|purses?)\b", re.I)),
 )
-COLOR_PATTERN = re.compile(r"\b(?:off[- ]white|white|black|grey|gray|ivory|apricot|burgundy|coffee|"
-                           r"pink|purple|khaki|brown|navy|yellow|blue|red|green|silver|gold)\b", re.I)
+COLOR_WORD = r"off[- ]white|white|black|grey|gray|ivory|apricot|burgundy|coffee|pink|purple|khaki|brown|navy|yellow|blue|red|green|silver|gold"
+COLOR_PATTERN = re.compile(rf"\b(?:{COLOR_WORD})\b", re.I)
+ORDER_COLOR = re.compile(rf"\b(?:colou?r|variant|option)\s*[:=]\s*({COLOR_WORD})\b|"
+                         rf"\b({COLOR_WORD})\s+(?:one|version|variant|option|sku|instead)\b|"
+                         rf"\b(?:switch to|change to|make it|choose|select|in)\s+(?:the\s+)?({COLOR_WORD})\b"
+                         r"(?=\s*(?:[.!?,;]|$|instead\b|please\b|one\b|for\b))", re.I)
 URL_PATTERN = re.compile(r"https?://[^\s<>()]+", re.I)
 MODEL_PATTERN = re.compile(r"(?<![\w-])B[ -]?([1-9][0-9]{0,3})(?:-([A-Z]{2,8}))?(?![\w-])", re.I)
 PUBLISHED_PATH = re.compile(r"/products/beelle-(b-[1-9][0-9]{0,3}|lx-[0-9]{8}-ae-[1-9][0-9]{0,4})/")
@@ -115,7 +119,7 @@ def eligible_beelle_subject(subject, direction):
     return _find_model(subject, direction) is not None or _branded_name(subject, direction) is not None
 
 
-def _variant_request(subject, variant, model):
+def _variant_request(subject, variant, model, order_text):
     subject_text = URL_PATTERN.sub("", subject)
     if variant and not isinstance(variant, str):
         raise SourceError("The requested BEELLE variant could not be identified.")
@@ -123,8 +127,15 @@ def _variant_request(subject, variant, model):
     if matched_variant_model not in (None, model):
         raise SourceError("The requested BEELLE variant belongs to a different model.")
     text = " ".join((subject_text, variant or ""))
-    skus = {f"B-{m[1]}-{m[2].upper()}" for m in MODEL_PATTERN.finditer(text) if m[2]}
+    selected_parts = tuple(MODEL_PATTERN.finditer(text + " " + URL_PATTERN.sub("", order_text)))
+    if any(f"B-{part[1]}" != model for part in selected_parts) or any(
+            part[0].upper() != model for part in PUBLISHED_MODEL.finditer(order_text)):
+        raise SourceError("The requested BEELLE SKU belongs to a different model.")
+    skus = {f"B-{part[1]}-{part[2].upper()}" for part in selected_parts if part[2]}
     colours = {m[0].casefold().replace(" ", "-") for m in COLOR_PATTERN.finditer(text)}
+    colours.update(next(group for group in match.groups() if group).casefold().replace(" ", "-")
+                   for match in ORDER_COLOR.finditer(order_text))
+    colours = {"grey" if colour == "gray" else colour for colour in colours}
     if len(skus) > 1 or len(colours) > 1:
         raise SourceError("The prompt identifies multiple BEELLE variants. Select a single color or SKU.")
     if variant and not (skus or colours or matched_variant_model == model or _find_model(variant, "CN_US") == model):
@@ -274,8 +285,11 @@ def _purchase_offer(model, body):
 
 def _require_variant(offer, requested_sku, requested_colour):
     sku, colour = offer[-1]
+    seen = colour.casefold().replace(" ", "-")
+    if seen == "gray":
+        seen = "grey"
     if ((requested_sku and requested_sku != sku)
-            or (requested_colour and requested_colour != colour.casefold())):
+            or (requested_colour and requested_colour != seen)):
         raise SourceError("The selected color and recorded SKU do not verify the exact requested variant.")
 
 
@@ -375,15 +389,17 @@ def _stamp(as_of):
     return as_of.isoformat() if isinstance(as_of, datetime) else as_of or now()
 
 
-def _fresh(entry, stamp):
-    return bool(entry and entry["stamp"][:10] == stamp[:10] and time.monotonic() < entry["freshUntil"])
+def _fresh(entry, stamp, requested_after):
+    current = time.monotonic()
+    return bool(entry and entry["stamp"][:10] == stamp[:10]
+                and requested_after < entry["openedAt"] <= current < entry["openedAt"] + _FRESH_SECONDS)
 
 
-def _collection_match(subject, stamp, deadline, robots):
+def _collection_match(subject, stamp, deadline, robots, requested_after):
     search, collection = _branded_name(subject, "CN_US")
     url = ORIGIN + "/products/?" + urlencode({"collection": collection})
     cache = _CATALOG_CACHE.get(collection)
-    if not _fresh(cache, stamp):
+    if not _fresh(cache, stamp, requested_after):
         _, main = _merchant_page(_checking_url(url, deadline, robots))
         links = {}
         for anchor in main.elements("a"):
@@ -393,7 +409,7 @@ def _collection_match(subject, stamp, deadline, robots):
                 links.setdefault(candidate, set()).add(title)
             if len(links) > 60:
                 raise SourceError("The BEELLE collection exceeds the bounded exact-name search scope.")
-        cache = {"links": links, "stamp": stamp, "freshUntil": time.monotonic() + _FRESH_SECONDS}
+        cache = {"links": links, "stamp": stamp, "openedAt": time.monotonic()}
         _CATALOG_CACHE[collection] = cache
     requested = _plain_name(search)
     matching = []
@@ -409,7 +425,7 @@ def _collection_match(subject, stamp, deadline, robots):
 
 
 def _save_product(model, offer, stamp):
-    cached = {"offer": offer, "stamp": stamp, "freshUntil": time.monotonic() + _FRESH_SECONDS}
+    cached = {"offer": offer, "stamp": stamp, "openedAt": time.monotonic()}
     _PRODUCT_CACHE.pop(model, None)
     if len(_PRODUCT_CACHE) >= _MAX_CACHED_PRODUCTS:
         _PRODUCT_CACHE.pop(next(iter(_PRODUCT_CACHE)))
@@ -417,20 +433,21 @@ def _save_product(model, offer, stamp):
     return cached
 
 
-def _lookup(queries, stamp):
+def _lookup(queries, stamp, *, refresh=False):
     result = {}
     controls = []
     policies = {}
     target = ROBOTS_URL
+    requested_after = time.monotonic() if refresh else 0
     if not _LOCK.acquire(timeout=14):
         reason = SourceError("BEELLE is already being checked in another chat. Retry shortly.")
-        return {subject: _unavailable(target, stamp, controls, reason) for subject, _, _ in queries}
+        return {subject: _unavailable(target, stamp, controls, reason) for subject, _, _, _ in queries}
     try:
-        deadline = time.monotonic() + (14 if len(queries) > 1 or any(not model for _, model, _ in queries) else 11)
+        deadline = time.monotonic() + (14 if len(queries) > 1 or any(not model for _, model, _, _ in queries) else 11)
         try:
             if time.monotonic() < _backoff_until:
                 raise SourceError("BEELLE requested a pause before further public reads.")
-            if not _fresh(_POLICY_CACHE, stamp):
+            if not _fresh(_POLICY_CACHE, stamp, requested_after):
                 policy = _checking_url(ROBOTS_URL, deadline)
                 if not re.search(r"^\s*User-agent\s*:", policy, re.I | re.M) or "<html" in policy.casefold():
                     raise SourceError("BEELLE's public robots policy could not be verified.")
@@ -441,7 +458,7 @@ def _lookup(queries, stamp):
                     controls.append(_attempt(target, stamp, "opened", "Opened the merchant's public terms."))
                 target = SHIPPING_URL
                 policy_date = _policy(policies[SHIPPING_URL], policies[TERMS_URL], stamp)
-                _POLICY_CACHE.update(stamp=stamp, freshUntil=time.monotonic() + _FRESH_SECONDS,
+                _POLICY_CACHE.update(stamp=stamp, openedAt=time.monotonic(),
                                      robots=robots, policyDate=policy_date, attempts=tuple(controls))
             robots = _POLICY_CACHE["robots"]
             controls = _POLICY_CACHE["attempts"]
@@ -449,8 +466,8 @@ def _lookup(queries, stamp):
             policy_stamp = _POLICY_CACHE["stamp"]
         except _FETCH_ERRORS as exc:
             _stop_access(exc)
-            return {subject: _unavailable(target, stamp, controls, exc) for subject, _, _ in queries}
-        for subject, model, request in queries:
+            return {subject: _unavailable(target, stamp, controls, exc) for subject, _, _, _ in queries}
+        for subject, model, request, order_text in queries:
             title = None
             attempts = controls
             target = _url(model) if model else ORIGIN + "/products/?" + urlencode({"collection": _branded_name(subject, "CN_US")[1]})
@@ -458,12 +475,12 @@ def _lookup(queries, stamp):
                 if time.monotonic() < _backoff_until:
                     raise SourceError("BEELLE requested a pause before further public reads.")
                 if model is None:
-                    model, title, discovery = _collection_match(subject, stamp, deadline, robots)
+                    model, title, discovery = _collection_match(subject, stamp, deadline, robots, requested_after)
                     attempts = (*controls, discovery)
                     target = _url(model)
-                requested_sku, requested_colour = _variant_request(subject, request, model)
+                requested_sku, requested_colour = _variant_request(subject, request, model, order_text)
                 cached = _PRODUCT_CACHE.get(model)
-                if not _fresh(cached, stamp):
+                if not _fresh(cached, stamp, requested_after):
                     body = _checking_url(target, deadline, robots)
                     cached = _save_product(model, _purchase_offer(model, body), stamp)
                 if title and _plain_name(cached["offer"][0]) != _plain_name(title):
@@ -483,15 +500,15 @@ def _lookup(queries, stamp):
     return result
 
 
-def lookup_beelle_offer(subject, direction, variant=None, *, as_of=None, order_text=""):
+def lookup_beelle_offer(subject, direction, variant=None, *, as_of=None, order_text="", refresh=False):
     """Check a public exact model or SKU for the China-to-US sourcing route."""
     model = _find_model(subject, direction)
     if _offline() or not (model or _branded_name(subject, direction)):
         return None
-    return _lookup([(subject, model, variant)], _stamp(as_of))[subject]
+    return _lookup([(subject, model, variant, order_text or "")], _stamp(as_of), refresh=refresh)[subject]
 
 
-def lookup_beelle_shortlist(subjects, direction, *, as_of=None):
+def lookup_beelle_shortlist(subjects, direction, *, as_of=None, refresh=False):
     """Check at most three distinct models against one shared merchant policy read."""
     if _offline() or not isinstance(subjects, (list, tuple)) or direction != "CN_US":
         return {}
@@ -501,8 +518,8 @@ def lookup_beelle_shortlist(subjects, direction, *, as_of=None):
         model = _find_model(subject, direction)
         key = model or (_plain_name(subject) if _branded_name(subject, direction) else None)
         if key and key not in seen:
-            queries.append((subject, model, None))
+            queries.append((subject, model, None, ""))
             seen.add(key)
             if len(queries) == 3:
                 break
-    return _lookup(queries, _stamp(as_of)) if queries else {}
+    return _lookup(queries, _stamp(as_of), refresh=refresh) if queries else {}

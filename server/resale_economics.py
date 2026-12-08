@@ -1,7 +1,7 @@
 """Compare a published acquisition offer with a matching completed resale."""
 from urllib.parse import urlsplit
 
-from delivered_offers import DELIVERED, ROUTES, cash, components, fresh, same_catalog_item
+from delivered_offers import DELIVERED, ROUTES, cash, components, current_offer, fresh, same_catalog_item, valid_on
 from site_products import amount_key, boundary
 
 
@@ -20,8 +20,17 @@ def exact_record(row):
                 and not url.username and not url.password and row.get("recordLocator"))
 
 
-def eligible_sale(row, cost, market, as_of):
+def observed_sale_time(row, as_of):
+    """Return a recent transaction date, regardless of the later read date."""
     observed = boundary(row.get("observationDate"))
+    checked = boundary(row.get("checkedAt"))
+    if (observed and checked and observed <= min(checked, as_of)
+            and (as_of.date() - observed.date()).days < SALE_WINDOW_DAYS):
+        return observed
+    return None
+
+
+def eligible_sale(row, cost, market, as_of):
     condition = str(cost.get("condition") or "").strip().casefold()
     return (row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
             and row.get("saleMarketType") == "consumer-resale" and row.get("saleState") == "completed"
@@ -31,7 +40,7 @@ def eligible_sale(row, cost, market, as_of):
             and type(row.get("packQuantity")) is int and row["packQuantity"] > 0
             and type(cost.get("packQuantity")) is int and cost["packQuantity"] > 0
             and row.get("marketplace") and row.get("transactionId")
-            and observed and 0 <= (as_of.date() - observed.date()).days < SALE_WINDOW_DAYS
+            and observed_sale_time(row, as_of)
             and fresh(row, as_of) and row.get("recordUrl") != cost.get("recordUrl") and exact_record(row)
             and condition and condition == str(row.get("condition") or "").strip().casefold()
             and same_catalog_item(cost, row) and bool(amount_key(row.get("amount"))))
@@ -70,7 +79,8 @@ def published_fee(rows, sale, item_price, freight, as_of):
         return None
     schedule = schedules[0]
     recorded = boundary(schedule.get("checkedAt"))
-    if not recorded or not 0 <= (as_of.date() - recorded.date()).days <= 30:
+    if (not recorded or recorded > as_of or (as_of.date() - recorded.date()).days > 30
+            or not valid_on(schedule, as_of)):
         return None
     names = schedule.get("feeBaseComponents")
     if schedule.get("otherFeeBaseComponents") and sale.get("otherFeeBaseChargesExcluded") is not True:
@@ -100,13 +110,13 @@ def add_completed_resale(report):
         key = sale.get("marketplace"), sale.get("transactionId")
         amounts.setdefault(key, set()).add((sale.get("currency"), amount_key(sale.get("amount"))))
     pairs = [(sale, cost) for cost in rows if cost.get("priceRole") == DELIVERED and cost.get("status") == "calculated"
-             and cost.get("route") == direction and cost.get("country") == market and fresh(cost, as_of) and exact_record(cost)
+             and cost.get("route") == direction and cost.get("country") == market and current_offer(cost, as_of) and exact_record(cost)
              and amount_key(cost.get("amount")) and cost.get("calculationInputs")
              for sale in completed if eligible_sale(sale, cost, market, as_of)
              and len(amounts[(sale["marketplace"], sale["transactionId"])]) == 1]
     if not pairs:
         return report
-    sale, cost = max(pairs, key=lambda pair: (pair[0]["observationDate"], -amount_key(pair[1]["amount"])))
+    sale, cost = max(pairs, key=lambda pair: (observed_sale_time(pair[0], as_of), -amount_key(pair[1]["amount"])))
     revenue, landed = (amount_key(row["amount"]) for row in (sale, cost))
     currency = sale["currency"]
     evidence = [*cost["calculationInputs"], *components(sale)]

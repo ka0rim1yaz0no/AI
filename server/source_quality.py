@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 UTC = timezone.utc
 COSTS = {"unitPrice","sellingPrice","fx","dutyRate","additionalRate","taxRate","freight","insurance","fees","sellingFee",
          "fulfillment","customsValue","taxBase","recoveryRate","recoveryAmount"}
+LIVE_OFFER_ROLES = {"merchant-retail-ask", "china-seller-ask", "us-source-retail-ask", "county-retail-ask",
+                    "merchant-buyer-shipping", "exact-international-freight", "ebay-browse-observation"}
 PUBLISHERS = {
     "zol.com.cn":"ZOL / ZDC", "census.gov":"U.S. Census Bureau", "worldbank.org":"World Bank",
     "usitc.gov":"U.S. International Trade Commission", "cbp.gov":"U.S. Customs and Border Protection",
@@ -134,8 +136,9 @@ def assess(row, evidence, doc, report, field=None, as_of=None):
         valid_from = valid_from or stamp_value(row,"value")
     rank = report.get("chinaTrend") or {}
     is_rank = bool(rank and rank.get("chartUrl")==url)
-    is_listing = bool(row.get("siteField") or doc.get("websiteRecord") or offer or label in ("listed asking price","挂牌要价"))
-    is_price = bool(field in COSTS or raw_metric in ("price","offerPrice","highPrice","lowPrice","minPrice","maxPrice","availability") or
+    live_offer = row.get("priceRole") in LIVE_OFFER_ROLES
+    is_listing = bool(row.get("siteField") or doc.get("websiteRecord") or offer or live_offer or label in ("listed asking price","挂牌要价"))
+    is_price = bool(field in COSTS or live_offer or raw_metric in ("price","offerPrice","highPrice","lowPrice","minPrice","maxPrice","availability") or
                     re.search(r"asking price|shipment quote|挂牌要价",label))
     is_fx = field=="fx" or "reference cross-rate" in label
     is_series = (any(host==d or host.endswith("."+d) for d in ("worldbank.org","census.gov","comtradeapi.un.org","stats.gov.cn")) and
@@ -235,6 +238,8 @@ def assess(row, evidence, doc, report, field=None, as_of=None):
             return finding("observed","The page reported this offer as unavailable when checked. Its displayed price cannot establish a purchasable cost.")
         if is_price and not fresh_check:
             return finding("stale","This offer needs a fresh page check. The captured amount or stock may have changed since it was read.")
+        if live_offer and observation_moment and checked and (checked.date() - observation_moment.date()).days > 1:
+            return finding("stale","The current check found an older observation. Its amount does not establish a current offer.")
         if is_price and row.get("actionablePrice") is False:
             return finding("observed","The page displayed this amount, but its currency, availability, applicability or validity does not establish a purchasable unit cost.")
         return finding("observed","The publisher displayed this claim when the page was opened. Merchant asking prices, stock and terms can change.",bool(fresh_check))

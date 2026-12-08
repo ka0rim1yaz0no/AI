@@ -1,10 +1,12 @@
 import json
 import os
 import unittest
+from datetime import timedelta
 from unittest.mock import patch
 
 from delivered_offers import BEFORE_DUTIES, DELIVERED, FREIGHT, PREPAID, SPREAD, add_delivered_spread, bind_delivery
 from evidence_prices import merchant_record
+from site_products import boundary
 from sources import now
 from test_site_crawl import Publisher, SHOP, html
 
@@ -96,6 +98,23 @@ class PublishedDeliveredOffers(unittest.TestCase):
         self.assertIsNone(taxes["amount"])
         self.assertIn("before any local sales tax",total["conditions"])
         self.assertEqual([term["recordUrl"] for term in total["calculationInputs"]],[URL,POLICY,POLICY])
+
+    def test_reopened_old_offer_does_not_become_current_and_precise_dates_survive(self):
+        price, shipping = self.split_offer()
+        original = boundary(shipping["checkedAt"]) - timedelta(minutes=22)
+        yesterday = (boundary(shipping["checkedAt"]).date() - timedelta(days=1)).isoformat()
+        for old_price, old_shipping in (
+            ({**price, "observationDate": yesterday}, shipping),
+            (price, {**shipping, "observationDate": yesterday}),
+            (price, {**shipping, "validFrom": "2100-01-01"}),
+            ({**price, "previousVersion": True}, shipping),
+        ):
+            self.assertEqual(bind_delivery([old_price, old_shipping], "CN_US"), [])
+        shipping["observationDate"] = original.isoformat()
+        freight, _, total = bind_delivery([price, shipping], "CN_US")
+        self.assertEqual(freight["observationDate"], original.isoformat())
+        self.assertEqual(total["observationDate"], original.isoformat())
+        self.assertNotEqual(total["observationDate"], total["checkedAt"])
 
     def test_conflicting_seller_terms_remain_visible_and_block_certified_total(self):
         price,shipping = self.split_offer()

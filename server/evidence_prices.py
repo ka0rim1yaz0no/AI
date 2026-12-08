@@ -832,7 +832,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     seller_hosts = {checkout_host} if checkout_host else set()
     if beelle:
         def beelle_offer():
-            offer = lookup_beelle_offer(name, direction, as_of=stamp, order_text=order_text) or {}
+            offer = lookup_beelle_offer(name, direction, as_of=stamp, order_text=order_text, refresh=refresh) or {}
             return offer.get("rows", []), offer.get("attempts", [])
 
         seller_hosts.add("shop.beelle.cn")

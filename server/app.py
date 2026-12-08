@@ -280,7 +280,14 @@ def worker():
             if result.get("kind") != "general":
                 previous_evidence(job["owner"], result, job.get("chatId"))
                 result = annotate_report(result)
-                if result.get("productOverview"):
+                if focus := result.get("productQueryScope"):
+                    excluded = {"future", "expired", "unverified", "directory", "date-unknown"}
+                    if focus["metric"] == "price":
+                        excluded.update(("stale", "historical", "cached"))
+                    focus["items"] = [row for row in focus["items"] if row.get("status") == "sourced" and
+                                      row.get("quality", {}).get("status") not in excluded]
+                    result["answer"] = focus["summary"] if focus["items"] else focus["empty"]
+                elif result.get("productOverview"):
                     from import_decision import build_import_decision
 
                     if decision := build_import_decision(result):

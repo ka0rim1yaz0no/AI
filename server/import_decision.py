@@ -5,8 +5,8 @@ from decimal import Decimal, InvalidOperation, ROUND_FLOOR, localcontext
 from automatic_economics import (
     DELIVERED_MINIMUM, GOODS_TARGET_MINIMUM, TARGET_MINIMUM, evidence_input, is_exact_single_piece_goods,
 )
-from delivered_offers import BEFORE_DUTIES, DELIVERED, ROUTES, cash, fresh
-from resale_economics import COMPLETED_SPREAD, PROJECTED_NET, SALE_WINDOW_DAYS, exact_record
+from delivered_offers import BEFORE_DUTIES, DELIVERED, ROUTES, cash, current_offer, fresh
+from resale_economics import COMPLETED_SPREAD, PROJECTED_NET, exact_record, observed_sale_time
 from site_products import amount_key, boundary
 
 
@@ -22,8 +22,12 @@ def calculated_amount(row):
 
 
 def scope_matches(row, product):
-    return all(str(row[key]).strip().casefold() == str(product[key]).strip().casefold()
-               for key in ("sku", "variantId", "gtin", "mpn") if row.get(key) and product.get(key))
+    identity = {key for key in ("sku", "variantId", "gtin", "mpn") if product.get(key)}
+    shared = {key for key in identity if row.get(key)}
+    if identity and not shared:
+        return False
+    scope = shared | {key for key in ("packQuantity", "condition") if product.get(key) and row.get(key)}
+    return all(str(row[key]).strip().casefold() == str(product[key]).strip().casefold() for key in scope)
 
 
 def unique(rows):
@@ -70,7 +74,8 @@ def current_delivery(rows, role, route, product, checked):
     market = ROUTES[route][1]
     return unique(row for row in rows if row.get("priceRole") == role and row.get("status") == "calculated"
                   and row.get("route") == route and country_matches(row, market) and amount_key(row.get("quantity")) == 1
-                  and scope_matches(row, product) and exact_amount(row, checked) and amount_key(row.get("amount"))
+                  and scope_matches(row, product) and current_offer(row, checked)
+                  and exact_amount(row, checked) and amount_key(row.get("amount"))
                   and row.get("calculationInputs"))
 
 
@@ -81,7 +86,7 @@ def resale_records(rows, market, channel, product, checked):
              and country_matches(row, market) and amount_key(row.get("quantity")) == 1
              and row.get("saleState") == "completed" and row.get("saleMarketType") == "consumer-resale"
              and row.get("priceBasis") == "item-only" and row.get("transactionId") and row.get("marketplace")
-             and (day := boundary(row.get("observationDate"))) and 0 <= (checked.date() - day.date()).days < SALE_WINDOW_DAYS
+             and observed_sale_time(row, checked)
              and scope_matches(row, product) and exact_amount(row, checked)
              and (not requested or str(row["marketplace"]).casefold().partition("-")[0] == requested)]
     modeled = [row for row in valid if row.get("status") == "calculated" and row.get("calculationInputs")]
@@ -197,13 +202,13 @@ def build_import_decision(report):
     sale = None
     if goal != "landed-cost" and not set(fields) - TRADE_FIELDS:
         net, spread, sale = resale_records(rows, market, state.get("channel"), product, checked)
-        if net:
+        if net and landed:
             status = outcome(calculated_amount(net))
             return decision(status, "One-unit outcome modeled from a matching completed sale.",
                             "Check that the purchase terms and selling costs still apply to your order.",
                             (checkpoint("resale", "Completed sale", "The comparison uses the matched condition, pack, and payment records."),),
                             [net])
-        if spread:
+        if spread and landed:
             return decision("pending", "A comparable sale establishes the item-price spread.",
                             "Verify the seller fee, local purchase tax, buyer shipping charge, and outbound fulfillment for the matched sale.",
                             (checkpoint("resale", "Completed sale", "The spread compares item price with delivered acquisition."),),
@@ -228,7 +233,8 @@ def build_import_decision(report):
                 next_step = "Verify that the sale is comparable and confirm the selling fees, fulfillment, and local purchase tax."
             for row in rows:
                 if (row.get("label") in {DELIVERED_MINIMUM, TARGET_MINIMUM} and row.get("recordUrl") == landed["recordUrl"]
-                        and row.get("recordLocator") == landed["recordLocator"] and exact_amount(row, checked)):
+                        and row.get("recordLocator") == landed["recordLocator"]
+                        and current_offer(row, checked) and exact_amount(row, checked)):
                     figures.append(row)
         return decision(status, headline, next_step, details, figures)
     if goods:
@@ -249,7 +255,8 @@ def build_import_decision(report):
             elif goal != "landed-cost":
                 figures.extend(row for row in rows if row.get("label") == GOODS_TARGET_MINIMUM
                                and row.get("recordUrl") == goods["recordUrl"]
-                               and row.get("recordLocator") == goods["recordLocator"] and exact_amount(row, checked))
+                               and row.get("recordLocator") == goods["recordLocator"]
+                               and current_offer(row, checked) and exact_amount(row, checked))
         if (material := goods.get("materialConflict")) and material.get("conditions"):
             details.append(checkpoint("material", "Conflicting material descriptions", material["conditions"]))
             next_step += " Verify the outer material before applying a tariff classification."

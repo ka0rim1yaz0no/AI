@@ -126,6 +126,16 @@ class ImportDecisionTests(unittest.TestCase):
         self.assertEqual(decision["status"], "pending")
         self.assertEqual(decision["figures"][0]["priceRole"], "marketplace-completed-sale")
 
+    def test_old_acquisition_and_variant_without_shared_identity_are_not_current(self):
+        for cost in (
+            delivered(observationDate="2026-12-02"),
+            delivered(sku=None, mpn="DIFFERENT", variantId="unmatched"),
+            delivered(validityStatus="future"),
+        ):
+            result = build_import_decision(report(cost, sale(observationDate="2026-11-30")))
+            self.assertEqual([row["priceRole"] for row in result["figures"]], ["marketplace-completed-sale"])
+            self.assertEqual(result["figures"][0]["observationDate"], "2026-11-30")
+
     def test_delivery_evidence_reuses_the_target_floor_and_preserves_incomplete_duties(self):
         case = report(delivered(), target={"amount": "20", "currency": "%"})
         add_published_costs(case)
