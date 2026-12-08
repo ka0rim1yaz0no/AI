@@ -1079,23 +1079,32 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False):
     if not postage and not has_delivery and not beverage and q == 1 and "freight" not in fields:
         from postal_rates import lookup_usps_benchmark
         from sf_rates import lookup_sf_benchmark
+        from dhl_rates import lookup_dhl_benchmark
 
+        query=payload.get("query","")
         lookup_benchmark=lookup_usps_benchmark if route=="US_CN" else lookup_sf_benchmark
-        benchmark=lookup_benchmark(route,variant=name,query=payload.get("query",""))
-        if benchmark and benchmark.get("rows"):
-            report["sections"].append({"title":"Published international parcel rates","items":benchmark["rows"]})
+        primary=lookup_benchmark(route,variant=name,query=query)
+        primary_rows=(primary or {}).get("rows",[])
+        has_rate=any(row.get("amount") is not None and
+                     (route=="US_CN" or row.get("shippingRole")=="carrier-shipping-benchmark") for row in primary_rows)
+        alternate=lookup_dhl_benchmark(route,variant=name,query=query) if route=="US_CN" or not has_rate else None
+        rows=[*primary_rows,*(alternate or {}).get("rows",[])]
+        if rows:
+            report["sections"].append({"title":"Published international parcel rates","items":rows})
             report["sources"].extend({"url":row["recordUrl"],"title":row["sourceName"],"evidenceRole":"record",
                                       "recordLocator":row["recordLocator"],"checkedAt":row["checkedAt"]}
-                                     for row in benchmark["rows"] if row.get("recordUrl"))
-        if benchmark and benchmark.get("attempts"):
-            report.setdefault("costSourceChecks",[]).extend(benchmark["attempts"])
-    from automatic_economics import add_published_costs
+                                     for row in rows if row.get("recordUrl"))
+        attempts=[*(primary or {}).get("attempts",[]),*(alternate or {}).get("attempts",[])]
+        if attempts:
+            report.setdefault("costSourceChecks",[]).extend(attempts)
+    from automatic_economics import add_published_costs, add_freight_screen
     from delivered_offers import add_delivered_spread
 
     report=add_published_costs(report)
     report=add_delivered_spread(report)
     if not cost_only:
         report=add_market_break_even(report)
+        report=add_freight_screen(report)
     if postage and postage.get("attempts"):
         report.setdefault("costSourceChecks",[]).extend(postage["attempts"])
     target=val("target")

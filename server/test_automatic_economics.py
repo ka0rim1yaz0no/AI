@@ -1,6 +1,6 @@
 import unittest
 
-from automatic_economics import add_published_costs, EXCISE, MINIMUM, PARTIAL, POSTAGE
+from automatic_economics import add_freight_screen, add_published_costs, EXCISE, FREIGHT_SHORTFALL, MINIMUM, PARTIAL, POSTAGE
 
 
 CHECKED = "2026-12-08T08:00:00+00:00"
@@ -49,3 +49,24 @@ class AutomaticEconomicsTests(unittest.TestCase):
         self.assertIn("remaining duty", subtotal["conditions"])
         mismatch = add_published_costs(report("CN_US", price, {**excise, "quantity": "6"}))
         self.assertEqual([row["label"] for row in mismatch["sections"][-1]["items"]], [MINIMUM])
+
+    def test_freight_shortfall_uses_the_current_carrier_base_and_destination_price(self):
+        price = record("US retail asking price", "13.99", priceRole="merchant-retail-ask", country="US")
+        freight = {**record("DHL parcel base", "505.00"), "currency": "CNY", "value": "CNY 505.00", "country": "US",
+                   "shippingRole": "carrier-base-tariff", "shippingTerms": "DHL Express; China to USA; qualifying 0.5 kg parcel"}
+        subtotal = {**freight, "shippingRole": "carrier-shipping-benchmark", "amount": "736.04"}
+        fx = {**record("Federal Reserve H.10 rate", "6.6701"), "rawRate": "6.6701", "value": "6.6701 CNY per USD"}
+        case = report("CN_US", subtotal, freight, fx)
+        case["productEvidence"] = {"observations": [price]}
+        add_freight_screen(case)
+        figure, = case["sections"][-1]["items"]
+        self.assertEqual((figure["label"], figure["value"]), (FREIGHT_SHORTFALL, "USD 61.72 shortfall"))
+        self.assertEqual([r["label"] for r in figure["calculationInputs"]], [freight["label"], price["label"], fx["label"]])
+        self.assertIn("would increase the loss", figure["conditions"])
+        self.assertEqual(case["economicInputs"], {"quantity": 1})
+        for alternative, exchange, q in (({**price, "priceRole":"merchant-comparable-ask"},fx,1),
+                                         (price,{**fx,"observationDate":"2026-11-01"},1),(price,fx,2)):
+            other = report("CN_US", freight, exchange, quantity=q)
+            other["productEvidence"] = {"observations": [alternative]}
+            add_freight_screen(other)
+            self.assertEqual(len(other["sections"]), 1)

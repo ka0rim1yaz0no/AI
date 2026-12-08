@@ -789,6 +789,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     hardware=hardware_supply.eligible(name)
     if hardware:
         tasks.append(("Hardware Supply",hardware_supply.LISTING,"merchant",lambda:hardware_supply.observations(name,direction)))
+        from alternate_sellers import KT_ITEM, NL_ITEM, kitchen_time, meesterslijpers
+        tasks.extend([("KitchenTime",KT_ITEM,"facts",lambda:kitchen_time(name,direction)),
+                      ("Meesterslijpers",NL_ITEM,"facts",lambda:meesterslijpers(name,direction))])
     if phone:
         for label,url,reader in (("Huawei China purchase guide",HUAWEI_GUIDE,launch_prices),("Giztop",GIZTOP,giztop_stock)):
             tasks.append((label,url,"facts",lambda u=url,r=reader:(r(name,fixed_record(u,deadline),now()),[])))

@@ -43,10 +43,11 @@ async function check({ name, reverse }) {
     const figures = (model.sections || []).flatMap(section => section.items || [])
     const postage = figures.find(row => row.label === 'USPS published small-parcel postage benchmark')
     const delivery = figures.find(row => row.priceRole === 'exact-international-freight')
+    const carrier = figures.find(row => row.shippingRole === 'carrier-base-tariff')
     const subtotal = figures.find(row => row.priceRole === 'published-cost-subtotal')
     if (reverse) {
-      assert.ok(delivery?.recordUrl || postage?.recordUrl?.startsWith('https://pe.usps.com/'))
-      await expect(table.getByRole('row', { name: /^Import freight/ })).toContainText((delivery || postage).value)
+      assert.ok(delivery?.recordUrl || postage?.recordUrl?.startsWith('https://pe.usps.com/') || carrier?.recordUrl)
+      await expect(table.getByRole('row', { name: /^Import freight/ })).toContainText((delivery || postage || carrier).value)
     }
     if (name === 'OXO Good Grips Swivel Peeler') {
       const offer = figures.find(row => row.sourceName === 'Hardware Supply' && /retail asking price/i.test(row.label))
@@ -55,6 +56,16 @@ async function check({ name, reverse }) {
       await expect(table.getByRole('row', { name: /^Seller’s order minimum/ })).toContainText('USD')
       await expect(table.getByText(offer.value, { exact: true }).first()).toBeVisible()
       assert.equal(figures.some(row => row.priceRole === 'china-us-origin-surcharge-scenario'), false)
+      await expect(table.getByRole('row', { name: /^Other international sellers/ })).toBeVisible()
+      if (!reverse && !delivery) {
+        const completePrimary = figures.some(row => row.shippingRole === 'carrier-shipping-benchmark' && /SF /.test(row.label))
+        if (!completePrimary) {
+          const dhlBase=figures.find(row => row.shippingRole === 'carrier-base-tariff' && /DHL/.test(row.label))
+          assert.match(dhlBase?.recordUrl || '', /^https:\/\/mydhlplus\.dhl\.com\//)
+          await expect(table.getByRole('row', { name: /^Import freight/ })).toContainText(dhlBase.value)
+        }
+        await expect(table.getByRole('row', { name: /^Projected profit/ })).toContainText('Published freight alone exceeds the resale price')
+      }
     }
     if (name === 'Allagash White 6-Pack' || name === 'Smirnoff Vodka 750 mL') {
       assert.equal(figures.some(row => /carrier-|USPS published small-parcel/.test(row.shippingRole || row.label)), false)
@@ -71,7 +82,7 @@ async function check({ name, reverse }) {
     assert.deepEqual(failures, [])
     console.log(JSON.stringify({ name, direction: model.direction,
       table: (await table.innerText()).split('\n').filter(Boolean),
-      fiscalSources: figures.filter(row => /postage benchmark|VAT|excise|subtotal|retail asking price/i.test(row.label))
+      fiscalSources: figures.filter(row => /postage benchmark|VAT|excise|subtotal|retail asking price|DHL|KitchenTime|Meesterslijpers|freight alone/i.test(row.label))
         .map(row => ({ label: row.label, value: row.value, source: row.recordUrl, locator: row.recordLocator })),
       fallbacks: model.productEvidence?.attempts?.map(row => [row.sourceName, row.status]) }))
   } finally {

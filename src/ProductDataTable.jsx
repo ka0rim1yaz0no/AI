@@ -5,7 +5,7 @@ import './productDataTable.css'
 
 const metricLabels = {
   origin: 'Manufacturing origin', chinaPrice: 'Mainland China sellers', usPrice: 'US retail offers', price: 'Price',
-  orderMinimum: 'Seller’s order minimum',
+  orderMinimum: 'Seller’s order minimum', alternateSellers: 'Other international sellers',
   sales: 'Sold count', delivery: 'Buyer shipping', freight: 'Import freight',
   tax: 'Import duty and tax', landed: 'Landed cost', profit: 'Projected profit',
 }
@@ -14,6 +14,8 @@ const priceRoles = new Map([
   ['merchant-retail-ask', 'price'], ['county-retail-ask', 'price'], ['county-catalog-price', 'price'], ['municipal-completed-sale', 'price'],
   ['merchant-declared-origin', 'origin'],
   ['merchant-order-minimum', 'orderMinimum'],
+  ['alternate-seller-availability', 'alternateSellers'], ['alternate-listing-gross-weight', 'alternateSellers'],
+  ['alternate-seller-delivery-policy', 'alternateSellers'], ['alternate-seller-shipping-rate', 'alternateSellers'],
   ['merchant-comparable-ask', 'price'],
   ['china-seller-ask', 'chinaPrice'], ['china-price-reference', 'chinaPrice'],
   ['us-source-retail-ask', 'usPrice'],
@@ -26,7 +28,9 @@ const priceRoles = new Map([
   ['exact-international-freight', 'freight'], ['seller-prepaid-import-charges', 'tax'],
   ['merchant-delivered-landed-cost', 'landed'], ['merchant-delivered-gross-spread', 'profit'],
   ['merchant-price-and-international-delivery', 'landed'],
+  ['published-freight-shortfall', 'profit'],
   ['china-us-origin-surcharge-reference', 'tax'], ['china-us-origin-surcharge-scenario', 'tax'],
+  ['us-base-duty-reference', 'tax'], ['us-section-301-product-exclusion', 'tax'],
 ])
 
 const figureLabels = new Map([
@@ -95,7 +99,7 @@ function stateFor(row) {
   if (row.status === 'calculated') return row.conditional || conditionalFigures.has(row.label) ||
     ['china-goods-scenario', 'us-distilled-spirits-excise'].includes(row.priceRole) ? 'Conditional calculation' : 'Calculated'
   if (row.label === 'USPS published small-parcel postage benchmark' || row.shippingRole === 'carrier-shipping-benchmark') return 'Published benchmark'
-  if (row.priceRole === 'china-us-origin-surcharge-reference') return 'Official reference'
+  if (['china-us-origin-surcharge-reference', 'us-base-duty-reference', 'us-section-301-product-exclusion'].includes(row.priceRole)) return 'Official reference'
   if (row.status === 'estimated' || /estimated sold|预估销量/i.test(row.label)) return 'Estimated'
   if (referenceTax.has(row.label)) return 'Official reference'
   const evidence = row.evidence || {}
@@ -274,7 +278,7 @@ export default function ProductDataTable({report}) {
       </tr>}
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
-        if (['origin', 'orderMinimum'].includes(metric) && !items.length) return null
+        if (['origin', 'orderMinimum', 'alternateSellers'].includes(metric) && !items.length) return null
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)
