@@ -1,5 +1,8 @@
+import base64
+import importlib.util
 import json
 import unittest
+from io import BytesIO
 from unittest.mock import patch
 
 import marketplace_directory
@@ -12,6 +15,38 @@ CAP = "Black flat-brim baseball cap"
 SUBJECT = {"kind": "photo category", "name": CAP,
            "photoIdentification": {"name": CAP, "candidates": ["Tribal T-Star snapback"]}}
 STAMP = "2026-12-08T15:42:00+00:00"
+
+
+class PhotoPreviewTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow runtime unavailable")
+    def test_large_photo_preview_preserves_aspect_ratio_and_flattens_transparency(self):
+        from PIL import Image
+        from research import PHOTO_EDGE, product_photo_preview
+
+        with BytesIO() as original:
+            Image.new("RGBA", (900, 450), (0, 0, 0, 0)).save(original, format="PNG")
+            encoded = base64.b64encode(original.getvalue()).decode("ascii")
+        result = product_photo_preview(encoded)
+        with Image.open(BytesIO(base64.b64decode(result))) as preview:
+            self.assertEqual(preview.size, (PHOTO_EDGE, PHOTO_EDGE // 2))
+            self.assertEqual(preview.getpixel((0, 0)), (255, 255, 255))
+        self.assertEqual(product_photo_preview(result), result)
+
+    def test_only_local_product_identification_uses_the_preview(self):
+        from research import inspect_product_image
+
+        answer = {"message":{"content":json.dumps({"observedType":"coffee maker","visibleText":"KD-104"})}}
+        for question, expected in (("", "preview"), ("Read the model on the label", "original")):
+            with self.subTest(question=question), patch("research.image_payload", return_value="original"), \
+                    patch("research.product_photo_preview", return_value="preview"), \
+                    patch("research.local_json", return_value=answer) as local, patch("openai_provider.complete") as adapter:
+                def dispatch(callback, endpoint, body, **options):
+                    self.assertEqual(body["messages"][0]["images"], ["original"])
+                    return callback(endpoint, body, timeout=options["timeout"])
+
+                adapter.side_effect = dispatch
+                self.assertEqual(inspect_product_image("fixture", question=question)["modelLabel"], "KD-104")
+                self.assertEqual(local.call_args.args[1]["messages"][0]["images"], [expected])
 
 
 class PhotoMarketplaceReferences(unittest.TestCase):

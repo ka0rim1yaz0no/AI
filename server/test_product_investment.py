@@ -210,7 +210,7 @@ class ProductInvestment(unittest.TestCase):
             self.assertNotIn("unitPrice",photo["economicInputs"])
             self.assertNotIn("sellingPrice",photo["economicInputs"])
             followup=ask("is this product is best to invest and profitable?",photo)
-            vision.assert_called_once_with("fixture")
+            vision.assert_called_once_with("fixture", question="")
         item=followup["productCandidates"][0]
         self.assertEqual(item["kind"],"photo category")
         self.assertEqual(followup["productEvidence"]["subject"],observation["name"])
@@ -241,7 +241,7 @@ class ProductInvestment(unittest.TestCase):
             with self.subTest(query=query), patch("research.inspect_product_image",return_value=observation) as vision, \
                  patch("evidence_prices.product_evidence",return_value=dossier) as lookup:
                 report=ask(query,image="fixture")
-                vision.assert_called_once_with("fixture")
+                vision.assert_called_once_with("fixture", question=query)
                 self.assertEqual(lookup.call_args.args[1]["kind"],"photo category")
                 self.assertEqual(report["productEvidence"]["facts"],[reference])
                 self.assertIn("appears to be “KD-104”",report["productOverview"]["assessment"])

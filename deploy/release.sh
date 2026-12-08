@@ -19,6 +19,7 @@ test -s "$release/dist/index.html"
 test -s "$release/server/app.py"
 test -s "$release/server/research.py"
 test -s "$release/server/sources.py"
+"$base/runtime/uv" pip install --python "$base/runtime/app/bin/python" --only-binary=:all: -r "$release/server/requirements-host.txt"
 previous=$(readlink -e "$base/current" || true)
 ln -s "$release" "$base/current.$version"
 mv -Tf "$base/current.$version" "$base/current"

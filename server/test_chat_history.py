@@ -240,7 +240,7 @@ class ChatHistoryTests(unittest.TestCase):
             submit("different-owner","legacy",1,question)
             submit("me","other-chat",1,question)
             submit("me","legacy",4,question,direction="US_CN",previousDirection="CN_US")
-            inspect_image.assert_called_once_with(image)
+            inspect_image.assert_called_once_with(image, question=question)
 
     def test_active_turn_bounds_and_idempotent_retries(self):
         release = threading.Event()

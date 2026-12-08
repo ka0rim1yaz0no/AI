@@ -44,7 +44,7 @@ def ambiguous_photo(image):
     return ["metal stand", "folding bracket"], "Can you confirm the dimensions and label?"
 
 
-def photo_fixture(image):
+def photo_fixture(image, *, question=""):
     candidates, question = ambiguous_photo(image)
     return {"name": "", "mark": "", "candidates": candidates, "question": question}
 

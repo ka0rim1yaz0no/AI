@@ -639,7 +639,7 @@ def product_intake(payload,previous=None,*,listing_url=None):
             return document
         warning=[]
         try:
-            photo=inspect_product_image(image)
+            photo=inspect_product_image(image, question=query)
         except (SourceError,ValueError) as exc:
             photo={"name":"","candidates":[]}
             warning.append(str(exc))

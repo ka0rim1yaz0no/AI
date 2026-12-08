@@ -4,6 +4,7 @@ import math
 import os
 import re
 from datetime import date
+from io import BytesIO
 from urllib.parse import urlsplit
 
 import marketplace
@@ -18,6 +19,12 @@ from sources import (SourceError, catalog_queries, clipped, consumption, discove
 ROUTES = {"CN_US": ("China", "USA"), "US_CN": ("USA", "China")}
 URL = re.compile(r"https?://[^\s<>\"]+", re.I)
 VISION_MODEL = "gemma3:4b"
+PHOTO_EDGE = 448
+PHOTO_DETAIL = re.compile(
+    r"\b(?:labels?|models?|skus?|barcodes?|ocr|read|text|characters|letters|transcrib\w*|"
+    r"(?:serial|part)\s+(?:number|code|no\.?)|small print|fine print|what (?:does|did) (?:it|this) say)\b"
+    r"|标签|铭牌|型号|序列号|条形码|识别文字|小字", re.I,
+)
 
 
 def open_candidates(urls, subject):
@@ -75,7 +82,32 @@ def image_payload(data):
     return m[2]
 
 
-def inspect_product_image(data):
+def product_photo_preview(encoded):
+    """Reduce visual tokens for local product recognition, preserving the original upload."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return encoded
+    try:
+        with Image.open(BytesIO(base64.b64decode(encoded))) as photo:
+            if max(photo.size) <= PHOTO_EDGE or photo.width * photo.height > 16_000_000:
+                return encoded
+            photo.thumbnail((PHOTO_EDGE, PHOTO_EDGE), Image.Resampling.LANCZOS, reducing_gap=3.0)
+            photo = ImageOps.exif_transpose(photo)
+            if "A" in photo.getbands() or "transparency" in photo.info:
+                transparent = photo.convert("RGBA")
+                preview = Image.new("RGB", transparent.size, "white")
+                preview.paste(transparent, mask=transparent.getchannel("A"))
+            else:
+                preview = photo.convert("RGB")
+            out = BytesIO()
+            preview.save(out, format="PNG", compress_level=3)
+            return base64.b64encode(out.getvalue()).decode("ascii")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return encoded
+
+
+def inspect_product_image(data, *, question=""):
     import openai_provider
     from evidence_prices import MODEL_CODE
     if os.getenv("AISSISTLY_HOSTED", "") == "1":
@@ -86,10 +118,18 @@ def inspect_product_image(data):
     model = os.getenv("AISSISTLY_VISION_MODEL", VISION_MODEL)
     if not re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", model) or "cloud" in model.lower():
         raise SourceError("Choose a locally installed vision model.")
-    response = openai_provider.complete(local_json,url + "/api/chat", {
+    original = image_payload(data)
+
+    def local_photo(endpoint, request, **options):
+        if not PHOTO_DETAIL.search(question):
+            turn = request["messages"][0]
+            request = {**request, "messages":[{**turn, "images":[product_photo_preview(original)]}]}
+        return local_json(endpoint, request, **options)
+
+    response = openai_provider.complete(local_photo,url + "/api/chat", {
         "model": model, "stream": False, "think": False, "format": "json",
         "options": {"temperature": 0, "num_predict": 120, "num_ctx": 2048},
-        "messages": [{"role": "user", "images": [image_payload(data)], "content":
+        "messages": [{"role": "user", "images": [original], "content":
             'Give JSON only: "observedType" is a short generic product type with visible color or shape, '
             '"mark" briefly describes any logo by its visible colors and shapes without naming the brand, '
             '"visibleText" copies a legible brand or model label verbatim or is empty, '
@@ -117,8 +157,8 @@ def inspect_product_image(data):
         raise SourceError("The vision model could not return usable product candidates.") from exc
 
 
-def identify_image(data):
-    photo=inspect_product_image(data)
+def identify_image(data, *, question=""):
+    photo=inspect_product_image(data, question=question)
     return photo["candidates"] or ([photo["name"]] if photo["name"] else []), photo["question"]
 
 
@@ -535,7 +575,7 @@ def generate(payload):
         report["warnings"].append("The trade direction changed. Earlier route-specific prices, origin statements, freight, taxes and checks require fresh evidence.")
     if payload.get("image"):
         try:
-            matches, image_question = identify_image(payload["image"])
+            matches, image_question = identify_image(payload["image"], question=question)
             if matches:
                 report["clarifications"].append("Likely photo matches (model estimates): " + ", ".join(matches) + ".")
                 if not subject:
