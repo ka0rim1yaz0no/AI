@@ -36,6 +36,18 @@ class NamedEvidence(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(ep._xtechz_last_seen,{},clear=True))
 
+    def test_same_auction_keeps_verified_original_and_separate_amounts(self):
+        from ux_auction_export import EXPORT, HAMMER, REFERENCE
+
+        lot = "https://www.govdeals.com/en/asset/736/6259"
+        archive = "https://uxsearch.app/sold/example-abcdef123456"
+        moment = {"observationDate":"2026-12-04", "amount":"140.00"}
+        official = {**moment, "priceRole":HAMMER, "recordUrl":lot}
+        mirror = {**moment, "priceRole":HAMMER, "recordUrl":archive, "listingUrl":lot}
+        review = {**mirror, "priceRole":REFERENCE, "recordUrl":EXPORT, "marketRecordUrl":archive}
+        disagreement = {**review, "amount":"144.00"}
+        self.assertEqual(ep.distinct_auction_facts([review, official, mirror, disagreement]), [official, disagreement])
+
     def test_launch_price_uses_source_date_variant_and_role(self):
         rows=ep.launch_prices(MODEL,guide(),STAMP)
         self.assertEqual([r["value"] for r in rows],["CNY 6499","CNY 6999"])

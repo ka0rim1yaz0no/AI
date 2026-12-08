@@ -171,6 +171,9 @@ def comparison_key(row):
 def sales_scope(offers, disputed):
     if not offers:
         return "Conflicting listed prices need a fresh check at the original listing." if disputed else "No current seller offer was verified for this product."
+    if len(offers) == 1:
+        row = offers[0]
+        return f"One current offer verified from {row['seller']} at {row['price']}. A seller ranking requires a second comparable offer."
     return "Compare the listed item prices within the same market, currency, condition and pack. Check destination shipping before setting a competing delivered price."
 
 

@@ -1227,6 +1227,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
         if context.get("websiteScan") and not any(identity(r.get("name"))==identity(name) for r in context["websiteScan"].get("products",[])):
             context.pop("websiteScan")
         options = {"pango_result":pango_result} if pango_result is not None else {}
+        if payload.get("_competitorRequested"):
+            options["competitor"] = True
         dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
                                  order_text=query,**options)
         dossier["scope"]=scope

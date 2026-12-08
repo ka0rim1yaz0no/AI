@@ -131,7 +131,7 @@ def merchant_host(url):
 
 
 def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,china_sellers=False,us_sellers=False,plain_fallback=False,
-                   catalog_id=None):
+                   catalog_id=None,competitor=False):
     """Discover candidates from a short catalog identity. Each result still requires an opened offer."""
     name=subject_name(subject).strip()
     if not sales and (direct:=ADAFRUIT_ID.fullmatch(name)):
@@ -158,6 +158,9 @@ def discover_exact(subject,direction="CN_US",*,excluded_hosts=(),sales=False,chi
                  (f"{term} US retail in stock USD {exclusions}","en-US")]
     elif collection_terms:
         queries.append((f"{price_query} {country} in stock",language))
+    if competitor and not (china_sellers or us_sellers):
+        retail = '零售 价格 现货' if language == 'zh-CN' else 'retailer buy price in stock'
+        queries = [(f"{term} {country} {retail} {exclusions}", language), (price_query, language)]
     if plain_fallback:
         queries=[(term.replace('"',''),language)]
     elif catalog_id:
@@ -805,7 +808,29 @@ def specialist_sources():
     )
 
 
-def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False,*,order_text="",pango_result=None):
+def distinct_auction_facts(rows):
+    from ux_auction_export import EXPORT, HAMMER, REFERENCE
+
+    def keys(row):
+        return {(row[field], row.get("observationDate"), amount_key(row.get("amount")))
+                for field in ("recordUrl", "listingUrl", "marketRecordUrl") if row.get(field) and row[field] != EXPORT}
+
+    confirmed = {key for row in rows if row.get("priceRole") == HAMMER for key in keys(row)}
+    seen = set()
+    distinct = []
+    for row in rows:
+        role = row.get("priceRole")
+        if role in {HAMMER, REFERENCE}:
+            records = keys(row)
+            if seen.intersection(records) or role == REFERENCE and confirmed.intersection(records):
+                continue
+            seen.update(records)
+        distinct.append(row)
+    return distinct
+
+
+def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False,*,order_text="",pango_result=None,
+                     competitor=False):
     """Check current records and preserve each claim's role and exact opened source."""
     previous=previous or {}
     name=subject_name(subject).strip()
@@ -970,7 +995,11 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if term and not photo:
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
         primary_hosts=(*primary_hosts, *sorted(seller_hosts))
-        tasks.append(("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts)))
+        discovery = ("Public product-page discovery",None,"merchant",lambda:public_merchants(primary_hosts))
+        if competitor:
+            tasks.insert(0, discovery)
+        else:
+            tasks.append(discovery)
         from woo_products import observations as woo_observations, stores as woo_stores
         buyer_market="US" if direction=="CN_US" else "CN"
         for origin in [origin for origin,market in woo_stores().items() if market==buyer_market][:2]:
@@ -1068,7 +1097,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
 
     def public_merchants(primary_hosts):
         coverage = ({"merchant-retail-ask"}, {"merchant-buyer-shipping"}, {"merchant-reported-sold-units"})
-        return search_merchants(direction, merchant_task, coverage, excluded=primary_hosts)
+        options = {"competitor":True} if competitor else {}
+        return search_merchants(direction, merchant_task, coverage, excluded=primary_hosts, **options)
 
     def us_merchants():
         import pololu_shipping
@@ -1147,6 +1177,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                     dossier["observations" if row["priceRole"]=="merchant-retail-ask" else "facts"].append(row)
             else:dossier[key].extend(rows)
             dossier["attempts"].extend(attempts)
+    dossier["facts"] = distinct_auction_facts(dossier["facts"])
     historic=[r for r in dossier["facts"] if r["priceRole"]=="historical-manufacturer-rrp"]
     if historic:
         entries=[r["variant"].split(" Pro ")[-1]+" "+r["value"]+" ("+r["effectiveDate"]+")" for r in historic]

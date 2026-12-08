@@ -1,5 +1,7 @@
 import {EvidencePanel, verifiedURL} from './EvidencePanel'
 
+const availabilityLabels = {'reported-available': 'Seller reports in stock', 'in-stock': 'In stock', 'backorder': 'Back order'}
+
 export default function CompetitorAnalysis({analysis, expanded = false}) {
   if (!analysis) return null
   const groups = analysis.currencyGroups || []
@@ -15,7 +17,7 @@ export default function CompetitorAnalysis({analysis, expanded = false}) {
         <tbody>{group.offers.map(row => <tr key={`${row.recordUrl}-${row.recordLocator}`}>
           <th scope="row">{row.seller}{row.marketplace !== row.seller && <small>{row.marketplace}</small>}
             {(row.shippingOrigin || row.shipsFromCountry) && <small>Ships from {row.shippingOrigin || row.shipsFromCountry}</small>}
-            {row.availability && <small>{row.availability}</small>}
+            {availabilityLabels[row.availability] && <small>{availabilityLabels[row.availability]}</small>}
           </th>
           <td><strong>{row.price}</strong><small>{row.packQuantity ? `${row.packQuantity} ${row.packQuantity === 1 ? 'item' : 'items'} per offer` : 'Pack size unpublished'}</small></td>
           <td><small>{row.shipping || 'Shipping unpublished'}{row.shippingDestination && ` · ${row.shippingDestination}`}</small>
