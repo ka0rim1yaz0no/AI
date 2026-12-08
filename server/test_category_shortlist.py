@@ -7,7 +7,7 @@ from category_shortlist import ALIASES, BAG_CATEGORIES, BAG_CHECK, analyze, cate
 from product_investment import analyze as select, candidate_rows
 
 
-def beelle_prices(subjects, direction, *, as_of):
+def beelle_prices(subjects, direction, *, as_of, refresh=False):
     assert direction == "CN_US"
     offers = {}
     for subject in subjects:
@@ -33,7 +33,7 @@ class CategoryShortlistTests(unittest.TestCase):
         request = {"query": "Recommend electronics under USD 3 per piece", "direction": "US_CN"}
         with patch.dict(os.environ, {"AISSISTLY_OFFLINE": "0"}), patch("oshpark_shipping.observations", return_value=([ask, freight, subtotal], [])) as read:
             report = analyze(request)
-            lead = candidate_rows(report)[report["categoryShortlist"]["recommendedIndex"]]
+            lead = candidate_rows(report)[report["categoryShortlist"]["featuredIndex"]]
             self.assertEqual(lead["observedPrice"]["value"], "USD 2.50 per set of 3 bare boards")
             self.assertNotIn("deliveredCost", lead)
             self.assertIn("matching single-piece offer", report["categoryShortlist"]["guidance"])
@@ -57,7 +57,7 @@ class CategoryShortlistTests(unittest.TestCase):
         result = analyze({"query": "Recommend backpacks under USD 16 each with a budget of USD 60", "direction": "CN_US"})
         self.assertEqual(result["investmentContext"]["fields"]["budget"]["amount"], "60")
         self.assertEqual(result["categoryShortlist"]["unitPriceCap"]["amount"], "16")
-        index = result["categoryShortlist"]["recommendedIndex"]
+        index = result["categoryShortlist"]["featuredIndex"]
         self.assertEqual(result["productCandidates"][index]["sku"], "B-440-GRY")
         for phrase, unavailable in (("under USD 15 each", True), ("at most USD 15 per piece", False)):
             result = analyze({"query": "Recommend backpacks " + phrase, "direction": "CN_US"})
@@ -69,7 +69,7 @@ class CategoryShortlistTests(unittest.TestCase):
         prior = analyze({"query": "Recommend backpacks, budget USD 10", "direction": "CN_US"})
         current = analyze({"query": "Which of these is cheapest?", "direction": "CN_US"}, prior)
         self.assertIn("Lowest of 2", current["categoryShortlist"]["guidance"])
-        self.assertEqual(current["productCandidates"][current["categoryShortlist"]["recommendedIndex"]]["sku"], "B-440-GRY")
+        self.assertEqual(current["productCandidates"][current["categoryShortlist"]["featuredIndex"]]["sku"], "B-440-GRY")
         self.assertTrue(current["categoryShortlist"]["overBudget"])
         self.assertIsNone(analyze({"query": "Which of these is cheapest?", "direction": "US_CN"}, prior))
 
@@ -108,8 +108,9 @@ class CategoryShortlistTests(unittest.TestCase):
             self.assertTrue(row["reason"])
         self.assertEqual(result["economicInputs"], {})
         self.assertIsNone(result["investmentContext"]["selected"])
-        self.assertEqual(result["categoryShortlist"]["recommendedIndex"], 0)
-        self.assertTrue(result["answer"].startswith("Start with " + choices[0]["name"]))
+        self.assertEqual(result["categoryShortlist"]["featuredIndex"], 0)
+        self.assertIsNone(result["categoryShortlist"]["recommendedIndex"])
+        self.assertTrue(result["answer"].startswith("A product to investigate is " + choices[0]["name"]))
 
     def test_no_price_redating(self):
         with patch("category_shortlist.now", return_value="2026-12-09T09:00:00+00:00"), patch(
@@ -144,7 +145,7 @@ class CategoryShortlistTests(unittest.TestCase):
     def test_budget_uses_matching_one_piece_offer_and_keeps_chat_selection(self, _):
         request = {"query": "Recommend backpacks, budget USD 16, quantity 1, target margin 30%", "direction": "CN_US"}
         result = analyze(request)
-        self.assertEqual(result["categoryShortlist"]["recommendedIndex"], 1)
+        self.assertEqual(result["categoryShortlist"]["featuredIndex"], 1)
         self.assertIn("USD 1.00", result["categoryShortlist"]["guidance"])
         for followup in ("Show me the table", "Show the table for item 2"):
             with patch("product_investment.estimate", side_effect=lambda payload, state, product, *args, **kwargs:
@@ -153,7 +154,7 @@ class CategoryShortlistTests(unittest.TestCase):
             self.assertIn("B-440", chosen["name"])
             self.assertEqual(chosen["fields"]["target"]["amount"], "30")
         revised = analyze({**request, "query": "My budget is now $30"}, result)
-        self.assertEqual(revised["categoryShortlist"]["recommendedIndex"], 0)
+        self.assertEqual(revised["categoryShortlist"]["featuredIndex"], 0)
         self.assertEqual(revised["investmentContext"]["fields"]["target"]["amount"], "30")
 
     @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
@@ -205,7 +206,39 @@ class CategoryShortlistTests(unittest.TestCase):
             with self.subTest(query=query):
                 report = analyze({"query": query, "direction": "CN_US"})
                 choices = candidate_rows(report)
-                self.assertEqual(choices[report["categoryShortlist"]["recommendedIndex"]]["sku"], "B-455")
+                self.assertEqual(choices[report["categoryShortlist"]["featuredIndex"]]["sku"], "B-455")
+                self.assertIsNone(report["categoryShortlist"]["recommendedIndex"])
                 self.assertEqual(len(choices), 3)
                 self.assertIn("Measuring Spoons", [row["name"] for row in choices])
                 self.assertEqual(report["economicInputs"], {})
+
+    @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
+    def test_profit_followup_keeps_category_and_rejects_a_low_asking_price_as_a_profit_pick(self, read):
+        direction = {"direction": "CN_US"}
+        prior = analyze({**direction, "query": "Recommend backpacks with at least 30% net margin on eBay"})
+        for text in ("the suggest product should be profitable as well", "Which of these makes the highest profit?",
+                     "Can I make a profit selling the one you recommended?"):
+            reply = analyze({**direction, "query": text}, prior)
+            self.assertEqual([row["name"] for row in reply["productCandidates"]], [row["name"] for row in prior["productCandidates"]])
+            self.assertIsNone(reply["categoryShortlist"]["recommendedIndex"])
+            self.assertEqual(reply["investmentContext"]["fields"]["target"]["amount"], "30")
+            self.assertEqual(reply["investmentContext"]["channel"], "eBay")
+            self.assertTrue(read.call_args.kwargs["refresh"])
+
+    @patch("beelle_offers.lookup_beelle_shortlist", side_effect=beelle_prices)
+    def test_only_positive_matched_profit_is_recommended_and_minimum_is_respected(self, _):
+        def screen_candidates(candidates, *_):
+            for candidate, status, amount, margin in zip(candidates, ("supported-positive", "scenario-only"),
+                                                         ("8.00", "30.00"), ("25.00", "75.00")):
+                candidate["profitScreen"] = {"status": status, "amount": amount, "marginPercent": margin, "currency": "USD"}
+
+        with patch("category_shortlist.check_candidate_profit", side_effect=screen_candidates):
+            request = {"query": "Suggest profitable backpacks", "direction": "CN_US"}
+            found = analyze(request)
+            qualified = found["categoryShortlist"]
+            self.assertEqual(qualified["recommendedIndex"], 0)
+            self.assertEqual(qualified["qualifiedIndices"], [0])
+            screened = analyze({**request, "query": "Only recommend profitable backpacks with at least USD 10 net profit per item"})
+            self.assertTrue(screened["categoryShortlist"]["strictProfit"])
+            self.assertIsNone(screened["categoryShortlist"]["recommendedIndex"])
+            self.assertNotIn("BEELLE", screened["answer"])

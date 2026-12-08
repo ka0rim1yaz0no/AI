@@ -46,15 +46,17 @@ class ProductFirstFlow(unittest.TestCase):
         self.assertEqual(report["productOverview"]["name"], "Adafruit 4313 display")
         self.assertEqual(report["economicInputs"]["quantity"], 1)
 
-    def test_open_ended_request_recommends_a_product_then_table_request_uses_it(self):
+    def test_unproven_shortlist_keeps_the_featured_candidate_available_for_the_table(self):
         report = respond({"query": "Suggest a product to import", "direction": "CN_US"})
         self.assertIsNone(report["investmentContext"]["selected"])
-        pick = report["productCandidates"][report["categoryShortlist"]["recommendedIndex"]]
-        for question in ("Show me the table", "Estimate import cost for your recommendation"):
-            with self.subTest(question=question):
-                chosen = respond({"query": question, "direction": "CN_US"}, report)
-                self.assertNotIn("categoryShortlist", chosen)
-                self.assertEqual(chosen["productOverview"]["name"], pick["name"])
+        self.assertIsNone(report["categoryShortlist"]["recommendedIndex"])
+        pick = report["productCandidates"][report["categoryShortlist"]["featuredIndex"]]
+        chosen = respond({"query": "Show me the table", "direction": "CN_US"}, report)
+        self.assertNotIn("categoryShortlist", chosen)
+        self.assertEqual(chosen["productOverview"]["name"], pick["name"])
+        unsupported = respond({"query": "Estimate import cost for your recommendation", "direction": "CN_US"}, report)
+        self.assertIsNone(unsupported["categoryShortlist"]["recommendedIndex"])
+        self.assertNotIn("productOverview", unsupported)
 
     def test_explicit_one_turn_table_request_keeps_recommendation_as_the_lead(self):
         query = "Recommend a product first and then show me the table"
@@ -63,6 +65,14 @@ class ProductFirstFlow(unittest.TestCase):
         self.assertIn("B-455", report["productOverview"]["name"])
         self.assertIn("laptop sleeve", report["productOverview"]["assessment"])
         self.assertEqual(report["economicInputs"]["quantity"], 1)
+
+    def test_profitability_request_without_prior_products_starts_a_general_shortlist(self):
+        for text in ("the suggest product should be profitable as well", "Recommend a profitable one"):
+            with self.subTest(text=text):
+                report = respond({"query": text, "direction": "CN_US"})
+                self.assertEqual(report["categoryShortlist"]["category"], "general")
+                self.assertIsNone(report["categoryShortlist"]["recommendedIndex"])
+                self.assertIn("No product on this shortlist", report["answer"])
 
     def test_overview_uses_only_offer_evidence_current_for_the_named_order_size(self):
         offer = {"priceRole": "merchant-delivered-landed-cost", "status": "calculated", "value": "USD 29.00",

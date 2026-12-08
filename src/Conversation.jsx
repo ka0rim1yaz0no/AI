@@ -76,6 +76,7 @@ function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
   const shipping = candidate.internationalDelivery
   const availability = observation?.availabilityStatus === 'reported-available'
   const minimum = textValue(candidate.minimumOrder?.value)
+  const profit = candidate.profitScreen
   const showListing = listing && (!price || listing !== priceSource)
   return <>
     <Heading className={featured ? 'product-shortlist-lead-title' : 'product-shortlist-item-title'}>{name}</Heading>
@@ -103,6 +104,15 @@ function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
       </>}
     </p>}
     {caution && <p className="product-shortlist-note"><Inline text={caution}/></p>}
+    {profit?.figures?.length > 0 && <ul className="product-shortlist-profit">
+      {profit.figures.map(figure=><li key={figure.label}>
+        <p>{figure.label} <strong>{figure.value}</strong></p>
+        <EvidencePanel item={figure} ariaLabel={`View evidence for ${figure.label}`}/>
+      </li>)}
+    </ul>}
+    {profit?.status === 'supported-positive' && profit.marginPercent &&
+      <p className="product-shortlist-note">Modeled contribution margin <strong>{profit.marginPercent}%</strong></p>}
+    {profit?.blocker && <p className="product-shortlist-note">{profit.blocker}</p>}
     {(onEstimate || showListing) && <div className="product-shortlist-actions">
       {onEstimate && <button type="button" className={featured ? 'chat-action product-shortlist-primary' : 'chat-action'}
         disabled={busy} aria-label={`Estimate cost and profit for ${name}`} onClick={()=>onEstimate(index+1)}>
@@ -114,8 +124,13 @@ function ShortlistProduct({entry,Heading,onEstimate,busy,featured=false}) {
 }
 
 export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
-  const candidates = (report.productCandidates || []).map((candidate,index)=>({candidate,index})).filter(({candidate})=>textValue(candidate?.name))
-  const lead = candidates.find(({index})=>index === report.categoryShortlist.recommendedIndex) || candidates[0]
+  const shortlist = report.categoryShortlist
+  const qualified = new Set(shortlist.qualifiedIndices || [])
+  const candidates = (report.productCandidates || []).map((candidate,index)=>({candidate,index}))
+    .filter(({candidate,index})=>textValue(candidate?.name) && (!shortlist.strictProfit || qualified.has(index)))
+  const recommendedIndex = report.categoryShortlist.recommendedIndex
+  const feature = report.categoryShortlist.featuredIndex ?? recommendedIndex
+  const lead = candidates.find(({index})=>index === feature) || candidates[0]
   const heading = textValue(report.categoryShortlist.label) || 'Product shortlist'
   const Heading = standalone ? 'h1' : 'h2'
   if (!lead) return <section className="product-shortlist" aria-label={heading}>
@@ -126,13 +141,19 @@ export function ProductShortlist({report,onEstimate,busy,standalone=false}) {
   const alternatives = candidates.filter(({index})=>index !== lead.index)
   const ItemHeading = standalone ? 'h2' : 'h3'
   const guidance = textValue(report.categoryShortlist.guidance)
+  const approved = lead.index === recommendedIndex && lead.candidate.profitScreen?.status === 'supported-positive'
+  const profitSummary = textValue(report.categoryShortlist.profitSummary) ||
+    'This saved shortlist is a starting point. Check the costs and resale evidence before using it to make a purchase.'
+  const showGuidance = approved || shortlist.hasComparison || shortlist.unitPriceCap || shortlist.overBudget ||
+    Boolean(report.investmentContext?.fields?.budget)
   const overBudget = report.categoryShortlist.overBudget
   const multipleCategories = textValue(report.categoryShortlist.category).includes(' + ')
   const comparisons = report.sections?.find(section=>section.title === 'Seven-day seller asking price comparison')?.items || []
-  return <section className="product-shortlist" aria-label={overBudget ? 'Closest priced option' : 'Product recommendation'}>
+  return <section className="product-shortlist" aria-label={approved ? 'Product recommendation' : overBudget ? 'Closest priced option' : 'Products to investigate'}>
     <article className="product-shortlist-lead">
       <ShortlistProduct entry={lead} Heading={Heading} onEstimate={onEstimate} busy={busy} featured/>
-      {guidance && <Answer value={guidance}/>}
+      <p className="product-shortlist-profit-summary">{profitSummary}</p>
+      {showGuidance && guidance && <Answer value={guidance}/>}
     </article>
     {alternatives.length > 0 && <details className="product-shortlist-alternatives" open={multipleCategories || undefined}>
       <summary>Other products to compare <ChevronDown size={15} aria-hidden="true"/></summary>

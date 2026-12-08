@@ -115,6 +115,16 @@
 }
 .product-shortlist-lead p, .product-shortlist-list p { font-size: .84rem; line-height: 1.6; margin: 0; }
 .product-shortlist .product-shortlist-note, .product-shortlist-price time { color: #52665f; }
+.product-shortlist .product-shortlist-profit-summary { font-weight: 760; color: #29483a; }
+.product-shortlist-profit {
+  display: grid;
+  gap: .4rem;
+  list-style: none;
+  margin: 0;
+  padding: .4rem 0;
+}
+.product-shortlist-profit > li { min-width: 0; margin: 0; padding: 0; }
+.product-shortlist-profit .ec-evidence-panel { margin-top: .2rem; }
 .product-shortlist-actions { display: flex; gap: .5rem .85rem; flex-wrap: wrap; }
 .product-shortlist-actions .chat-action, .product-shortlist-actions a, .product-overview-source { min-height: 44px; }
 .product-shortlist-actions .product-shortlist-primary {

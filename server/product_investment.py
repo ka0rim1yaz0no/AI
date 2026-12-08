@@ -642,9 +642,13 @@ def analyze(payload,previous=None):
     use_recommendation=(bool(shortlist) and index is None and not named_products and not REQUEST_LESSON.search(q)
                         and (SHOW_RECOMMENDATION_TABLE.fullmatch(q) or RECOMMENDED_ITEM.search(q) and RECOMMENDATION_ACTION.search(q)))
     if use_recommendation:
-        recommended=shortlist.get("recommendedIndex",0)
+        recommended=shortlist.get("recommendedIndex")
+        if recommended is None and not shortlist.get("strictProfit") and SHOW_RECOMMENDATION_TABLE.fullmatch(q):
+            recommended=shortlist.get("featuredIndex")
         if type(recommended) is int and 0<=recommended<len(candidates):
             index=recommended+1
+        elif shortlist.get("profitSummary"):
+            return {**previous, "query": q, "answer": shortlist["profitSummary"]}
     plain_query=q.replace("’","'")
     profit_followup=(active or candidates) and (SCENARIO_PROFIT.search(plain_query) or DECISION_FOLLOWUP.search(plain_query)) and not REQUEST_LESSON.search(q)
     asks=bool(cost_ask or named_products or use_recommendation or refers_to_estimate(q) or profit_followup or PROFIT.search(q) and re.search(r"(?:cost|profit).{0,35}invest|(?:import|invest).{0,30}profit|投入.{0,10}利润",q,re.I))
@@ -708,7 +712,7 @@ def analyze(payload,previous=None):
                 state["fields"].pop(key,None)
     elif (previous or {}).get("categoryShortlist") and old.get("selected") is None and old.get("destination")==dest:
         state["fields"].update({key:field for key,field in (old.get("fields") or {}).items()
-                                 if key in {"quantity","budget","target"}})
+                                 if key in {"quantity","budget","target","sellingPrice"}})
     elif not active and (previous or {}).get("title")==name and dest==("USA" if previous.get("direction")=="CN_US" else "China"):
         previous_inputs=previous.get("economicInputs",{})
         qty=decimal((incoming.get("quantity") or {}).get("amount") or previous_inputs.get("quantity"))

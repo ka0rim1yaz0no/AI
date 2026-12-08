@@ -5,7 +5,7 @@ from decimal import Decimal
 from functools import lru_cache
 
 from product_grounding import catalog_index, normalized, result
-from category_records import named_candidates
+from category_records import check_candidate_profit, named_candidates
 from retail_taxonomy import entries_by_id
 from sources import now
 
@@ -95,8 +95,8 @@ ALIASES_BY_LENGTH = sorted(((label, alias) for label, aliases in ALIASES.items()
                            key=lambda entry: len(entry[1]), reverse=True)
 
 EXCLUDE = re.compile(r"\b(?:top\s*\d*|trending|rank\w*|best[- ]sell\w*|most[- ](?:bought|sold)|today|newest|latest|released?|ebay|taobao|tmall|jd|amazon|duty|tax|freight|shipping|sew|repair)\b|热销|排名|销量|最新|关税|怎么做")
-REQUEST_WORDS = frozenset("a the an is it its what's what which are would will be you u i we my me us can could please show tell give suggest suggestion recommend recommendation recommendations propose pick shortlist list idea ideas something some one first good best better most promising opportunities worth investing investment invest in into on to for of with from and or products product goods items item type types start business stock sell selling sales resell reselling resale import importing as at category categories sector looking considering consider should choose buy source sourcing china mainland usa america united states chinese american dollars dollar cny rmb usd budget have under up profitable profit margin target percent market options find that that's do make money more like much return how quantity order units pieces".split())
-INTENT = re.compile(r"\b(?:suggest|recommend\w*|shortlist|ideas?|list|worth|invest\w*|which|what|sell\w*|resell\w*|import\w*|source|sourcing|options|promising)\b|值得|投资|推荐|选品|进口|卖什么")
+REQUEST_WORDS = frozenset("a the an is it its what's what which are would will be you u i we my me us can could please show tell give suggest suggestion recommend recommendation recommendations propose pick shortlist list idea ideas something some one first good best better most promising opportunities worth investing investment invest in into on to for of with from and or products product goods items item type types start business stock sell selling sales resell reselling resale import importing as at category categories sector looking considering consider should choose buy source sourcing china mainland usa america united states chinese american dollars dollar cny rmb usd budget have under up profitable profitability profit margin target percent market options find that that's do make money more like much return how quantity order units pieces positive net highest only verified supported each per".split())
+INTENT = re.compile(r"\b(?:suggest|recommend\w*|shortlist|ideas?|list|worth|invest\w*|which|what|sell\w*|resell\w*|import\w*|source|sourcing|options|promising|profitable)\b|值得|投资|推荐|选品|进口|卖什么")
 TABLE_SUFFIX = re.compile(r"\s+(?:first\s+)?before\s+(?:(?:giving|showing|displaying)\s+(?:me\s+)?)?(?:(?:the|a)\s+)?(?:(?:data|cost)\s+)?table[.?!]*$")
 TABLE_REQUEST = re.compile(r"(?:\s*[,;]\s*|\s+)(?:and\s+(?:then\s+)?|then\s+)(?:show|give|open|display)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:data|cost)\s+)?table[.?!]*$")
 UPDATE_ORDER = re.compile(
@@ -106,6 +106,18 @@ UPDATE_ORDER = re.compile(
 )
 PICK_WORD = re.compile(r"\b(?:suggest|suggestion|recommend|recommendation|recommendations|propose|pick|shortlist|ideas?)\b")
 PRODUCT_WORD = re.compile(r"\b(?:products?|items?|goods|something)\b")
+PROFIT_FOLLOWUP = re.compile(
+    r"^(?:(?:and|please)\s+)*(?:"
+    r"(?:the\s+)?(?:suggest(?:ed)?|recommended) (?:product|item) (?:should|must|has to|needs to) be profitable(?: as well| too)?"
+    r"|(?:suggest|recommend|choose|pick|find)(?: me)? (?:a |the |an )?(?:most )?profitable (?:one|one of (?:these|those|them)|option)"
+    r"|which (?:one|of (?:these|those|them))(?: of (?:these|those|them))? (?:is (?:the )?(?:most )?profitable|makes? (?:the )?(?:most|highest) profit|meets? (?:my|the) target margin)"
+    r"|(?:can|could|would) (?:i|we) make (?:a )?profit selling the (?:one|product|item) you (?:recommended|suggested))"
+    r"[.!? ]*$", re.I)
+NET_MINIMUM = re.compile(r"\b(?:at least|minimum(?: of)?)\s+(?P<currency>usd|cny|us\$|\$)\s*(?P<amount>\d{1,9}(?:\.\d{1,2})?)\s*"
+                         r"(?:in )?(?:net )?profit\s+(?:per (?:item|unit)|each)\b", re.I)
+BARE_MARGIN = re.compile(r"\b(?:at least|minimum(?: of)?|with)\s*(?:an?\s+)?(\d{1,3}(?:\.\d+)?)\s*%\s+(?:net |profit )?margin\b", re.I)
+SALE_CHANNEL_SUFFIX = re.compile(r"\s+(?:on|via|through|using)\s+(?:the\s+)?(?:ebay|amazon|mercari|etsy|walmart|shopify)(?:\.com)?[.?! ]*$", re.I)
+STRICT_PROFIT = re.compile(r"\b(?:only(?: (?:show|recommend|suggest|list))?(?: me)? (?:the )?profitable|profitable (?:products|items|options) only)\b", re.I)
 OPEN_TRADE_QUERY = re.compile(r"\b(?:what|which|give me|show me)\b.*\b(?:import(?:ing)?|resell(?:ing)?|invest(?:ing)?|sell(?:ing)?)\b")
 REFERENCED_PRODUCT = re.compile(r"\b(?:my|our|this|that|the same|selected|first)\s+(?:product|item)\b|\bfrom the shortlist\b")
 ZH_DISCOURSE = re.compile(r"有哪些|哪几款|哪种|哪些|哪个|有没有|值得|投资|推荐|选品|产品|商品|品类|类目|类别|种类|进口|出口|销售|适合|美国|中国|从|到|请问|请|你|我|给|帮|做|的|有什么|有什么|什么|吗|呢|卖|可以|考虑|几个|几款")
@@ -127,6 +139,11 @@ WEEKLY_CHANGE = re.compile(r"^(?:(?:have|did|were|are|how (?:have|did)|which of|
 
 def category_for(query):
     raw = normalized(query)
+    raw = NET_MINIMUM.sub("", raw)
+    raw = BARE_MARGIN.sub("", raw)
+    raw = re.sub(r"\bhigh[- ]margin\b", "profitable", raw)
+    if PICK_WORD.search(raw) or re.search(r"\bprofitable\b", raw):
+        raw = SALE_CHANNEL_SUFFIX.sub("", raw)
     if len(raw) > 275 or EXCLUDE.search(raw) or re.fullmatch(r"(?:what(?:'s| is)|what are|define|explain)\s+(?:a |an |the )?[\w -]+[?!.]*", raw) and not re.search(r"\b(?:worth|sell|invest|good|promising|import|options|ideas)\w*\b", raw):
         return None
     raw = PER_ITEM.sub("", TABLE_SUFFIX.sub("", TABLE_REQUEST.sub("", raw)))
@@ -144,7 +161,8 @@ def category_for(query):
     if all(word in REQUEST_WORDS for word in clean.split()) and not REFERENCED_PRODUCT.search(clean):
         product_scope = PRODUCT_WORD.search(clean)
         trade_scope = product_scope or re.search(r"\b(?:what to|(?:should|can|could|would) (?:i|we))\b", clean)
-        if (PICK_WORD.search(clean) and product_scope) or (OPEN_TRADE_QUERY.search(clean) and trade_scope):
+        if ((PICK_WORD.search(clean) or re.search(r"\b(?:find|show|give).*\bprofitable\b", clean)) and product_scope
+                or OPEN_TRADE_QUERY.search(clean) and trade_scope):
             return "general"
     return None
 
@@ -184,11 +202,12 @@ def bag_seller(model):
             "checkedAt": BAG_CHECK, "reason": reason, "caution": caution, "sourceName": "BEELLE"}
 
 
-def refresh_seller_offers(candidates, direction, stamp):
+def refresh_seller_offers(candidates, direction, stamp, *, refresh=False):
     from beelle_offers import eligible_beelle_subject, lookup_beelle_shortlist
 
     names = [row["name"] for row in candidates if eligible_beelle_subject(row["name"], direction)]
-    offers = lookup_beelle_shortlist(names, direction, as_of=stamp) if names else {}
+    options = {"refresh": True} if refresh else {}
+    offers = lookup_beelle_shortlist(names, direction, as_of=stamp, **options) if names else {}
     for choice in candidates:
         rows = offers.get(choice["name"], {}).get("rows", [])
         for key, role in (("observedPrice", "merchant-retail-ask"), ("dispatchTerms", "merchant-dispatch-terms"),
@@ -366,7 +385,7 @@ def dated_changes(current, previous, stamp):
 
 
 def analyze(payload, previous=None):
-    from product_investment import analyze as estimate_product, destination_for, field_matches
+    from product_investment import analyze as estimate_product, destination_for, field_matches, marketplace_channel
 
     query = payload.get("query", "")
     clean = normalized(query)
@@ -378,19 +397,30 @@ def analyze(payload, previous=None):
     linked = bool(saved.get("category")) and context.get("chatDirection") == chat_direction
     cheapest = linked and COMPARE_PRICES.fullmatch(clean)
     weekly = linked and WEEKLY_CHANGE.fullmatch(clean)
-    carry = label is None and linked and (UPDATE_ORDER.fullmatch(clean) or cheapest or weekly)
+    profit_request = PROFIT_FOLLOWUP.fullmatch(clean)
+    profit_followup = linked and profit_request
+    carry = label is None and linked and (UPDATE_ORDER.fullmatch(clean) or cheapest or weekly or profit_followup)
     if carry:
         label = saved["category"]
+    elif label is None and profit_request and re.search(r"\b(?:suggest(?:ed)?|recommend(?:ed)?|choose|pick|find)\b.*\b(?:profitable|profit)\b", clean):
+        label = "general"
     if label is None:
         return None
+    strict = bool(STRICT_PROFIT.search(clean) or carry and saved.get("strictProfit"))
     cap = PER_ITEM.search(clean)
-    changes = {key: value for key, value in field_matches(PER_ITEM.sub("", query)).items() if key in ("quantity", "budget", "target")}
-    if carry and not (changes or cheapest or weekly):
+    minimum = saved.get("minimumProfit") if carry else None
+    if match := NET_MINIMUM.search(clean):
+        minimum = {"amount": match["amount"], "currency": "CNY" if match["currency"].casefold() == "cny" else "USD"}
+    scenario = BARE_MARGIN.sub(r"target margin \1%", PER_ITEM.sub("", NET_MINIMUM.sub("", query)))
+    changes = {key: value for key, value in field_matches(scenario).items() if key in ("quantity", "budget", "target", "sellingPrice")}
+    if carry and not (changes or cheapest or weekly or profit_followup):
         return None
     stamp = now()
     destination = destination_for(query, context.get("destination") if carry else "China" if chat_direction == "US_CN" else "USA")
     direction = "US_CN" if destination == "China" else "CN_US"
+    channel = marketplace_channel(query) or (context.get("channel") if carry and direction == prior.get("direction") else None)
     scopes = label.split(" + ")
+    refresh = bool(payload.get("_freshSources") or profit_followup)
     if len(scopes) == 1:
         candidates = scope_choices(label, direction)
     else:
@@ -407,65 +437,97 @@ def analyze(payload, previous=None):
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             offer = pool.submit(named_candidates, label, direction, as_of=stamp, order_text=query)
-            attempts = refresh_seller_offers(candidates, direction, stamp)
+            attempts = refresh_seller_offers(candidates, direction, stamp, refresh=refresh)
             if records := offer.result():
                 candidates = [*records, *candidates[:2]]
     else:
-        attempts = refresh_seller_offers(candidates, direction, stamp)
+        attempts = refresh_seller_offers(candidates, direction, stamp, refresh=refresh)
         if len(scopes) == 1:
             candidates = [*named_candidates(label, direction, as_of=stamp, order_text=query), *candidates]
     fields = {**(context.get("fields", {}) if carry and direction == prior.get("direction") else {}), **changes}
     comparison, comparison_rows = "", []
-    if cheapest or weekly:
+    if cheapest or weekly or profit_followup:
         previous_choices = prior.get("productCandidates", [])
         names = {c.get("name") for c in previous_choices}
         candidates = [c for c in candidates if c["name"] in names]
         if not candidates:
             return None
-    recommended_index, guidance, over_budget = recommend(candidates, fields, destination)
+    lead_index, guidance, over_budget = recommend(candidates, fields, destination)
     if weekly:
         comparison, comparison_rows = dated_changes(candidates, previous_choices, stamp)
     elif cheapest:
         prices = shortlist_prices(candidates)
         if len(prices) >= 2 and len({row["currency"] for _, _, row in prices}) == 1:
-            amount, recommended_index, row = min(prices, key=lambda item: item[0])
+            amount, lead_index, row = min(prices, key=lambda item: item[0])
             comparison = f"Lowest of {len(prices)} comparable one-piece asking prices checked is {row['currency']} {amount:,.2f}. International delivery and resale costs are separate."
-            _, guidance, over_budget = recommend([candidates[recommended_index]], fields, destination)
+            _, guidance, over_budget = recommend([candidates[lead_index]], fields, destination)
         else:
             comparison = "Comparing the lowest asking price requires at least two current one-piece offers in the same currency."
     unit_cap = saved.get("unitPriceCap") if carry else None
     if cap:
         unit_cap = {"amount": cap["amount"], "currency": "CNY" if cap["currency"].lower() in ("cny", "rmb", "cn¥") else "USD",
                     "exclusive": cap["bound"].lower() in ("under", "below", "less than")}
+    within_cap = set(range(len(candidates)))
     if unit_cap:
         prices = shortlist_prices(candidates, unit_cap["currency"])
         limit = Decimal(unit_cap["amount"])
         matches = [(amount, i) for amount, i, _ in prices if amount < limit or amount == limit and not unit_cap["exclusive"]]
+        within_cap = {i for _, i in matches}
         bound = "below" if unit_cap["exclusive"] else "at or below"
         if matches:
-            index_set = {i for _, i in matches}
-            recommended_index = recommended_index if recommended_index in index_set else min(matches)[1]
-            _, guidance, over_budget = recommend([candidates[recommended_index]], fields, destination)
+            lead_index = lead_index if lead_index in within_cap else min(matches)[1]
+            _, guidance, over_budget = recommend([candidates[lead_index]], fields, destination)
             guidance = f"The seller's single-piece asking price is {bound} your {unit_cap['currency']} {limit:,.2f} per-item cap. " + guidance
         elif prices:
-            _, recommended_index, _ = min(prices, key=lambda item: item[0])
+            _, lead_index, _ = min(prices, key=lambda item: item[0])
             over_budget = True
             guidance = f"None of the checked one-piece asking prices is {bound} your {unit_cap['currency']} {limit:,.2f} per-item cap."
         else:
             guidance = f"Checking your {unit_cap['currency']} {limit:,.2f} per-item cap requires a matching single-piece offer in that currency. " + guidance
+    check_candidate_profit(candidates, payload, prior, stamp, fields, destination, channel)
+    verified = []
+    for index, candidate in enumerate(candidates):
+        screen = candidate["profitScreen"]
+        if (screen["status"] != "supported-positive" or index not in within_cap or
+                (cheapest or weekly) and index != lead_index):
+            continue
+        if minimum and (screen.get("currency") != minimum["currency"] or Decimal(screen["amount"]) < Decimal(minimum["amount"])):
+            continue
+        verified.append((Decimal(screen["marginPercent"]), Decimal(screen["amount"]), index))
+    recommended_index = None
+    if verified:
+        _, _, recommended_index = max(verified)
+        lead_index = recommended_index
+        profit_summary = "This product shows positive modeled profit after the documented costs, using a matching completed sale."
+        guidance = "Check that the documented costs and resale terms still apply to the order you would place."
+        over_budget = False
+    else:
+        profit_summary = "No product on this shortlist has enough evidence to recommend on profit."
+        if any(candidate["profitScreen"]["status"] in {"supported-nonpositive", "below-target", "over-budget"}
+               for candidate in candidates):
+            profit_summary = "The documented scenarios did not meet the profit or budget requirements."
+        if minimum:
+            profit_summary = f"The records checked did not establish {minimum['currency']} {Decimal(minimum['amount']):,.2f} net profit per item for any shortlisted product."
+        if not any(candidate.get("profitScreen", {}).get("figures") for candidate in candidates):
+            guidance = guidance.replace("before ordering.", "to assess profit.")
     if comparison:
         guidance = comparison + " " + guidance
-    recommended = candidates[recommended_index]
-    opening = "The closest priced option is" if over_budget else "Start with"
-    answer = f"{opening} {recommended['name']}. {recommended['reason']} {guidance}"
-    next_step = "Select a candidate to check delivered cost, completed sales and potential margin for its exact variant."
+    featured = candidates[lead_index]
+    opening = "The profit-screened recommendation is" if recommended_index is not None else "A product to investigate is"
+    if over_budget:
+        opening = "The closest priced option is"
+    answer = (profit_summary if strict and recommended_index is None else
+              f"{opening} {featured['name']}. {featured['reason']} {profit_summary} {guidance}")
+    next_step = featured["profitScreen"].get("blocker") or "Open a candidate to see the costs and resale evidence."
     name = "Products to investigate" if label == "general" else " and ".join(scope_name(scope) for scope in scopes) + " to investigate"
     sections = [{"title": "Seven-day seller asking price comparison", "items": comparison_rows}] if comparison_rows else []
     report = result({**payload, "direction": direction}, name, answer, sections, stamp, next_step)
-    report.update(categoryShortlist={"label": name, "category": label, "recommendedIndex": recommended_index, "guidance": guidance,
-                                     "overBudget": over_budget, "sourceAttempts": attempts}, productCandidates=candidates,
+    report.update(categoryShortlist={"label": name, "category": label, "recommendedIndex": recommended_index, "featuredIndex": lead_index,
+                                     "strictProfit": strict, "qualifiedIndices": [index for _, _, index in sorted(verified, reverse=True)],
+                                     "profitSummary": profit_summary, "guidance": guidance, "hasComparison": bool(comparison), "overBudget": over_budget,
+                                     "sourceAttempts": attempts}, productCandidates=candidates,
                   investmentContext={"candidates": candidates, "selected": None, "destination": destination,
-                                     "goal": "profit", "chatDirection": chat_direction, "fields": fields})
+                                     "goal": "profit", "chatDirection": chat_direction, "channel": channel, "fields": fields})
     report["sources"] = [{"url": c["recordUrl"], "title": c.get("sourceName", c["name"]) + " · " + c["recordLocator"],
                           "recordLocator": c["recordLocator"], "checkedAt": c["checkedAt"], "evidenceRole": "record" if c["kind"] == "record" else "guidance"}
                          for c in candidates]
@@ -481,12 +543,13 @@ def analyze(payload, previous=None):
                                           "recordLocator": key[1], "checkedAt": key[2]})
     if unit_cap:
         report["categoryShortlist"]["unitPriceCap"] = unit_cap
-    if TABLE_REQUEST.search(normalized(query)):
+    if minimum:
+        report["categoryShortlist"]["minimumProfit"] = minimum
+    if TABLE_REQUEST.search(normalized(query)) and (not strict or recommended_index is not None):
         # Apply the same explicit selection path as the recommendation button.
-        estimate = estimate_product({**payload, "query": f"Estimate import cost and profit for item {recommended_index + 1} from the shortlist to {destination}."}, report)
+        estimate = estimate_product({**payload, "query": f"Estimate import cost and profit for item {lead_index + 1} from the shortlist to {destination}."}, report)
         if estimate and (overview := estimate.get("productOverview")):
             estimate["query"] = query
-            if overview["assessment"] != recommended["reason"]:
-                overview["assessment"] = f"{recommended['reason']} {overview['assessment']}"
+            overview["assessment"] = f"{featured['reason']} {profit_summary} {overview['assessment']}"
             return estimate
     return report

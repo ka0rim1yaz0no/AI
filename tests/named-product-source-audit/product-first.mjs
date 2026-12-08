@@ -57,7 +57,7 @@ async function expectProductFirst(turn, name) {
 }
 
 async function expectRecommendation(turn, report) {
-  const recommended = report.productCandidates[report.categoryShortlist.recommendedIndex]
+  const recommended = report.productCandidates[report.categoryShortlist.featuredIndex]
   assert.ok(recommended?.name)
   assert.equal(report.investmentContext.selected, null)
   const heading = turn.getByRole('heading', { name: recommended.name, exact: true, level: 2 })
@@ -127,6 +127,14 @@ try {
     const recommended = await expectRecommendation(lastTurn(), report)
     assert.match(recommended.name, /B-440/)
     assert.match(report.categoryShortlist.guidance, /USD 1.00/)
+    assert.equal(report.categoryShortlist.recommendedIndex, null)
+    assert.equal(recommended.profitScreen.status, 'pending')
+    await expect(lastTurn().getByRole('region', { name: 'Products to investigate' })).toContainText('USD 21.43')
+    const rescreen = await ask('the suggest product should be profitable as well')
+    assert.equal(rescreen.categoryShortlist.category, 'backpacks')
+    assert.equal(rescreen.categoryShortlist.recommendedIndex, null)
+    assert.equal(rescreen.investmentContext.fields.target.amount, '30')
+    await expect(lastTurn()).toContainText('No product on this shortlist has enough evidence to recommend on profit')
     const table = await ask('Show me the table')
     assert.equal(table.productOverview.name, recommended.name)
     await expectProductFirst(lastTurn(), recommended.name)
