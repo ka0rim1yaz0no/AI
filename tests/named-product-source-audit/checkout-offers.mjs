@@ -9,10 +9,10 @@ const browser = await chromium.launch({ executablePath, headless: true })
 const scope = /(?:delivery|import|tax|freight|landed|resale|published product price)/i
 const cases = [
   { name: 'MoveArtly Wavecrest wooden whale automaton', direction: 'CN_US', seller: '9spaceX' },
+  { name: 'OSH Park ColecoVision Composite Video Board v1.3', direction: 'US_CN', seller: 'OSH Park' },
   { name: 'eMoMo RemoP40LA', direction: 'CN_US', seller: 'Life Easy Supply' },
   { name: 'Pololu 2510', direction: 'US_CN' },
-  { name: 'Nalgene 32oz Wide Mouth Bottle', direction: 'US_CN' },
-  { name: 'OSH Park ColecoVision Composite Video Board v1.3', direction: 'US_CN', seller: 'OSH Park' },
+  { name: 'Breville Bambino Plus', direction: 'US_CN' },
 ]
 
 async function check({ name, direction, seller }) {

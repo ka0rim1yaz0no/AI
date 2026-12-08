@@ -57,6 +57,11 @@ class AnalystKnowledgeTests(unittest.TestCase):
         for other in ("Good Grips", "OXO password for peeler", "Smith and Baker"):
             self.assertFalse(conversation.standalone_product_name(other))
 
+    def test_known_seller_catalog_names_go_directly_to_product_research(self):
+        for product in ("MoveArtly Wavecrest wooden whale automaton", "eMoMo RemoP40LA",
+                        "OSH Park ColecoVision Composite Video Board v1.3"):
+            self.assertTrue(conversation.standalone_product_name(product), product)
+
 
 class FeedbackTests(unittest.TestCase):
     def test_review_required_and_conflicting_labels_excluded(self):
