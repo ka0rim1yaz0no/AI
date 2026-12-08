@@ -327,16 +327,6 @@ def read_observations(requested, stamp, day, deadline):
     item = matching[0]
     product_id = item["code"]
     product_record = item[":id"]
-    rows = []
-    sales_error = None
-    try:
-        try:
-            rows = read_sales(item, SALES, day, stamp, policy, deadline)
-        except CountyTransportError:
-            rows = alternate_sales(item, day, stamp, policy, deadline)
-    except (SourceError, OSError) as exc:
-        sales_error = exc
-
     price_error = None
     try:
         catalog_url, exact = query(inventory_endpoint, policy, deadline, select=INVENTORY_FIELDS,
@@ -352,12 +342,21 @@ def read_observations(requested, stamp, day, deadline):
         if len(exact) != 1 or not exact_inventory(requested, exact[0]) or any(exact[0].get(key) != item.get(key) for key in ("code", ":id")):
             raise SourceError("The county product identity changed during the lookup.")
         price = catalog_price(exact[0], catalog_url, stamp, day)
+    rows = []
+    sales_error = None
+    try:
+        try:
+            rows = read_sales(item, SALES, day, stamp, policy, deadline)
+        except CountyTransportError:
+            rows = alternate_sales(item, day, stamp, policy, deadline)
+    except (SourceError, OSError) as exc:
+        sales_error = exc
     if not rows and not price and price_error and not sales_error:
         raise price_error
     return ([price] if price else []) + rows, sales_error
 
 
-def observations(subject, direction, as_of=None):
+def observations(subject, direction, as_of=None, *, deadline=None):
     """Return rows for one exact county SKU and the latest completed month."""
     requested = product_request(subject)
     if not requested or direction != "CN_US" or os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
@@ -367,8 +366,11 @@ def observations(subject, direction, as_of=None):
     stamp = now()
     as_of = as_of or stamp
     day = datetime.fromisoformat(as_of).date()
+    county_deadline = time.monotonic() + 18
+    if deadline is not None:
+        county_deadline = min(county_deadline, deadline)
     try:
-        rows, sales_error = read_observations(requested, stamp, day, time.monotonic() + 18)
+        rows, sales_error = read_observations(requested, stamp, day, county_deadline)
     except CountyTransportError as exc:
         rows, sales_error = [], exc
     if isinstance(sales_error, CountyTransportError):

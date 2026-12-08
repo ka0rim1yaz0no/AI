@@ -1030,6 +1030,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         return dossier
 
     from checkout_merchants import eligible as checkout_eligible, lookup_public_merchant_offer, publisher_host
+    from county_sales import observations as county_observations
     from beelle_offers import eligible_beelle_subject, lookup_beelle_offer
     from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
     from auction_sale_sources import METHODOLOGY, discover_auction_sales, eligible_auction_subject, lookup_auction_sales
@@ -1069,7 +1070,14 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         return urlsplit(url).hostname, url, "merchant", read
 
     specialists=[(label,url,reader) for label,url,eligible,reader in specialist_sources() if direction=="CN_US" and eligible(name)]
-    tasks=[(label,url,"merchant",lambda r=reader:(r(name,direction,as_of=stamp),[])) for label,url,reader in specialists]
+    county_product = any(reader is county_observations for _, _, reader in specialists)
+
+    def specialist_read(reader):
+        options = {"deadline":request_deadline - 0.75} if reader is county_observations else {}
+        return reader(name, direction, as_of=stamp, **options), []
+
+    specialist_tasks = [(label,url,"merchant",lambda r=reader:specialist_read(r)) for label,url,reader in specialists]
+    tasks = []
     photo = photo_scope(subject)
     completed_rows = []
     catalog_name, catalog_search = "", {}
@@ -1120,14 +1128,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
 
                 tasks.insert(0, (label,None,"facts",equipment_sales))
     direct_auction = eligible_auction_subject(name, direction)
-    if direct_auction or (direction == "CN_US" and term and not photo and (not completed_rows or refresh) and not comparable_terms(name)):
+    if direct_auction or (direction == "CN_US" and term and not photo and not county_product
+                          and (not completed_rows or refresh) and not comparable_terms(name)):
         def archive_sales():
             reader = lookup_auction_sales if direct_auction else discover_auction_sales
             outcome = reader(name, direction, as_of=stamp) or {}
             return outcome.get("rows", []), outcome.get("attempts", [])
 
         tasks.insert(0, ("U.S. completed auction archive", METHODOLOGY, "facts", archive_sales))
-    if direction == "CN_US" and not photo and not phone and not completed_rows:
+    if direction == "CN_US" and not photo and not phone and not county_product and not completed_rows:
         def card_sales():
             outcome = lookup_mana_pool_sales(subject, direction, as_of=stamp)
             return outcome["rows"], outcome["attempts"]
@@ -1395,7 +1404,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if not photo and (delivery_subject := delivery_name(subject, direction, quantity, order_text)):
         tasks.insert(0, ("Live delivered seller comparison", None, "merchant", lambda:discover_checkout(delivery_subject, request_deadline)))
     # Start the separate source and destination markets even if a specialist source is slow.
-    tasks = market_tasks + tasks
+    tasks = market_tasks + specialist_tasks + tasks
     if tasks:
         pool = ThreadPoolExecutor(max_workers=4)
         try:

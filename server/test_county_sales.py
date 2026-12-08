@@ -60,6 +60,8 @@ class CountySales(unittest.TestCase):
         with patch.object(county, "read_public", side_effect=self.publisher):
             price, retail, wholesale = county.observations(VODKA, "CN_US")
         self.assertEqual(len(self.urls), 5)
+        self.assertIn("/ib5t-5ncy.json", self.urls[2])
+        self.assertIn(":id =", parse_qs(urlsplit(self.urls[2]).query)["$where"][0])
         self.assertEqual((price["value"], price["observationDate"], price["sku"]), ("USD 18.99", "2026-12-07", "72777"))
         self.assertEqual((retail["value"], wholesale["value"]), ("367.67 cases", "59 cases"))
         self.assertIn("rtl_sales", retail["recordLocator"])
@@ -79,6 +81,12 @@ class CountySales(unittest.TestCase):
         self.assertFalse(county.exact_inventory(county.product_request(VODKA), {**PRICE, "description": "TITO'S HANDMADE VODKA GIFT SET - 750ML"}))
         for value in ("My Vodka order 750 mL", "Tito’s Handmade Vodka", "Water bottle 750 mL", "Smith phone 750 mL"):
             self.assertFalse(county.eligible(value))
+
+    def test_county_lookup_respects_the_callers_shorter_deadline(self):
+        deadline = county.time.monotonic() + 10
+        with patch.object(county, "read_observations", return_value=([], None)) as reader:
+            county.observations(BEER, "CN_US", deadline=deadline)
+        self.assertEqual(reader.call_args.args[-1], deadline)
 
     def test_recent_exact_unavailable_catalog_price_remains_as_a_dated_reference(self):
         catalog={**PRICE, ":updated_at":"2026-11-27T13:00:36.283Z", "totalinventory":"0"}
