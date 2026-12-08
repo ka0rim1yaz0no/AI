@@ -81,6 +81,7 @@ def openelab_standard_kit():
              "amount": "57.79", "value": "USD 57.79", "unit": "USD per kit", "recordLocator": "Variant 56751441576260 · price, buy button and SKU",
              "conditions": "The selected US-store variant showed Add to cart. The kit includes a KU tip, USB-C cable and bag."}
     freight = {**common, "priceRole": FREIGHT, "recordUrl": policy, "label": "OpenELAB published YunExpress delivery",
+               "offerRecordUrl": url, "offerRecordLocator": goods["recordLocator"],
                "amount": "0.00", "value": "USD 0.00", "unit": "USD per one-unit order",
                "recordLocator": "§ 2.3 · Global Warehouse · contiguous United States · over USD 55",
                "conditions": "The published Global Warehouse rate is free for a one-unit USD 57.79 order. Final delivery depends on checkout."}

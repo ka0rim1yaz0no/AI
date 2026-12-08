@@ -54,6 +54,16 @@ class CompetitorAnalysisTests(unittest.TestCase):
         self.assertIsNone(group["offers"][1]["shipping"])
         self.assertIn("lowest verified item price", analysis["summary"])
 
+    def test_reviewed_cross_page_shipping_is_linked_to_the_exact_offer(self):
+        from reviewed_offer_records import openelab_standard_kit
+
+        listing = openelab_standard_kit()
+        result = report(*listing["rows"])["competitorAnalysis"]
+        row, = result["currencyGroups"][0]["offers"]
+        self.assertEqual(row["shipping"], "USD 0.00")
+        self.assertEqual(row["shippingDestination"], "97201")
+        self.assertEqual(row["shippingRecordUrl"], "https://openelab.com/pages/shipping-order")
+
     def test_incomplete_other_market_currency_condition_or_pack_cannot_rank(self):
         first = offer()
         others = [offer("Unpublished", "58", "b", country=None, market="Unknown"), offer("China Seller", "432", "c", country="CN", currency="CNY"),
