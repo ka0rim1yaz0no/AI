@@ -9,7 +9,7 @@ const metricLabels = {
   completed: 'Completed sale price', auction: 'Auction hammer price', auctionReference: 'Auction price references',
   cameraArchive: 'Camera resale records',
   sales: 'Sold count', wholesaleDeliveries: 'Wholesale deliveries',
-  delivery: 'Buyer shipping', freight: 'Import freight', outbound: 'US resale postage',
+  delivery: 'Buyer shipping', retailDelivered: 'Retail price after shipping and sales tax', freight: 'Import freight', outbound: 'US resale postage',
   tax: 'Import duty and tax', landed: 'Landed cost', sellingFees: 'Selling fees', profit: 'Projected profit',
 }
 
@@ -33,6 +33,7 @@ const priceRoles = new Map([
   ['historical-manufacturer-rrp', 'price'], ['previous-merchant-observation', 'price'],
   ['merchant-reported-sold-units', 'sales'], ['county-reported-sold-units', 'sales'], ['municipal-sold-lots', 'sales'],
   ['captured-ebay-listed-sold', 'sales'], ['merchant-buyer-shipping', 'delivery'], ['captured-ebay-buyer-shipping', 'delivery'],
+  ['merchant-checkout-delivered-price', 'retailDelivered'],
   ['published-cost-subtotal', 'landed'], ['published-cost-resale-floor', 'profit'], ['us-distilled-spirits-excise', 'tax'],
   ['exact-international-freight', 'freight'], ['seller-prepaid-import-charges', 'tax'],
   ['buycn-freight-estimate', 'freight'],
@@ -167,6 +168,7 @@ function scopeFor(row) {
     else scope.push('Stock unconfirmed')
   }
   if (['china-seller-ask', 'china-price-reference', 'us-source-retail-ask'].includes(row.priceRole)) scope.unshift(row.variant)
+  if (metricFor(row) === 'retailDelivered') scope.unshift(row.variant)
   if (row.priceRole === 'merchant-retail-ask' && row.crossBorderOffer && row.shipsFromCountry === 'CN') {
     scope.unshift(row.variant)
     if (row.availabilityStatus === 'reported-available') scope.push('Seller reports in stock')
@@ -349,7 +351,7 @@ export default function ProductDataTable({report}) {
       {Object.entries(metricLabels).map(([metric,label])=>{
         const items = figures.get(metric) || []
         if (['origin', 'orderMinimum', 'itemSpecs', 'alternateSellers', 'wholesaleDeliveries', 'outbound', 'auction',
-          'auctionReference', 'cameraArchive'].includes(metric) && !items.length) return null
+          'auctionReference', 'cameraArchive', 'retailDelivered'].includes(metric) && !items.length) return null
         if (metric === 'chinaPrice' && report.direction !== 'CN_US' && !items.length) return null
         if (metric === 'usPrice' && !items.length && !report.productEvidence?.attempts?.some(check => check.sourceName === 'US retail source-market search')) return null
         const missing = !items.some(figure => completeFigure(metric,figure)) && missingFigure(report,metric)

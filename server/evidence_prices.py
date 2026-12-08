@@ -618,8 +618,8 @@ def acceptable_model(name,title,*,identifiers=(),published_brand="",published_co
                 and len(wanted)==1 and wanted==found)
 
 
-def catalog_phrase(name):
-    if not re.fullmatch(r"[\w .'’&#+()/×®™–-]{2,85}",name) or len(name.split())>11:return False
+def catalog_phrase(name, *, max_chars=85, max_words=11):
+    if not 2 <= len(name) <= max_chars or not re.fullmatch(r"[\w .'’&#+()/×®™–-]+",name) or len(name.split())>max_words:return False
     if not re.search(r"[^\W\d_]",name) or re.search(r"\d(?:[() .-]*\d){8,}",name):return False
     if re.search(r"\b(?:my|our|your|please|password|secret|account|email|contact|invest|price|cost|profit|customer|order|ship|address|invoice|quote|supplier)\b|密码|地址|账户|订单|发票",name,re.I):return False
     return True
@@ -1353,6 +1353,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
 
     deadline=time.monotonic()+9
     request_deadline=deadline+6
+    from domestic_delivery_lookup import discover_checkout, supported_name as delivery_name
+
+    if not photo and (delivery_subject := delivery_name(subject, direction, quantity, order_text)):
+        tasks.insert(0, ("Live delivered seller comparison", None, "merchant", lambda:discover_checkout(delivery_subject, request_deadline)))
     if tasks:
         pool = ThreadPoolExecutor(max_workers=4)
         try:
@@ -1395,7 +1399,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         dossier["summary"].append(f"A possible photo match is {row['variant']}. {urlsplit(row['recordUrl']).hostname} publishes a catalog price of {row['value']}. {row['conditions']}")
     for row in [r for r in dossier["facts"] if r["priceRole"]=="china-seller-ask"][:3]:
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} lists {row['variant']} at {row['value']} for mainland China buyers.")
-    if any(a["url"]==XTECHZ and a["status"]=="unavailable" for a in dossier["attempts"]):
+    if any(a.get("url")==XTECHZ and a["status"]=="unavailable" for a in dossier["attempts"]):
         prior_offer=earlier_xtechz(name,now())
         if prior_offer:
             dossier["facts"].append(prior_offer)

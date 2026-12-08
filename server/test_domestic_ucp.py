@@ -1,4 +1,6 @@
 import json
+import socket
+import time
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
@@ -28,6 +30,13 @@ def cart(**changes):
                                        "destinations":[{"id":"portland", **ucp.ADDRESS}],
                                        "groups":[{"selected_option_id":"standard", "options":[{"id":"standard",
                                                   "title":"Standard", "totals":money_rows(total=795)}]}]}]}, **changes}
+
+
+def catalog(**changes):
+    product = {"title":"AeroPress Coffee Maker - Original", "url":ORIGIN+"/products/aeropress-coffee-maker",
+               "variants":[{"id":"gid://shopify/ProductVariant/"+VARIANT, "sku":"85A01", "title":"Default Title",
+                            "price":{"currency":"USD","amount":3995}, "availability":{"available":True}}], **changes}
+    return {"products":[product]}
 
 
 class DomesticUcpTests(unittest.TestCase):
@@ -94,3 +103,81 @@ class DomesticUcpTests(unittest.TestCase):
             result = ucp.lookup_domestic_ucp(ORIGIN,LISTING,VARIANT)
         self.assertIsNone(result["quote"])
         self.assertEqual(result["attempts"][0]["httpStatus"],403)
+
+    def test_catalog_rejects_product_domain_model_pack_condition_and_ambiguous_variant(self):
+        original = catalog()
+        other_site = catalog(url="https://attacker.example/products/clone")
+        bulk = catalog(title="AeroPress Coffee Maker - 20 Pack")
+        conflicting = deepcopy(original)
+        conflicting["products"][0]["variants"][0].update(sku="85C05",gtin="085276000855")
+        used = deepcopy(original)
+        used["products"][0]["variants"][0]["condition"] = ["secondhand"]
+        minimum = deepcopy(original)
+        minimum["products"][0]["variants"][0]["quantity_rule"] = {"min": 2}
+        ambiguous = deepcopy(original)
+        duplicate = {**ambiguous["products"][0]["variants"][0]}
+        ambiguous["products"][0]["variants"].append(duplicate)
+        for response in (other_site, bulk, conflicting, used, minimum, ambiguous):
+            self.assertIsNone(ucp.matched_catalog_variant(response,ORIGIN,LISTING,VARIANT,"85A01","00085276000855"))
+
+    def test_discovered_variant_requires_matching_official_domain_before_cart(self):
+        document = {"ucp":{"version":ucp.VERSION,"capabilities":{key:[] for key in ucp.CART_CAPABILITIES},
+                           "services":{"dev.ucp.shopping":[{"endpoint":ENDPOINT,"version":ucp.VERSION,"transport":"mcp"}]}}}
+        with patch.object(ucp,"read_public",return_value=(ORIGIN+ucp.PROFILE_PATH,json.dumps(document))), \
+             patch.object(ucp,"rpc_cart",side_effect=[cart(),{"id":CART_ID}]) as rpc:
+            miss = ucp.quote_discovered_variant(ORIGIN,LISTING,VARIANT,merchant_domain="other.myshopify.com",expected_mpn="85A01")
+            self.assertIsNone(miss["quote"])
+            rpc.assert_not_called()
+            got = ucp.quote_discovered_variant(ORIGIN,LISTING,VARIANT,merchant_domain="aeropress-coffee.myshopify.com",expected_mpn="85A01")
+        self.assertEqual(got["quote"]["price"],"31.96")
+        self.assertTrue(got["quote"]["cartCancelled"])
+        self.assertEqual([call.args[1] for call in rpc.call_args_list],["create_cart","cancel_cart"])
+
+    def test_public_rpc_rejects_private_and_mixed_addresses_without_opening_socket(self):
+        public = (socket.AF_INET,socket.SOCK_STREAM,6,"",("8.8.8.8",443))
+        local = (socket.AF_INET,socket.SOCK_STREAM,6,"",("127.0.0.1",443))
+        with patch.object(ucp,"public_addresses",return_value=[public,local]),patch.object(ucp.socket,"socket") as connect:
+            with self.assertRaisesRegex(SourceError,"public address"):
+                ucp.post_public_rpc(ENDPOINT,b"{}",time.monotonic()+5)
+            connect.assert_not_called()
+            with self.assertRaisesRegex(SourceError,"supported HTTPS"):
+                ucp.post_public_rpc(ENDPOINT+"?redirect=1",b"{}",time.monotonic()+5)
+
+    def test_dynamic_profile_rejects_non_merchant_hosts_subdomains_and_redirect_paths(self):
+        for endpoint in ("https://unrelated.example/api/ucp/mcp", "https://one.two.myshopify.com/api/ucp/mcp",
+                         ENDPOINT+"/", "https://127.0.0.1/api/ucp/mcp", "https://aeropress.com:443/api/ucp/mcp"):
+            self.assertFalse(ucp.scoped_endpoint(ORIGIN,endpoint))
+        self.assertTrue(ucp.scoped_endpoint(ORIGIN,ENDPOINT))
+        self.assertTrue(ucp.scoped_endpoint(ORIGIN,ORIGIN+ucp.RPC_PATH))
+
+    def test_web_discovered_variant_checks_exact_catalog_pdp_before_cart(self):
+        bound = catalog(url="https://www.aeropress.com/products/aeropress-coffee-maker")
+        variant = bound["products"][0]["variants"][0]
+        variant["inputs"] = [{"id":variant["id"],"match":"exact"}]
+        with patch.object(ucp,"resolve_merchant_profile",return_value=ENDPOINT) as profile, \
+             patch.object(ucp,"merchant_rpc",return_value=bound) as lookup, \
+             patch.object(ucp,"rpc_cart",side_effect=[cart(),{"id":CART_ID}]) as cart_rpc:
+            result = ucp.quote_verified_storefront_variant(ORIGIN,LISTING,VARIANT,expected_mpn="85A01")
+        self.assertTrue(profile.call_args.kwargs["lookup"])
+        self.assertEqual(lookup.call_args.args[1:3],("lookup_catalog",{"catalog":{"ids":[variant["id"]],
+                         "context":{"address_country":"US","language":"en-US","currency":"USD"}}}))
+        self.assertEqual(result["quote"]["catalogRecordUrl"],ENDPOINT)
+        self.assertIn(VARIANT,result["quote"]["catalogRecordLocator"])
+        self.assertTrue(result["quote"]["cartCancelled"])
+        self.assertEqual([call.args[1] for call in cart_rpc.call_args_list],["create_cart","cancel_cart"])
+
+    def test_web_discovered_variant_never_opens_cart_with_proxy_or_changed_listing(self):
+        offsite = catalog(url="https://other.example/products/aeropress-coffee-maker")
+        wrong_slug = catalog(url=ORIGIN+"/products/other-coffee-maker")
+        wrong_variant = catalog(url=ORIGIN+"/products/aeropress-coffee-maker?variant=43833842598132")
+        unavailable = catalog()
+        unavailable["products"][0]["variants"][0]["availability"]["available"] = False
+        wrong_currency = catalog()
+        wrong_currency["products"][0]["variants"][0]["price"]["currency"] = "CAD"
+        for response in (offsite,wrong_slug,wrong_variant,unavailable,wrong_currency):
+            with patch.object(ucp,"resolve_merchant_profile",return_value=ENDPOINT), \
+                 patch.object(ucp,"merchant_rpc",return_value=response), patch.object(ucp,"rpc_cart") as rpc:
+                result = ucp.quote_verified_storefront_variant(ORIGIN,LISTING,VARIANT,expected_mpn="85A01")
+            self.assertIsNone(result["quote"])
+            self.assertEqual(result["attempts"][0]["status"],"opened-no-match")
+            rpc.assert_not_called()

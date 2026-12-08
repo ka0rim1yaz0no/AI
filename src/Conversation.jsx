@@ -398,7 +398,7 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
       const showProductData = Boolean(overview)
       const focused = Boolean(turn.result?.productQueryScope)
       const showComparisonFirst = turn.result?.competitorRequested ||
-        turn.result?.competitorAnalysis?.currencyGroups?.some(group=>group.deliveredSellerCount >= 2)
+        turn.result?.competitorAnalysis?.currencyGroups?.some(group=>group.offers.some(offer=>offer.landedRecord))
       return <article key={turn.id} className="chat-turn" aria-label="Conversation turn">
       <div className="user-message">{turn.attachment&&<div className="chat-file">{turn.attachment.data?<img alt={turn.attachment.name||'Uploaded photo'} src={turn.attachment.data}/>:<><FileText size={16}/>{turn.attachment.name}</>}</div>}{turn.query&&<p>{turn.query}</p>}</div>
       <div className="assistant-message"><img className="chat-avatar" src="/AISSISTLY.svg" alt=""/><div className="answer-body"><strong className="speaker">AI/SSISTLY</strong>

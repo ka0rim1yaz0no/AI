@@ -34,6 +34,83 @@ class ProductPromptResearch(unittest.TestCase):
                 self.assertEqual(r["investmentContext"]["selected"],0)
                 self.assertNotIn("sellingPrice",r["economicInputs"])
 
+    def test_explicit_product_tables_use_structured_grounded_evidence_without_model(self):
+        for question in ("give me a table for adidas samba", "Show me a price table for Adidas Samba OG in the US."):
+            with self.subTest(question=question), patch("conversation.local_reply",side_effect=AssertionError("Raw table generation")), \
+                 patch("conversation.interpret_name",side_effect=AssertionError("Unnecessary product inference")):
+                report = self.ask(question)
+            self.assertEqual(report["query"],question)
+            self.assertIn("samba",report["productEvidence"]["subject"].casefold())
+            self.assertIn("sections",report)
+            self.assertEqual(report["investmentContext"]["selected"],0)
+            self.assertEqual(report["economicInputs"]["quantity"],1)
+            self.assertNotIn("sellingPrice",report["economicInputs"])
+
+    def test_table_and_invest_on_it_keep_saved_variant_and_user_order_context(self):
+        original = self.ask("Give me a table for Adidas Samba OG Cloud White size 9")
+        for question in ("Show me the table for it", "I want to invest on it", "I want to invest in it for resale"):
+            with self.subTest(question=question), patch("conversation.local_reply",side_effect=AssertionError("Lost selection")):
+                report = self.ask(question,original)
+            self.assertEqual(report["title"],original["title"])
+            self.assertEqual(report["investmentContext"]["candidates"],original["investmentContext"]["candidates"])
+            self.assertEqual(report["investmentContext"]["goal"],"profit")
+
+    def test_recovers_only_the_users_product_label_from_a_legacy_raw_table(self):
+        legacy = {"kind":"general", "direction":"CN_US", "query":"give me a table for adidas samba",
+                  "title":"Unreliable old title", "answer":"| Unit price | $100 in December 2023 |\n| Freight | $6.25 |"}
+        messages = [{"role":"user","content":legacy["query"]},{"role":"assistant","content":legacy["answer"]}]
+        for question in ("I want to invest on it", "Show me the table for it"):
+            with self.subTest(question=question), patch("conversation.local_reply",side_effect=AssertionError("Read fabricated prior data")):
+                report = self.ask(question,legacy,messages=messages)
+            self.assertEqual(report["productEvidence"]["subject"],"adidas samba")
+            self.assertNotIn("unitPrice",report["economicInputs"])
+            self.assertNotIn("freight",report["economicInputs"])
+            self.assertNotIn("2023",report["answer"])
+        with patch("conversation.local_reply",return_value="Which investment do you mean?"):
+            detached = self.ask("I want to invest on it",legacy,messages=messages,direction="US_CN",previousDirection="CN_US")
+        self.assertNotIn("productEvidence",detached)
+        self.assertNotIn("samba",str(detached).casefold())
+
+    def test_noncommercial_tables_and_private_long_inputs_stay_out_of_product_look(self):
+        with patch("conversation.local_reply",return_value="Here is a study table."), \
+             patch("conversation.interpret_name",side_effect=AssertionError("Explicit educational subject needs no classification")), \
+             patch("conversation.product_look",side_effect=AssertionError("Unexpected product lookup")):
+            for question in ("Give me a table for the planets", "Create a table about verb conjugation", "Show me a table for photosynthesis",
+                             "Give me a table for Apple Inc."):
+                with self.subTest(question=question):
+                    self.assertEqual(self.ask(question)["kind"],"general")
+        self.assertFalse(conversation.bare_name("Darn Tough Men's Hiker Sock ship my order to this private contact address"))
+        self.assertIsNone(conversation.table_subject("Give me a price table for person@example.com"))
+
+    def test_unknown_named_product_can_use_only_local_identity_kind_for_table(self):
+        label = "Voro Meridian"
+        with patch("conversation.interpret_name",return_value=("product","Unverified claim: it costs $500 in 2023.")) as classify, \
+             patch("conversation.local_reply",side_effect=AssertionError("Generated a raw table")):
+            report = self.ask(f"Give me a table for {label}")
+        classify.assert_called_once_with(label)
+        self.assertEqual(report["productEvidence"]["subject"],label)
+        self.assertNotIn("unitPrice",report["economicInputs"])
+        self.assertNotIn("$500",report["answer"])
+        with patch("conversation.interpret_name",return_value=("general","A city")) as classify, \
+             patch("conversation.local_reply",return_value="Here is a city facts table."), \
+             patch("conversation.product_look",side_effect=AssertionError("A city is not a product")):
+            ordinary = self.ask("Show me a table for New Amsterdam")
+        classify.assert_called_once_with("New Amsterdam")
+        self.assertEqual(ordinary["kind"],"general")
+        self.assertNotIn("productEvidence",ordinary)
+        with patch("conversation.interpret_name",side_effect=conversation.SourceError("Local classifier unavailable")), \
+             patch("conversation.local_reply",side_effect=AssertionError("No raw answer for an unresolved possible product")):
+            missing = self.ask(f"Give me a table for {label}")
+        self.assertIn("Send the model or listing",missing["answer"])
+        self.assertFalse(missing["sources"])
+
+    def test_long_public_product_name_keeps_full_style_label(self):
+        product = "Darn Tough Men's Hiker Micro Crew Midweight Hiking Sock Charcoal Size Large Style 1466"
+        with patch("conversation.interpret_name",side_effect=AssertionError("Unexpected local inference")):
+            report = self.ask(product)
+        self.assertEqual(report["productEvidence"]["subject"],product)
+        self.assertEqual(report["investmentContext"]["candidates"][0]["name"],product)
+
     def test_structured_report_keeps_existing_comparison_defaults(self):
         r=self.ask("Product: Test bamboo tray")
         self.assertEqual(r["title"],"Test bamboo tray")

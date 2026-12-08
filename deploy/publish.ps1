@@ -28,6 +28,7 @@ try {
         'server/ux_auction_export.py', 'server/tool_resale_records.py', 'server/cameraworth_sales.py', 'server/competitor_analysis.py',
         'server/equipment_seller_catalog.py',
         'server/domestic_checkout_records.py', 'server/domestic_ucp.py',
+        'server/domestic_delivery_lookup.py', 'server/shop_catalog.py',
         'server/checkout_merchants.py', 'server/beelle_offers.py', 'server/oshpark_shipping.py', 'server/postal_rates.py', 'server/sf_rates.py', 'server/dhl_rates.py',
         'server/us_excise.py', 'server/cn_commercial.py', 'server/oxo_us_tariff.py', 'server/hardware_supply.py',
         'server/alternate_sellers.py', 'server/record_math.py',

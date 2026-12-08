@@ -67,6 +67,27 @@ EBAY_NAMED_PRICE = re.compile(
     r"^(?:(?:please|can you|could you)\s+)*(?:check|price|look up|how much (?:is|are|does|do))\s+"
     r"(?:the\s+)?(.+?)\s+(?:(?:sell for|cost)\s+)?on eBay[?!. ]*$",re.I)
 PRODUCT_RESEARCH_END = re.compile(r"\s+(?:for (?:import(?:ing)?|resale|reselling)|and (?:check|show|estimate|calculate|look up)|(?:prices?|profit|shipping) on eBay)\b",re.I)
+PRODUCT_TABLE = re.compile(
+    r"^(?:(?:please|kindly|can you|could you|would you)\s+)*"
+    r"(?:(?:show|give|make|create|prepare|build|generate|display|open|get)\s+(?:(?:me|us)\s+)?)?"
+    r"(?:(?:a|the)\s+)?(?:(?P<metric>import(?: (?:cost|profit))?|landed cost|resale|product(?: data)?|"
+    r"costs?|pricing|prices?|profit(?:ability)?|shipping|sales|sourcing|market)\s+)?(?:data\s+)?table"
+    r"(?:\s+(?P<relation>for|of|on|about)\s+(?P<label>.+?))?[.!? ]*$", re.I,
+)
+TABLE_REFERENCE = re.compile(r"(?:it|this|that|(?:this|that|the|selected|chosen|current)\s+(?:product|item|model|one))", re.I)
+TABLE_BRAND = re.compile(r"^(?:Adidas|AeroPress|Apple|ASICS|Darn Tough|Dyson|FNIRSI|Hydro Flask|iFixit|IKEA|LEGO|Logitech|"
+                         r"New Balance|Nike|Nintendo|Onitsuka Tiger|Patagonia|Puma|Razer|Samsung|Smartwool)\b\s+\S", re.I)
+NON_PRODUCT_TABLE = re.compile(r"\b(?:multiplication|times table|periodic table|chemical elements|historical timeline|presidents|"
+                               r"countries and capitals|world war|verb conjugation|grammar|vocabulary|school schedule|"
+                               r"exercise routine|meal plan|class schedule|study schedule|the solar system|planets|"
+                               r"voting records|polls|stocks?|shares?|bonds?|cryptocurrency|ETF|dividends?|annual report|"
+                               r"financial statements?|company history|company leadership|board of directors|the water cycle|"
+                               r"photosynthesis|branches of government|historical eras|mathematical formulas)\b", re.I)
+INVEST_SELECTED = re.compile(
+    r"^(?:(?:yes|now|so|and|then)[, ]+)?(?:(?:i|we)\s+(?:want|would like|plan|need|intend)\s+to\s+)?"
+    r"invest\s+(?:in|into|on)\s+(?:it|this|that|(?:this|that|the|selected|chosen|current)\s+(?:product|item|model|one))"
+    r"(?:\s+(?:for (?:resale|reselling)|to resell|from China to (?:the )?U\.?S\.?A?\.?|on (?:eBay|Amazon|Etsy)))?[.?! ]*$", re.I,
+)
 PRODUCT_LAUNCH = re.compile(r"\b(?:newly listed|recently listed|launch(?:ed|es)?|released today|(?:latest|newest|new)\s+(?:eBay\s+)?(?:items?|products?|listings?))\b|新品|刚上架|上市|首发",re.I)
 WRITING = re.compile(r"(?:^|[.!?]\s+)(?:please\s+)?(?:write|rewrite|translat\w*|draft|caption|proofread|summari[sz]e)\b|^(?:翻译|改写|写一|润色)",re.I)
 MODEL_VERIFICATION = re.compile(r"\b(?:I|we) (?:have |just )?(?:verified|checked|opened|confirmed) (?:that|the|this|an? |[\w.-]+\.(?:com|cn))|"
@@ -359,8 +380,22 @@ def interpret_name(text):
 
 def bare_name(q):
     request = re.sub(r"^(?:please|kindly)\s+", "", q, flags=re.I)
-    return (0<len(q)<=100 and len(q.split())<=8 and not ASK.match(request) and not TRADE.search(q)
-            and not re.search(r"[\n@?!？!:：=]|是什么|为什么|怎么|如何|是谁|请问",q) and q.lower() not in ("hello","hi","hey","thanks","thank you"))
+    if (not 0 < len(q) <= 125 or len(q.split()) > 16 or ASK.match(request) or TRADE.search(q) or PRODUCT_TABLE.fullmatch(q)
+            or re.search(r"[\n@?!？!:：=]|是什么|为什么|怎么|如何|是谁|请问",q) or q.lower() in ("hello","hi","hey","thanks","thank you")):
+        return False
+    return len(q) <= 100 and len(q.split()) <= 8 or longer_product_label(q)
+
+
+def longer_product_label(name):
+    from evidence_prices import MODEL_CODE, catalog_phrase
+
+    if not catalog_phrase(name, max_chars=125, max_words=16) or NON_PRODUCT_TABLE.search(name):
+        return False
+    if TABLE_BRAND.search(name) or MODEL_CODE.search(name):
+        return True
+    stem = re.sub(r"\s+(?:\((?:style|model|sku|part)\b[^()]+\)|(?:style|model|sku|part)\s+[\w-]+)$", "", name, flags=re.I)
+    words = stem.split()
+    return any(category_hint(" ".join(words[-length:])) for length in range(1, min(4, len(words)) + 1))
 
 
 def known_product_name(name):
@@ -394,7 +429,8 @@ def known_product_name(name):
 def standalone_product_name(name):
     from pololu_shipping import eligible as pololu_product
 
-    return bare_name(name) and known_product_name(name) or pololu_product(name)
+    return bare_name(name) and not NON_PRODUCT_TABLE.search(name) and (
+        known_product_name(name) or TABLE_BRAND.search(name) or len(name) > 100 or len(name.split()) > 8) or pololu_product(name)
 
 
 def estimate_state(payload, previous, product=None):
@@ -536,6 +572,106 @@ def explicit_product(q):
     return ""
 
 
+def table_subject(query, *, identify=False):
+    """Read a named product from a table request, without interpreting general tables as retail research."""
+    from evidence_prices import catalog_phrase
+    from open_prices import sku_key
+
+    match = PRODUCT_TABLE.fullmatch(query.strip())
+    if not match or not match["label"]:
+        return None
+    subject = match["label"].strip().strip("\"'“”’")
+    if research.URL.fullmatch(subject):
+        return subject
+    subject = product_investment.TRAILING_SCOPE.split(subject, maxsplit=1)[0].strip(" .'\"“”’")
+    if (NON_PRODUCT_TABLE.search(subject) or re.search(r"\b(?:inc|corp|corporation|llc|ltd)\.?$",subject,re.I)
+            or TABLE_REFERENCE.fullmatch(subject) or product_investment.NO_PRODUCT.fullmatch(subject)
+            or product_investment.selection_index(subject) is not None):
+        return None
+    if sku_key(subject):
+        return subject
+    label = re.sub(r"^(?:a|an|the)\s+", "", subject, flags=re.I)
+    if not catalog_phrase(label, max_chars=125, max_words=16) or ASK.match(label) or WRITING.search(label):
+        return None
+    if match["metric"] or longer_product_label(label) or known_product_name(label):
+        return label
+    if identify and match["relation"].casefold() == "for" and len(label.split()) >= 2:
+        try:
+            kind, _ = interpret_name(label)
+        except SourceError:
+            return ""
+        if kind == "product":
+            return label
+        if kind == "ambiguous":
+            return ""
+    return None
+
+
+def selected_table_product(*contexts):
+    for context in contexts:
+        if not context or not (context.get("investmentContext") or context.get("productCandidates") or context.get("productEvidence")):
+            continue
+        rows=product_investment.candidate_rows(context)
+        selected=(context.get("investmentContext") or {}).get("selected")
+        if type(selected) is int and 0 <= selected < len(rows):
+            return rows[selected], context
+        if len(rows) == 1:
+            return rows[0], context
+    return None, None
+
+
+def prior_table_subject(previous, messages):
+    """Recover the user's product label from a legacy table exchange without its assistant figures."""
+    questions = [m.get("content", "").strip() for m in reversed(messages) if m.get("role") == "user"]
+    if not questions and previous and previous.get("query"):
+        questions = [previous["query"].strip()]
+    for question in questions:
+        if subject := table_subject(question, identify=True):
+            return subject
+        table = PRODUCT_TABLE.fullmatch(question)
+        if (not question or INVEST_SELECTED.fullmatch(question) or RECHECK.fullmatch(question) or proof_request(question)
+                or product_investment.keeps_product_context(question) or table and
+                (not table["label"] or TABLE_REFERENCE.fullmatch(table["label"]))):
+            continue
+        break
+    return None
+
+
+def product_table_reply(payload, previous, messages, *, allow_context=True):
+    query = payload.get("query", "").strip()
+    match = PRODUCT_TABLE.fullmatch(query)
+    investing = INVEST_SELECTED.fullmatch(query)
+    if not match and not investing:
+        return None
+    selected, context = selected_table_product(previous, payload.get("_investmentReference")) if allow_context else (None, None)
+    name = table_subject(query, identify=True) if match else None
+    if name == "":
+        return {"kind":"general", "title":"Product table", "query":query, "checkedAt":now(), "direction":payload["direction"],
+                "answer":"Is this a product? Send the model or listing so I can check the right records.",
+                "sources":[], "warnings":[], "clarifications":[]}
+    refers = bool(investing or match and (not match["label"] or TABLE_REFERENCE.fullmatch(match["label"])))
+    if name:
+        if not selected or product_investment.identity(selected["name"]) != product_investment.identity(name):
+            pending = previous if (previous or {}).get("investmentContext", {}).get("awaitingProduct") else None
+            selected, context = {"name":name, "kind":"user-named"}, pending
+    elif refers and allow_context and not selected:
+        if name := prior_table_subject(previous, messages):
+            selected = {"name":name, "kind":"user-named"}
+            context = None
+    if not selected or not (name or refers):
+        if not selected and match and match["metric"] and refers:
+            return {"kind":"general", "title":"Product table", "query":query, "checkedAt":now(), "direction":payload["direction"],
+                    "answer":"Which product should I check? Send its name, model or listing.", "sources":[], "warnings":[], "clarifications":[]}
+        return None
+    if research.URL.fullmatch(selected["name"]):
+        focused = {**payload, "query":selected["name"]}
+        report = product_link_request(focused, context)
+        if report:
+            report["query"] = query
+        return report
+    return product_look(payload, context, selected, category=category_hint(selected["name"]))
+
+
 def money(n):
     return f"${n:,.2f}"
 
@@ -596,7 +732,7 @@ def casual_fields(q):
 
 
 def is_trade(q, image, previous, messages):
-    if WRITING.search(q) or re.match(r"^describe (?:this|the) (?:photo|picture|file)\b",q,re.I):
+    if WRITING.search(q) or PRODUCT_TABLE.fullmatch(q) or re.match(r"^describe (?:this|the) (?:photo|picture|file)\b",q,re.I):
         return False
     if re.search(r"^(?:product|unit price|moq|quantity|quote date|supplier)\s*[:：=]",q,re.I|re.M) or research.URL.search(q):
         return True
@@ -1067,21 +1203,25 @@ def respond(payload,previous=None):
 
     if not payload.get("image") and (offers := from_message(payload)) is not None:
         return offers
-    if advice := freight_answer(payload) or knowledge_answer(payload) or evidence_requirements(payload):
-        return advice
     q=payload.get("query","").strip()
     image=payload.get("image")
     messages=payload.get("messages",[])
     pinned_route=payload.get("contextTurnId") and previous and previous.get("direction")==payload["direction"]
     direction_changed=payload.get("previousDirection") and payload["previousDirection"]!=payload["direction"] and not pinned_route
     same_estimate=previous and previous.get("investmentContext",{}).get("chatDirection")==payload["direction"]
-    if direction_changed or NEW_SCENARIO.search(q) or (previous and previous.get("direction") not in (None,payload["direction"]) and not same_estimate):
+    clear_context = bool(direction_changed or NEW_SCENARIO.search(q) or
+                         previous and previous.get("direction") not in (None,payload["direction"]) and not same_estimate)
+    if clear_context:
         previous,messages=None,[]
     elif not image and (reference:=payload.get("_investmentReference")):
         from chat_history import wants_product_memory
 
         if wants_product_memory(q) and not product_investment.candidate_rows(previous):
             previous=reference
+    if not image and (table := product_table_reply(payload, previous, messages, allow_context=not clear_context)):
+        return table
+    if advice := freight_answer(payload) or knowledge_answer(payload) or evidence_requirements(payload):
+        return advice
     if not image:
         from offer_comparison import identifier_reply, select_quote
         if identified := identifier_reply(payload, previous):
@@ -1163,7 +1303,9 @@ def respond(payload,previous=None):
                     question=m["content"].strip()
                     if RECHECK.fullmatch(question) or proof_request(question) or product_investment.refers_to_estimate(question):continue
                     names=product_investment.requested_names(question)
+                    table_name = table_subject(question)
                     literal=(marketplace.named_rank_question(question) or research.split_fields(question).get("product") or
+                             (table_name if table_name and not research.URL.fullmatch(table_name) else None) or
                              (question if standalone_product_name(question) else None))
                     if names or literal:
                         choices=[{"name":name,"kind":"user-named"} for name in names or [literal]]

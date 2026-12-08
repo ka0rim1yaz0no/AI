@@ -213,17 +213,21 @@ def live_seller_rows(product, store, stamp, deadline, tax_lookup):
     url = urlsplit(listing)
     result = lookup_domestic_ucp(f"{url.scheme}://{url.netloc}", listing, variant, expected_gtin=product["gtin"],
                                 expected_mpn=product["mpn"], as_of=stamp, postal_code=PORTLAND_ZIP, deadline=deadline)
+    return verified_quote_rows(product, store, result, tax_lookup.result()[0])
+
+
+def verified_quote_rows(product, store, result, tax_rule):
+    seller, listing, variant = store
     attempts = [{**row, "sourceName": seller} for row in result["attempts"]]
     quote = result["quote"]
     if not quote:
         return [], attempts
     price, shipping, tax, duty, total = (amount_key(quote.get(field)) for field in ("price", "shipping", "tax", "duty", "total"))
-    tax_rule, _ = tax_lookup.result()
     tax_verified = tax == 0 or quote.get("tax") is None and tax_rule is not None
     if (not price or shipping is None or not tax_verified or (duty != 0 and quote.get("duty") is not None) or total != price + shipping or
             (quote.get("country"), quote.get("currency"), quote.get("quantity"), quote.get("postalCode"), quote.get("variantId")) !=
             ("US", "USD", 1, PORTLAND_ZIP, variant)):
-        attempts.append({"sourceName": seller, "url": listing, "checkedAt": stamp, "status": "opened-no-match",
+        attempts.append({"sourceName": seller, "url": listing, "checkedAt": quote.get("checkedAt"), "status": "opened-no-match",
                          "reason": "The merchant totals did not reconcile for one exact unit delivered to Portland."})
         return [], attempts
     discount = amount_key(quote.get("discount"))

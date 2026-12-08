@@ -388,6 +388,7 @@ def comparison_groups(offers):
                        "deliveredPriceSpread":delivery_spread, "deliveredSellerCount":delivery_count,
                        "shippingDestination":delivery_destination or common_destination})
     return sorted(groups, key=lambda group: (group["deliveredSellerCount"] < 2,
+                  not any(row.get("landedRecord") for row in group["offers"]),
                   not any(row["itemPriceRank"] for row in group["offers"])))
 
 
@@ -423,6 +424,7 @@ def attach_competitor_analysis(report):
     groups = comparison_groups(offers)
     benchmarks = [group for group in groups if group["bestOffer"]]
     delivered_benchmarks = [group for group in groups if group["deliveredSellerCount"] >= 2]
+    retail_totals = [offer for offer in offers if (offer.get("landedRecord") or {}).get("priceRole") == CHECKOUT_DELIVERED]
     summary = sales_scope(offers, disputed)
     if len(delivered_benchmarks) == 1:
         group = delivered_benchmarks[0]
@@ -442,6 +444,14 @@ def attach_competitor_analysis(report):
             tied = [offer for offer in group["offers"] if offer["deliveredPriceRank"] == 1]
             names = ", ".join(offer["seller"] for offer in tied)
             summary = f"{names} tie for the lowest verified delivered price at {tied[0]['landedRecord']['value']} to ZIP {destination}."
+    elif len(delivered_benchmarks) > 1:
+        summary = f"Compare verified delivered prices within each of the {len(delivered_benchmarks)} ranked variants."
+    elif len(retail_totals) == 1:
+        offer = retail_totals[0]
+        summary = (f"{offer['seller']} quoted {offer['landedRecord']['value']} delivered to ZIP {offer['shippingDestination']}. "
+                   "A delivered-price ranking needs a second complete quote for the same variant.")
+    elif retail_totals:
+        summary = "Verified delivered prices are listed by exact variant. Match the model, size and condition before comparing sellers."
     elif len(benchmarks) == 1:
         best = benchmarks[0]["bestOffer"]
         summary = (f"{best['seller']} has the lowest verified item price for {best['variant']} in the comparable "
