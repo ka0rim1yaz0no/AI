@@ -15,6 +15,7 @@ from reference_checks import federal_exchange, reference_plan, vat_provision
 from site_products import amount_key, boundary
 from sources import SourceError, exact_tariff_line, now, read_public
 import cn_commercial
+import oxo_us_tariff
 import us_excise
 
 
@@ -364,6 +365,13 @@ def china_surcharge_record(report):
         return [],str(exc)[:240]
 
 
+def oxo_us_tariff_record(report):
+    try:
+        return oxo_us_tariff.references(report), None
+    except (SourceError, OSError, ValueError, LookupError, http.client.HTTPException) as exc:
+        return [],str(exc)[:240]
+
+
 def add_cost_checks(report, payload):
     if os.getenv("AISSISTLY_OFFLINE","").lower() in ("1","true","yes"):
         return report
@@ -390,7 +398,8 @@ def add_cost_checks(report, payload):
         customs_url=next((ref["url"] for ref in reference_plan("US_CN",["cn-duty"],query) if ref["id"]=="cn_vat"),None)
     check_excise=us_excise.eligible(report)
     check_cn_surcharge=state.get("destination")=="China"
-    with ThreadPoolExecutor(max_workers=len(checks)+bool(customs_url)+check_excise+check_cn_surcharge) as pool:
+    check_oxo_tariff=not codes and oxo_us_tariff.eligible(report)
+    with ThreadPoolExecutor(max_workers=len(checks)+bool(customs_url)+check_excise+check_cn_surcharge+check_oxo_tariff) as pool:
         jobs = {k:pool.submit(lookup,k,bool(payload.get("_freshSources"))) for k in checks}
         if customs_url:
             jobs["customs"]=pool.submit(customs_record,code,customs_url)
@@ -398,6 +407,8 @@ def add_cost_checks(report, payload):
             jobs["excise"]=pool.submit(excise_record,report)
         if check_cn_surcharge:
             jobs["cn_surcharge"]=pool.submit(china_surcharge_record,report)
+        if check_oxo_tariff:
+            jobs["oxo_us_tariff"]=pool.submit(oxo_us_tariff_record,report)
         results = {k:job.result() for k,job in jobs.items()}
     rows = []
     attempts = []
@@ -405,6 +416,7 @@ def add_cost_checks(report, payload):
     for key,(records,error) in results.items():
         url,title = ((customs_url,customs_label) if key=="customs" else (us_excise.RATES,us_excise.TTB) if key=="excise" else
                      (cn_commercial.POLICY_INDEX,cn_commercial.PUBLISHER) if key=="cn_surcharge" else
+                     (oxo_us_tariff.CHAPTER_99,oxo_us_tariff.PUBLISHER) if key=="oxo_us_tariff" else
                      (SELLER_FEES,"eBay US selling fees") if key=="ebay" else (H10,"Federal Reserve H.10"))
         attempts.append({"sourceName":title,"url":records[0]["recordUrl"] if records else url,
                          "status":"unavailable" if error else "confirmed",
@@ -413,12 +425,12 @@ def add_cost_checks(report, payload):
         for row in records:
             if row.get("storePhoneRow") and not re.search(r"\b(phone|iphone|smartphone|huawei mate|galaxy s\d+)\b",name,re.I):
                 continue
-            rows.append(row if key in ("excise","cn_surcharge") else {**row, "variant":name})
+            rows.append(row if key in ("excise","cn_surcharge","oxo_us_tariff") else {**row, "variant":name})
     report["costSourceChecks"]=attempts
     if not rows:
         return report
     sections = report.setdefault("sections",[])
-    customs_rows=[*results.get("customs",([],None))[0],*results.get("excise",([],None))[0],*results.get("cn_surcharge",([],None))[0]]
+    customs_rows=[row for key in ("customs","excise","cn_surcharge","oxo_us_tariff") for row in results.get(key,([],None))[0]]
     reference_rows=[row for row in rows if not any(row["recordUrl"]==r["recordUrl"] and row["recordLocator"]==r["recordLocator"] for r in customs_rows)]
     if reference_rows:
         sections.append({"title":"Exchange rate and selling-cost references" if wants_fees else "Exchange rate reference","items":reference_rows})

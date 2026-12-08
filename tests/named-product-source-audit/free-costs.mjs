@@ -66,6 +66,11 @@ async function check({ name, reverse }) {
         }
         await expect(table.getByRole('row', { name: /^Projected profit/ })).toContainText('Published freight alone exceeds the resale price')
       }
+      if (!reverse) {
+        const tariff = figures.find(row => row.priceRole === 'us-base-duty-reference')
+        assert.match(tariff?.recordUrl || '', /^https:\/\/hts\.usitc\.gov\//)
+        await expect(table.getByRole('row', { name: /^Import duty and tax/ })).toContainText(tariff.value)
+      }
     }
     if (name === 'Allagash White 6-Pack' || name === 'Smirnoff Vodka 750 mL') {
       assert.equal(figures.some(row => /carrier-|USPS published small-parcel/.test(row.shippingRole || row.label)), false)
@@ -82,7 +87,7 @@ async function check({ name, reverse }) {
     assert.deepEqual(failures, [])
     console.log(JSON.stringify({ name, direction: model.direction,
       table: (await table.innerText()).split('\n').filter(Boolean),
-      fiscalSources: figures.filter(row => /postage benchmark|VAT|excise|subtotal|retail asking price|DHL|KitchenTime|Meesterslijpers|freight alone/i.test(row.label))
+      fiscalSources: figures.filter(row => /postage benchmark|VAT|excise|subtotal|retail asking price|DHL|KitchenTime|Meesterslijpers|freight alone|base duty rate|Section 301/i.test(row.label))
         .map(row => ({ label: row.label, value: row.value, source: row.recordUrl, locator: row.recordLocator })),
       fallbacks: model.productEvidence?.attempts?.map(row => [row.sourceName, row.status]) }))
   } finally {
