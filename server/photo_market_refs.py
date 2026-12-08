@@ -54,7 +54,8 @@ def matches(candidate, item, role):
     style = words(title)
     if role == COMPARABLE and BLACK_CAP.search(candidate):
         return "black" in style and ("snapback" in style or {"flat", "visor"} <= style)
-    return role == COMPARABLE and bool((terms := comparable_terms(candidate)) and set(terms) <= style)
+    category_terms = set(comparable_terms(candidate) or words(candidate))
+    return role == COMPARABLE and bool(category_terms and category_terms <= style)
 
 
 def read_catalog(url, candidate, direction, role, *, title_check=None):
@@ -145,19 +146,20 @@ def observations(subject, direction, discover, as_of):
         return [], []
     name, hypotheses = photo
     language = "zh-CN" if direction == "US_CN" else "en-US"
+    mark = words((subject.get("photoIdentification") or {}).get("mark"))
+    visual_terms = mark & {"black", "white", "red", "green", "blue", "yellow", "gold", "star",
+                           "circle", "diamond", "stripe", "outlined", "geometric", "angular"}
+    star_hat = {"white", "star"} <= mark and bool(words(name) & {"hat", "cap", "snapback"})
     black_cap = bool(BLACK_CAP.search(name))
     tasks = []
     tribal = next((value for value in hypotheses if TRIBAL_CANDIDATE.search(value)), None)
-    mark = words((subject.get("photoIdentification") or {}).get("mark"))
-    similar_graphic = {"white", "star"} <= mark and bool(mark & {"angular", "geometric", "outlined", "outline", "stylized"})
-    if black_cap and (tribal or similar_graphic):
+    if star_hat or (black_cap and tribal):
         tasks.append((tribal or "Tribal T-Star snapback", CANDIDATE, TRIBAL,
                       lambda item: words(item["name"]) == {"t", "star", "white", "on", "black", "snapback"}))
-    tasks.extend((value, CANDIDATE, None, None) for value in hypotheses if value != tribal or not black_cap)
-    if black_cap or comparable_terms(name):
-        pinned = BLANK_CAP if black_cap and direction == "CN_US" else None
-        exact_black = lambda item: item.get("name") == "YP Classics Premium Flat Bill Snapback Cap, Black, Adjustable"
-        tasks.insert(1, (name, COMPARABLE, pinned, exact_black if pinned else None))
+    tasks.extend((value, CANDIDATE, None, None) for value in hypotheses if value != tribal or not (black_cap or star_hat))
+    pinned = BLANK_CAP if (black_cap or star_hat) and direction == "CN_US" else None
+    exact_black = lambda item: item.get("name") == "YP Classics Premium Flat Bill Snapback Cap, Black, Adjustable"
+    tasks.insert(1, (name, COMPARABLE, pinned, exact_black if pinned else None))
 
     def read(task):
         candidate, role, known, title_check = task
@@ -191,6 +193,8 @@ def observations(subject, direction, discover, as_of):
                     return [*snapshot, *alternative], attempts
         try:
             query = "black flat bill snapback cap" if role == COMPARABLE and black_cap else candidate
+            if role == COMPARABLE and visual_terms and not pinned:
+                query += " " + " ".join(sorted(visual_terms))
             links = discover(query + (" retail price in stock" if language == "en-US" else " 零售 价格 现货"), language, limit=6)
         except WEB_ERRORS as exc:
             return [], [*attempts, checked("Public storefront search", None, "unavailable", str(exc))]

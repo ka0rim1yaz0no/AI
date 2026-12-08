@@ -39,8 +39,8 @@ class PhotoMarketplaceReferences(unittest.TestCase):
         self.assertEqual(rows, [result])
 
     def test_white_geometric_star_looks_up_a_possible_catalog_match_without_claiming_brand(self):
-        photo = {"name":CAP, "kind":"photo category",
-                 "photoIdentification":{"name":CAP, "candidates":[], "mark":"outlined white geometric star"}}
+        photo = {"name":"hat", "kind":"photo category",
+                 "photoIdentification":{"name":"hat", "candidates":[], "mark":"white star"}}
         with patch.object(photos, "read_catalog", side_effect=SourceHTTPError(429)):
             rows, _ = photos.observations(photo, "CN_US", lambda *_a, **_k: [], STAMP)
         offer = next(row for row in rows if row["priceRole"] == photos.CANDIDATE)

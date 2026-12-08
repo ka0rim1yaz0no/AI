@@ -511,7 +511,7 @@ def sales_search_identity(subject):
         from photo_market_refs import BLACK_CAP
 
         if BLACK_CAP.search(name):return '"black flat bill snapback cap"'
-        return f'"{name}"' if comparable_terms(name) else ""
+        return f'"{name}"'
     if part:=pololu_shipping.PART_NUMBER.fullmatch(name):return f'"Pololu" "{part[1]}"'
     if term:=merchant_search_identity(name):return term
     county_product=county_sales.product_request(name)

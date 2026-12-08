@@ -411,12 +411,17 @@ def model_timeout():
 def discover(query, language, *, limit=3):
     engine = os.getenv("AISSISTLY_SEARXNG_URL", "").strip()
     if engine:
-        params = urlencode({"q": query, "format": "json", "language": language})
-        try:
-            result = local_json(engine.rstrip("/") + "/search?" + params)
-        except SourceError:
-            pass
-        else:
+        arguments = {"q": query, "format": "json", "language": language}
+        for providers in ("", "bing,yahoo"):
+            params = urlencode({**arguments, **({"engines": providers} if providers else {})})
+            try:
+                result = local_json(engine.rstrip("/") + "/search?" + params)
+            except SourceHTTPError as exc:
+                if exc.status in (401, 403):
+                    break
+                continue
+            except SourceError:
+                continue
             rows = result.get("results") if isinstance(result, dict) else None
             if isinstance(rows, list):
                 urls = [r["url"] for r in rows if isinstance(r, dict) and isinstance(r.get("url"), str) and r["url"].startswith(("https://","http://"))]

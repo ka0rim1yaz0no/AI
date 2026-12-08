@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import evidence_prices as ep
 import sources
@@ -14,9 +15,19 @@ class IndependentOfferSearch(unittest.TestCase):
         response = ("https://html.duckduckgo.com/html/", f'<a class="result__a" href="{url}">Item</a>')
         for primary in ({"results":[]}, sources.SourceError("The local service did not answer.")):
             with self.subTest(primary=primary), patch.dict(os.environ, {"AISSISTLY_SEARXNG_URL":"http://127.0.0.1:8888"}), \
-                 patch("sources.local_json", side_effect=[primary]), patch("sources.public", return_value=response) as alternate:
+                 patch("sources.local_json", side_effect=[primary, {"results":[]}]), patch("sources.public", return_value=response) as alternate:
                 self.assertEqual(sources.discover("folding laptop stand", "en-US"), [url])
                 alternate.assert_called_once()
+
+    def test_empty_default_engines_switch_to_available_free_engines(self):
+        offer = "https://retail.example/products/folding-laptop-stand"
+        with patch.dict(os.environ, {"AISSISTLY_SEARXNG_URL":"http://127.0.0.1:8888"}), \
+             patch("sources.local_json", side_effect=[{"results":[]}, {"results":[{"url":offer}]}]) as search, \
+             patch("sources.public", side_effect=AssertionError("Unnecessary external request")):
+            self.assertEqual(sources.discover("folding laptop stand", "en-US"), [offer])
+        queries = [parse_qs(urlsplit(call.args[0]).query) for call in search.call_args_list]
+        self.assertEqual([query.get("engines") for query in queries], [None, ["bing,yahoo"]])
+        self.assertEqual(queries[0]["q"], queries[1]["q"])
 
     def test_plain_identity_fallback_opens_new_publishers_and_preserves_scope(self):
         blocked = "https://blocked.example/products/catalog-item-1187"
