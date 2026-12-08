@@ -292,9 +292,13 @@ def add_public_resale_scenario(report):
     weight = amount_key(price.get("packagedWeightLb"))
     postage = us_domestic_postage(weight)
     if postage and (amount := amount_key(postage.get("amount"))):
+        source = {"url":postage["recordUrl"], "title":postage.get("sourceName") or "USPS Postal Explorer",
+                  "evidenceRole":"record", "recordLocator":postage["recordLocator"], "checkedAt":postage.get("checkedAt")}
+        report.setdefault("sources", []).append(source)
         sources.extend(components(postage))
-        figures.append(figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, postage["conditions"],
-                              components(postage), publisher=postage))
+        figures.append({**figure(BENCHMARK_POSTAGE, "Modeled US outbound postage", amount, postage["conditions"],
+                                  components(postage), publisher=postage),
+                        **{key: postage[key] for key in ("effectiveDate", "checkedAt") if postage.get(key)}})
         cap -= amount
         deduction += f" − {cash('USD', amount)} local postage"
         tail = ("Uses the published local USPS rate. " + postage["conditions"] +

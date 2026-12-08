@@ -102,6 +102,8 @@ class ResaleEconomics(unittest.TestCase):
         quote = record("postage", postage, conditions="One-pound Zone 1 parcel") if postage else None
         with patch("postal_rates.us_domestic_postage", return_value=quote):
             add_public_resale_scenario(report)
+        if quote and len(report["sections"]) == 2:
+            self.assertIn(quote["recordUrl"], {source["url"] for source in report["sources"]})
         self.assertEqual(report["economicInputs"], {"quantity":1})
         return {row["priceRole"]:row for row in report["sections"][-1]["items"]}
 
