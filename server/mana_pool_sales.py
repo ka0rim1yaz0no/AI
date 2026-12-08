@@ -146,7 +146,7 @@ def sale_figures(payload, card, scope, url, stamp, clock):
         day = boundary(record.get("created_at"))
         if (type(cents) is int and 0 < cents <= 100_000_000 and day and day <= snapshot
                 and (clock.date() - day.date()).days < SALE_WINDOW_DAYS):
-            records.add((day.date().isoformat(), cents))
+            records.add((day, cents))
 
     edition = f"{card['set'].upper()} #{card['collector_number']}"
     condition, finish, language = (choices[scope[field]] for field, choices in zip(FIELDS, OPTIONS))
@@ -155,17 +155,19 @@ def sale_figures(payload, card, scope, url, stamp, clock):
     assumed = f" Compared {', '.join(assumptions)} where unspecified." if assumptions else ""
     printing = f" The catalog resolved the bare card name to {edition}." if scope["set_code"] is None else ""
     rows = []
-    for observed, cents in sorted(records, key=lambda record: (record[0], -record[1]), reverse=True)[:3]:
+    for sold_at, cents in sorted(records, key=lambda record: (record[0], -record[1]), reverse=True)[:3]:
+        observed = sold_at.date().isoformat()
         amount = Decimal(cents).scaleb(-2)
         rows.append({"label": "Mana Pool · completed card sale", "value": f"USD {amount:,.2f}", "amount": f"{amount:.2f}",
                      "currency": "USD", "market": "Mana Pool · United States and Canada", "marketplace": MARKETPLACE,
                      "marketplaceVariantId": matches[0]["product_id"], "condition": condition, "quantity": 1, "packQuantity": 1,
                      "unit": "USD per card copy", "variant": title, "category": "Trading cards", "categoryId": "mtg-single",
+                     "brand":"Wizards of the Coast", "mpn":card["id"], "bundleKey":f"mtg-{scope['language']}-{scope['finish']}",
                      "status": "sourced", "priceRole": ROLE, "saleState": "completed", "saleMarketType": "consumer-resale",
                      "priceBasis": "item-only",
-                     "recordLocator": f"{edition}, {language}, {finish}, {condition} · recent_sales · {observed} UTC · {cents} USD cents",
+                     "recordLocator": f"{edition}, {language}, {finish}, {condition} · recent_sales · {sold_at.isoformat()} · {cents} USD cents",
                      "recordUrl": url, "source": url, "sourceName": PUBLISHER, "methodologyUrl": DOCS, "checkedAt": stamp,
-                     "observationDate": observed, "observationDateBasis": "Publisher's reported sale day in UTC",
+                     "observationDate": observed, "soldAt":sold_at.isoformat(), "observationDateBasis": "Publisher's reported sale time in UTC",
                      "publisherDataAsOf": snapshot.isoformat(), "evidenceMode": "publisher-api", "displayOnly": True, "useForCost": False,
                      "conditions": ("Published price for one copy. The public row gives a UTC sale date and omits buyer country, "
                                     "shipping, taxes, fees and any later returns." + printing + assumed)})

@@ -838,7 +838,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from duty_paid_merchants import eligible as duty_paid_eligible, lookup_duty_paid_offer
     from photo_market_refs import CANDIDATE, observations as photo_observations, scope as photo_scope
     from reviewed_offer_records import reviewed_import_offers
-    from mana_pool_sales import eligible as mana_pool_eligible, lookup_mana_pool_sales
+    from mana_pool_sales import lookup_mana_pool_sales, subject_scope as card_scope
+    from pango_sales import lookup_pango_sales
 
     def checkout_records(candidate, *, discovered=False, lookup=lookup_public_merchant_offer):
         offer = lookup(candidate, direction, as_of=stamp, order_text=order_text) or {}
@@ -906,14 +907,20 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             return outcome.get("rows", []), outcome.get("attempts", [])
 
         tasks.insert(0, ("U.S. completed auction archive", METHODOLOGY, "facts", archive_sales))
-    if (not photo and marketplace in (None, "Mana Pool") and (not completed_rows or refresh)
-            and (mana_pool_eligible(subject, direction) or direction == "CN_US" and
-                 re.search(r"\b(?:magic|mtg|trading card|non.foil|near mint)\b", name, re.I))):
+    if direction == "CN_US" and not photo and not phone and not completed_rows:
         def card_sales():
             outcome = lookup_mana_pool_sales(subject, direction, as_of=stamp)
             return outcome["rows"], outcome["attempts"]
 
-        tasks.insert(0, ("Mana Pool trading card sales",None,"facts",card_sales))
+        def book_sales():
+            outcome = lookup_pango_sales(subject, direction, as_of=stamp)
+            return outcome["rows"], outcome["attempts"]
+
+        card = card_scope(subject, direction)
+        if marketplace in (None, "eBay", "Mana Pool") and card:
+            tasks.insert(0, ("Mana Pool trading card sales",None,"facts",card_sales))
+        if marketplace in (None, "eBay", "PangoBooks") and not (card and card["explicit"]):
+            tasks.insert(0, ("PangoBooks completed book sales",None,"facts",book_sales))
     checkout_subject = next((candidate for candidate in original_product_urls(previous, name)
                              if checkout_eligible(candidate, direction)), name)
     checkout_host = publisher_host(checkout_subject, direction)

@@ -20,8 +20,9 @@ COST_QUESTION=re.compile(r"\b(?:cost(?:s)?(?: me| us)? (?:to|of|for) (?:import(?
 INVEST_VERB=re.compile(r"\b(?:invest(?:ing)?(?:\s+(?:in|into|on|to))?|import(?:ing)?|resell(?:ing)?|selling|bring(?:ing)?\s+in)\s+|(?:投资|进口|倒卖)\s*",re.I)
 SELECTION_VERB=re.compile(r"\b(?:choose|pick|select|go with|buy|purchase)\s+|(?:选择|选中|选用)\s*",re.I)
 COST_INTENT=re.compile(r"\b(?:profit(?:able|ability|s)?|invest(?:ment|ing)?|make money|margin|earn(?:ings)?)\b|投资|利润",re.I)
-CHANNELS={"ebay":"eBay","mercari":"Mercari","amazon":"Amazon","etsy":"Etsy","walmart":"Walmart","shopify":"Shopify","京东":"JD","淘宝":"Taobao","天猫":"Tmall"}
-CHANNEL=re.compile(r"\b(?:on|via|through|using)\s+(?:the\s+)?(eBay|Mercari|Amazon|Etsy|Walmart|Shopify)\b|(?:通过|在)(京东|淘宝|天猫)(?:上)?",re.I)
+CHANNELS={"ebay":"eBay","mercari":"Mercari","amazon":"Amazon","etsy":"Etsy","walmart":"Walmart","shopify":"Shopify",
+          "mana pool":"Mana Pool", "pangobooks":"PangoBooks", "京东":"JD","淘宝":"Taobao","天猫":"Tmall"}
+CHANNEL=re.compile(r"\b(?:on|via|through|using)\s+(?:the\s+)?(eBay|Mercari|Amazon|Etsy|Walmart|Shopify|Mana Pool|PangoBooks)\b|(?:通过|在)(京东|淘宝|天猫)(?:上)?",re.I)
 TRAILING_SCOPE=re.compile(r"\s+(?:(?:from|to|into|in|for)\s+(?:(?:the|mainland)\s+)?(?:China|Chinese market|U\.?S(?:\.?A)?\.?|United States|America)\b|(?:on|via|through|using|based on)\s+(?:eBay|Amazon|Etsy|Walmart|Shopify)\b|(?:for |and |to )?(?:re)?sell\b|(?:with|at)\s+(?:a budget|a price|USD|CNY|\$)|(?:what|how much|would it|does it|is the|will it|if (?:I|we))\b)|(?:到|至|从)(?:美国|中国)|[?？!！,，;；\n]",re.I)
 INDEX=r"\d{1,3}|first|second|third|fourth|fifth|一|二|三|四|五"
 SHORT=re.compile(rf"^(?:use |choose |pick |select |go with |the |option |number |item |product |model |#\s*|第\s*)*({INDEX})(?:st|nd|rd|th| one| item| model| product|个|款|项)?[.!?。！ ]*$",re.I)
@@ -828,7 +829,7 @@ def quote_scope_issue(quote,quantity,stamp):
 def product_overview(report, product, zh):
     """Surface an evidence-backed outcome before the full cost worksheet."""
     from delivered_offers import BEFORE_DUTIES, DELIVERED, fresh
-    from resale_economics import BENCHMARK_NET, PROJECTED_NET, usable_completed_sale
+    from resale_economics import ALTERNATE_PROCEEDS, BENCHMARK_NET, PROJECTED_NET, usable_completed_sale
     from site_products import boundary
 
     overview = {"name": product["name"]}
@@ -859,6 +860,8 @@ def product_overview(report, product, zh):
             if modeled.get("marketBasis") == "matching U.S. asking price":
                 return with_source(modeled, (f"按同款标价卖出时，单件预计净额为 {modeled['value']}。" if zh else
                                              f"Modeled one-unit net is {modeled['value']} if it sells at the matching U.S. asking price."))
+            if not zh and (marketplace := modeled.get("marketplaceName")):
+                return with_source(modeled, f"Modeled one-unit net on {marketplace} is {modeled['value']} after duty-paid acquisition, selling fees and US postage.")
             return with_source(modeled, (f"按同款已成交价格、到岸成本、销售费用和出库运费计算，单件预计净额为 {modeled['value']}。" if zh else
                                         f"Modeled one-unit net is {modeled['value']} using a matching completed sale, landed cost, selling fees and outbound postage."))
         row = finding(DELIVERED, "calculated")
@@ -871,6 +874,9 @@ def product_overview(report, product, zh):
             value = row["value"]
             return with_source(row, f"单件货价与国际运费合计 {value}。买家需支付的进口费用尚未确认。" if zh else
                                f"Goods and published international shipping total {value} for one unit. Buyer-paid import charges are still unconfirmed.")
+        if row := finding(ALTERNATE_PROCEEDS, "calculated"):
+            return with_source(row, (f"按 {row['marketplaceName']} 的成交记录，扣除平台费用和美国配送费后可收回 {row['value']}，完整到岸成本尚待核实。" if zh else
+                                     f"A matching {row['marketplaceName']} sale leaves {row['value']} after selling fees and US shipping. The full import cost for that variant still needs evidence."))
     sale = next((row for row in rows if row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
                  and clock and usable_completed_sale(row, clock)), None)
     if sale:

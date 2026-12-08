@@ -38,6 +38,7 @@ const priceRoles = new Map([
   ['marketplace-completed-sale-fee', 'sellingFees'], ['benchmark-marketplace-fee', 'sellingFees'],
   ['benchmark-domestic-fulfillment', 'outbound'], ['benchmark-landed-cost-ceiling', 'landed'],
   ['benchmark-one-unit-net', 'profit'], ['benchmark-resale-floor-after-fees', 'profit'],
+  ['alternate-marketplace-net-proceeds', 'profit'],
   ['merchant-price-and-international-delivery', 'landed'],
   ['published-freight-shortfall', 'profit'],
   ['china-us-origin-surcharge-reference', 'tax'], ['china-us-origin-surcharge-scenario', 'tax'],
@@ -152,6 +153,7 @@ function scopeFor(row) {
   if (['merchant-comparable-ask', 'merchant-photo-candidate-ask', 'merchant-photo-candidate-shipping'].includes(row.priceRole) ||
     row.priceRole === 'marketplace-comparable-sale' || row.comparableExample) scope.unshift(row.variant)
   if (row.marketBasis) scope.unshift(row.marketBasis)
+  if (row.marketplaceName) scope.unshift(row.marketplaceName)
   if (row.priceRole === 'merchant-photo-candidate-ask') {
     if (row.availabilityStatus === 'reported-unavailable') scope.push('Sold out')
     else if (row.availabilityStatus === 'reported-available') scope.push('Seller reports in stock')
@@ -267,6 +269,9 @@ function missingFigure(report, metric) {
   }
   if (metric === 'profit' && rows.some(row => row.priceRole === 'benchmark-resale-floor-after-fees' && row.postageZone)) {
     return ['Net profit still needs a matched sale', 'The break-even prices show what the product would need to sell for after eBay fees and US postage.']
+  }
+  if (metric === 'profit' && rows.some(row => row.priceRole === 'alternate-marketplace-net-proceeds')) {
+    return ['Import net needs a matched landed cost', 'Subtract the full landed cost of the same edition, condition and pack from these proceeds.']
   }
   const dispatch = report.productEvidence?.facts?.find(row => row.priceRole === 'merchant-dispatch-terms')
   if (dispatch && metric === 'price') {

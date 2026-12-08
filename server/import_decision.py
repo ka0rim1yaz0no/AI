@@ -225,7 +225,9 @@ def build_import_decision(report):
                             [net])
         if scenario_net and landed:
             asking = scenario_net.get("marketBasis") == "matching U.S. asking price"
-            headline = ("One-unit resale modeled at a matching U.S. asking price." if asking else
+            channel_name = scenario_net.get("marketplaceName")
+            headline = (f"One-unit resale modeled from a matching {channel_name} sale." if channel_name else
+                        "One-unit resale modeled at a matching U.S. asking price." if asking else
                         "One-unit resale modeled from a matching completed sale.")
             return decision(outcome(calculated_amount(scenario_net)), headline,
                             "Check the packed weight, listing plan and delivery address for your order.",

@@ -133,8 +133,8 @@ def ebay_item_url(value):
     return None
 
 
-def exact_match(product, row):
-    for field in ("brand", "mpn", "gtin", "condition"):
+def exact_match(product, row, *, match_code=True):
+    for field in ("brand", "mpn", "gtin", "condition", "bundleKey"):
         if product.get(field) and row.get(field) and identity(product[field]) != identity(row[field]):
             return False
     if product.get("packQuantity") is not None and str(product["packQuantity"]) != str(row["packQuantity"]):
@@ -147,12 +147,12 @@ def exact_match(product, row):
            (raw_name, product.get("productUrl"), product.get("url"))):
         return True
     name = text_name.removeprefix("brand new ").removeprefix("new ")
-    names = {identity(label) for label in (row["variant"], row["mpn"], *row["_aliases"])}
-    if row.get("gtin"):
-        names.add(row["gtin"])
+    names = {identity(label) for label in (row["variant"], *row["_aliases"])}
+    if match_code:
+        names.update(identity(row[key]) for key in ("mpn", "gtin") if row.get(key))
     if re.fullmatch(r"[0-9]+", name) and name != row.get("gtin"):
         names.discard(name)
-    identified_by_code = any(
+    identified_by_code = match_code and any(
         product.get(key) and row.get(reference) and identity(product[key]) == identity(row[reference])
         for key, reference in (("mpn", "mpn"), ("gtin", "gtin"), ("sku", "mpn"))
     )

@@ -14,6 +14,7 @@ BENCHMARK_POSTAGE = "benchmark-domestic-fulfillment"
 BENCHMARK_CEILING = "benchmark-landed-cost-ceiling"
 BENCHMARK_NET = "benchmark-one-unit-net"
 BENCHMARK_RESALE_FLOOR = "benchmark-resale-floor-after-fees"
+ALTERNATE_PROCEEDS = "alternate-marketplace-net-proceeds"
 SALE_WINDOW_DAYS = 90
 OREGON_TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
 DELAWARE_TAX = "https://revenue.delaware.gov/business-tax-forms/exemption-certificates/"
@@ -23,6 +24,7 @@ CONTIGUOUS_US = {"contiguous united states", "contiguous united states street ad
 EBAY_SCENARIO = ("Models one sale to an Oregon buyer with seller-paid shipping, under eBay's published Most Categories "
                  "No Store schedule, within the free insertion allowance. It assumes the listing qualifies for that schedule "
                  "and has no paid promotions, handling, or account surcharges. Oregon has no general sales tax.")
+ALTERNATE_MARKETS = {"mana-pool-us":"Mana Pool", "pangobooks-us":"PangoBooks"}
 
 
 def exact_record(row):
@@ -280,12 +282,12 @@ def postage_input(*rows):
     return None, [], False
 
 
-def register_postage_source(report, postage):
+def register_record_source(report, record):
     sources = report.setdefault("sources", [])
-    if not any(source.get("url") == postage["recordUrl"] and source.get("recordLocator") == postage["recordLocator"]
+    if not any(source.get("url") == record["recordUrl"] and source.get("recordLocator") == record["recordLocator"]
                for source in sources):
-        sources.append({"url":postage["recordUrl"], "title":postage.get("sourceName") or "USPS Postal Explorer",
-                        "evidenceRole":"record", "recordLocator":postage["recordLocator"], "checkedAt":postage.get("checkedAt")})
+        sources.append({"url":record["recordUrl"], "title":record.get("sourceName") or record["label"],
+                        "evidenceRole":"record", "recordLocator":record["recordLocator"], "checkedAt":record.get("checkedAt")})
 
 
 def delivered_resale_floor(report, rows, as_of, schedule, target):
@@ -318,7 +320,7 @@ def delivered_resale_floor(report, rows, as_of, schedule, target):
         postage_formula = ""
         parcel_scope = "US postage still needs a packed parcel rate."
         if rate:
-            register_postage_source(report, rate)
+            register_record_source(report, rate)
             postage_text = f"with US Zone {zone} postage"
             postage_formula = f" − {cash('USD', postage)} USPS postage"
             parcel_scope = (f"{rate['conditions']} " + ("The parcel weight is a scenario based on comparable packages. "
@@ -368,6 +370,127 @@ def local_asking_pair(rows, as_of):
     return min(pairs, key=lambda pair: (amount_key(pair[0]["amount"]), amount_key(pair[1]["amount"])), default=None)
 
 
+def alternate_fulfillment(as_of, marketplace, revenue):
+    from marketplace_fee_sources import MANA_POOL, mana_pool_single_shipping, pango_buyer_paid_postage
+    from postal_rates import us_domestic_nonmachinable_letter, us_domestic_postage
+
+    if marketplace != MANA_POOL:
+        shipping = pango_buyer_paid_postage(as_of)
+        return (Decimal(0), shipping, shipping) if shipping else None
+    # High-value cards have an additional authentication shipment and different terms.
+    if revenue >= 1000 or not (shipping := mana_pool_single_shipping(as_of, revenue)):
+        return None
+    postage = (us_domestic_nonmachinable_letter() if shipping["shippingMethod"] == "letter"
+               else us_domestic_postage(Decimal(1)))
+    return amount_key(shipping["amount"]), shipping, postage
+
+
+def add_alternate_resale(report, rows, as_of, channel):
+    """Use the alternate marketplace's own charges for a matching one-unit U.S. sale scenario."""
+    from marketplace_fee_sources import PANGO_BOOKS
+
+    sales = [sale for sale in rows if (market := sale.get("marketplace")) in ALTERNATE_MARKETS
+             and (channel in (None, "eBay") or channel == ALTERNATE_MARKETS[market])
+             and sale.get("priceRole") == "marketplace-completed-sale" and sale.get("status") == "sourced"
+             and sale.get("saleState") == "completed" and sale.get("saleMarketType") == "consumer-resale"
+             and sale.get("priceBasis") == "item-only" and sale.get("currency") == "USD"
+             and (market != PANGO_BOOKS or sale.get("standardCopyConfirmed") is True)
+             and type(sale.get("quantity")) is int and sale["quantity"] == 1
+             and type(sale.get("packQuantity")) is int and sale["packQuantity"] == 1
+             and sale.get("variant") and sale.get("condition") and usable_completed_sale(sale, as_of)
+             and (amount := amount_key(sale.get("amount"))) and amount > 0]
+    if not sales:
+        return False
+    offers = [offer for offer in available_delivered_orders(rows, "CN_US", as_of)
+              if offer.get("currency") == "USD" and applies_to_portland(offer) and offer.get("condition")
+              and type(offer.get("packQuantity")) is int and offer["packQuantity"] == 1]
+    # Try matched acquisitions first. Rank by the publisher's sell time and the lower documented cost.
+    def sold(sale):
+        return boundary(sale.get("soldAt")) or observed_sale_time(sale, as_of)
+
+    paired = [(sale, cost) for sale in sales for cost in offers
+              if sale["recordUrl"] != cost["recordUrl"] and same_catalog_item(cost, sale)]
+    paired.sort(key=lambda pair:(sold(pair[0]), -amount_key(pair[1]["amount"]), -amount_key(pair[0]["amount"])), reverse=True)
+    sales.sort(key=lambda sale:(sold(sale), -amount_key(sale["amount"])), reverse=True)
+    tried = set()
+    for sale, cost in [*paired, *((sale, None) for sale in sales)]:
+        key = sale["recordUrl"], sale["recordLocator"]
+        if key not in tried:
+            tried.add(key)
+            if add_alternate_sale(report, sale, cost, as_of):
+                return True
+    return False
+
+
+def add_alternate_sale(report, sale, cost, as_of):
+    from marketplace_fee_sources import observations, scheduled_fee
+
+    marketplace = sale["marketplace"]
+    name = ALTERNATE_MARKETS[marketplace]
+    revenue = amount_key(sale["amount"])
+    schedule = next((row for row in observations(as_of, marketplace) if row.get("priceRole") == "marketplace-fee-schedule"
+                     and row.get("plan") == "standard" and exact_record(row) and valid_on(row, as_of)), None)
+    fulfillment = alternate_fulfillment(as_of, marketplace, revenue) if schedule else None
+    if not fulfillment:
+        return False
+    buyer_shipping, shipping, postage = fulfillment
+    if buyer_shipping is None or not postage or (outbound := amount_key(postage.get("amount"))) is None:
+        return False
+    fee = scheduled_fee(schedule, sale_basis=revenue, order_total=revenue + buyer_shipping)
+    if fee is None:
+        return False
+
+    proceeds = revenue + buyer_shipping - fee - outbound
+    tax = {"label":"Oregon general sales tax", "value":"No general sales tax", "recordUrl":OREGON_TAX,
+           "recordLocator":"Sales Tax in Oregon > Sales tax", "sourceName":"Oregon Department of Revenue", "country":"US"}
+    proof = [*components(sale, schedule, shipping, tax), *sale.get("calculationInputs", []),
+             *schedule.get("calculationInputs", []), *shipping.get("calculationInputs", [])]
+    if postage is not shipping:
+        proof.extend(components(postage))
+    for record in (schedule, shipping, postage):
+        register_record_source(report, record)
+    assumptions = (f"One equivalent domestic {name} sale to an Oregon buyer. {shipping['conditions']} "
+                   f"{postage['conditions']} Published fee, shipping and tax terms model a future sale. "
+                   "Packing materials, returns, overhead and income tax are outside this calculation.")
+    common = {"status":"calculated", "currency":"USD", "country":"US", "quantity":1, "unit":"USD per one-unit order",
+              "checkedAt":report["checkedAt"], "variant":sale["variant"], "observationDate":sale["observationDate"],
+              "marketBasis":"completed sale", "marketplace":marketplace, "marketplaceName":name,
+              "conditional":True, "displayOnly":True, "useForCost":False, "conditions":assumptions}
+
+    def figure(role, label, amount, source, evidence, formula=None):
+        return {**common, "priceRole":role, "label":label, "amount":str(amount), "value":cash("USD", amount),
+                **{key:source[key] for key in ("recordUrl", "recordLocator", "sourceName", "effectiveDate") if source.get(key)},
+                "calculationInputs":evidence, **({"formula":formula} if formula else {})}
+
+    calculation = (f"{cash('USD', revenue)} completed item price + {cash('USD', buyer_shipping)} buyer shipping credited "
+                   f"− {cash('USD', fee)} {name} fees − {cash('USD', outbound)} seller postage")
+    figures = [figure(BENCHMARK_FEE, f"Modeled {name} selling fee", fee, schedule, proof),
+               figure(BENCHMARK_POSTAGE, f"{name} seller-paid US postage", outbound, postage, proof)]
+    if cost:
+        landed = amount_key(cost["amount"])
+        net = proceeds - landed
+        figures.append({**figure(BENCHMARK_NET, f"Modeled net after landed cost, {name} fees and shipping", net, sale,
+                                  [*cost["calculationInputs"], *proof],
+                                  f"{calculation} − {cash('USD', landed)} duty-paid acquisition = {cash('USD', net)}"),
+                        "acquisitionRecordUrl":cost["recordUrl"], "acquisitionRecordLocator":cost["recordLocator"]})
+    else:
+        target = ((report.get("investmentContext") or {}).get("fields") or {}).get("target") or {}
+        margin = amount_key(target.get("amount")) if target.get("currency") == "%" else None
+        max_landed, limit_label, limit_formula, cap_proof = proceeds, "Maximum full landed cost at break-even", calculation, proof
+        if margin and 0 < margin < 100:
+            max_landed = (proceeds - revenue * margin / 100).quantize(Decimal(".01"), rounding=ROUND_FLOOR)
+            limit_label = "Maximum full landed cost at your target margin"
+            limit_formula = f"{calculation} − {margin:f}% of item revenue"
+            cap_proof = [*proof, {"label":"Your target margin", "value":f"{margin:f}%", "unit":"% of item revenue",
+                                  "status":"user-provided", "recordLocator":"Scenario input · target margin"}]
+        figures.extend([figure(ALTERNATE_PROCEEDS, f"{name} proceeds after fees and shipping, before acquisition",
+                               proceeds, sale, proof, f"{calculation} = {cash('USD', proceeds)}"),
+                        figure(BENCHMARK_CEILING, limit_label, max_landed, sale, cap_proof,
+                               f"{limit_formula} = {cash('USD', max_landed)}")])
+    report["sections"].append({"title":f"One-unit {name} resale scenario", "items":figures})
+    return True
+
+
 def add_public_resale_scenario(report):
     """Calculate a decision threshold from observed prices without claiming missing transaction amounts."""
     from marketplace_fee_sources import scheduled_fee
@@ -375,19 +498,26 @@ def add_public_resale_scenario(report):
 
     state = report.get("investmentContext") or {}
     fields = state.get("fields") or {}
+    channel = state.get("channel")
     as_of = boundary(report.get("checkedAt"))
     if (not as_of or report.get("direction") != "CN_US" or state.get("goal") == "landed-cost"
-            or state.get("channel") not in (None, "eBay") or report.get("economicInputs", {}).get("quantity") != 1
+            or channel not in (None, "eBay", *ALTERNATE_MARKETS.values()) or report.get("economicInputs", {}).get("quantity") != 1
             or set(fields) - {"quantity", "target", "budget"} or state.get("quoteBlocker") or state.get("shipmentChargeBlocks")):
         return report
     rows = [row for section in report["sections"] for row in section["items"]]
     if any(row.get("priceRole") == PROJECTED_NET for row in rows):
         return report
     # A newer sale without a matching delivered offer must not hide a matched earlier sale.
+    ebay = channel in (None, "eBay")
     portland_pairs = [(sale, offer) for sale, offer in documented_pairs(rows, "CN_US", "eBay", as_of)
-                      if not state.get("photoIdentification") and applies_to_portland(offer)]
+                      if applies_to_portland(offer)] if ebay and not state.get("photoIdentification") else []
     paired = max(portland_pairs, key=lambda pair: pair_priority(pair, as_of)) if portland_pairs else None
-    basis = (paired[0], "completed sale") if paired else public_resale_basis(rows, state, as_of)
+    basis = (paired[0], "completed sale") if paired else public_resale_basis(rows, state, as_of) if ebay else None
+    if (not state.get("photoIdentification") and (not basis or basis[1] != "completed sale")
+            and add_alternate_resale(report, rows, as_of, channel)):
+        return report
+    if not ebay:
+        return report
     if not paired and not state.get("photoIdentification") and (not basis or basis[1] != "completed sale"):
         if asking_pair := local_asking_pair(rows, as_of):
             paired = asking_pair
@@ -436,7 +566,7 @@ def add_public_resale_scenario(report):
     weight, weight_proof, assumed_weight = postage_input(price, *([paired[1]] if paired else []))
     postage = us_domestic_postage(weight)
     if postage and (amount := amount_key(postage.get("amount"))):
-        register_postage_source(report, postage)
+        register_record_source(report, postage)
         sources.extend([*components(postage), *weight_proof])
         scope = postage["conditions"] + (" The weight band is a scenario based on comparable packages." if assumed_weight
                                          else " The default one-pound band is illustrative." if not weight else "")

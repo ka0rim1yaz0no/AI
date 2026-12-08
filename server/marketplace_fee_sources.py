@@ -17,6 +17,21 @@ EBAY_UPDATE = "https://www.ebay.com/sellercenter/resources/seller-updates/2025-j
 MERCARI_FEES = "https://www.mercari.com/us/help_center/article/169/"
 MERCARI_CHANGE = "https://www.mercari.com/us/help_center/article/2517/"
 MERCARI_TAX = "https://www.mercari.com/us/help_center/article/467/"
+MANA_POOL = "mana-pool-us"
+MANA_POOL_FEES = "https://support.manapool.com/hc/en-us/articles/21779686206615-Fees-Mana-Pool-and-Credit-Card-Fees"
+MANA_POOL_CAP = "https://support.manapool.com/hc/en-us/articles/35309385124503-Cap-on-Fees"
+MANA_POOL_PAYOUTS = "https://support.manapool.com/hc/en-us/articles/20936439203095-Payouts"
+MANA_POOL_BUYER_FEES = "https://support.manapool.com/hc/en-us/articles/31270101309719-Marketplace-Fees"
+MANA_POOL_SHIPPING = "https://manapool.com/shipping-rates"
+MANA_POOL_SHIPPING_RULES = "https://support.manapool.com/hc/en-us/articles/20931944865559-Shipping-Rates-and-Methods"
+MANA_POOL_LETTER_PACKING = "https://support.manapool.com/hc/en-us/articles/40087492839703-Recommended-Packing-Process-for-USPS-First-Class-Envelope"
+MANA_POOL_REVIEWED_AT = "2026-12-08T16:53:11+00:00"
+PANGO_BOOKS = "pangobooks-us"
+PANGO_FEES = "https://help.pangobooks.com/en/articles/5834514-what-are-the-costs-associated-with-selling-on-pangobooks"
+PANGO_SHIPPING = "https://help.pangobooks.com/en/articles/5847710-when-i-sell-a-book-do-i-have-to-pay-for-shipping"
+PANGO_SHIPPING_RATES = "https://help.pangobooks.com/en/articles/5834528-how-much-does-shipping-cost-on-pangobooks"
+PANGO_PAYOUTS = "https://help.pangobooks.com/en/articles/5834517-how-do-i-get-paid-when-i-sell"
+PANGO_REVIEWED_AT = "2026-12-08T16:55:04+00:00"
 NO_STORE = ("no-store", "starter")
 STORE = ("basic", "premium", "anchor", "enterprise")
 
@@ -52,9 +67,9 @@ def _date(as_of):
         return None
 
 
-def _record(publisher, url, locator, label, value):
+def _record(publisher, url, locator, label, value, *, checked_at=REVIEWED_AT):
     return {"label":label, "value":value, "sourceName":publisher, "source":url, "recordUrl":url, "recordLocator":locator,
-            "checkedAt":REVIEWED_AT, "observationDate":REVIEWED_ON.isoformat(), "evidenceMode":"reviewed-publisher-record",
+            "checkedAt":checked_at, "observationDate":checked_at[:10], "evidenceMode":"reviewed-publisher-record",
             "status":"sourced", "country":"US", "currency":"USD", "displayOnly":True, "useForCost":False}
 
 
@@ -111,10 +126,53 @@ def _mercari_records():
            "unit":"USD per withdrawal","conditions":"Applies per payout request. Payout method and status determine the charge."}
 
 
+def _mana_pool_record(url, locator, label, value):
+    return _record("Mana Pool", url, locator, label, value, checked_at=MANA_POOL_REVIEWED_AT)
+
+
+def _mana_pool_records():
+    cap = _mana_pool_record(MANA_POOL_CAP, "Cap on Fees, Per Item", "Mana Pool · per-item marketplace fee cap", "USD 50.00")
+    payout = _mana_pool_record(MANA_POOL_PAYOUTS, "Payouts > timing and banking instructions", "Mana Pool · standard payouts", "Bank deposit")
+    buyer = _mana_pool_record(MANA_POOL_BUYER_FEES, "Purchase Fees > Single cards", "Mana Pool · separate buyer fee", "4.2% of single-card merchandise")
+    yield {**_mana_pool_record(MANA_POOL_FEES, "Marketplace Fee and Credit Card Processing Fee", "Mana Pool US · standard seller fees",
+                               "5% of merchandise capped at USD 50.00 per item, plus 2.9% of the order and USD 0.30"),
+           "priceRole":ROLE, "marketplace":MANA_POOL, "channel":"Mana Pool", "plan":"standard", "categoryId":"mtg-single",
+           "unit":"Per item plus payment processing per order", "effectiveDate":"2026-10-06",
+           "feeBaseComponents":["item"], "rateTiers":[{"through":"1000","percent":"5"},{"through":None,"percent":"0"}],
+           "orderRatePercent":"2.9", "orderFeeTiers":[{"through":None,"amount":"0.30"}],
+           "calculationInputs":[cap,payout,buyer],
+           "conditions":"The marketplace percentage applies to the merchandise. Payment processing applies to the entire order, including buyer-paid shipping. The separately charged buyer purchase fee is outside seller proceeds."}
+
+
+def _pango_record(url, locator, label, value):
+    return _record("PangoBooks", url, locator, label, value, checked_at=PANGO_REVIEWED_AT)
+
+
+def _pango_records():
+    payout = _pango_record(PANGO_PAYOUTS, "How to Transfer Your Earnings > Bank Direct Deposit",
+                           "PangoBooks · standard bank payout", "Bank deposit")
+    yield {**_pango_record(PANGO_FEES, "What are the costs associated with selling on PangoBooks? > sales fee",
+                           "PangoBooks US · standard seller fee", "20% of the item price, at least USD 0.40"),
+           "priceRole":ROLE, "marketplace":PANGO_BOOKS, "channel":"PangoBooks", "plan":"standard", "categoryId":"books",
+           "unit":"Percentage of the completed item price", "feeBaseComponents":["item"],
+           "rateTiers":[{"through":None,"percent":"20"}], "orderFeeTiers":[{"through":None,"amount":"0"}],
+           "minimumFee":"0.40", "calculationInputs":[payout],
+           "conditions":"For a standard one-book sale. The buyer's payment for a prepaid label does not go to the seller. "
+                        "If the shop offers free shipping, the platform deducts the label price from seller earnings."}
+
+
+def _current(as_of, review):
+    day, reviewed = _date(as_of), _date(review)
+    return day is not None and reviewed <= day < reviewed + REVIEW_WINDOW
+
+
 def observations(as_of, marketplace="ebay-us"):
     """Keep publication observations for seven UTC dates, without redating them."""
-    day = _date(as_of)
-    if day is None or not REVIEWED_ON <= day < REVIEWED_ON + REVIEW_WINDOW:
+    if marketplace == MANA_POOL:
+        return list(_mana_pool_records()) if _current(as_of, MANA_POOL_REVIEWED_AT) else []
+    if marketplace == PANGO_BOOKS:
+        return list(_pango_records()) if _current(as_of, PANGO_REVIEWED_AT) else []
+    if not _current(as_of, REVIEWED_AT):
         return []
     if marketplace == "ebay-us":
         return list(_ebay_records())
@@ -129,6 +187,34 @@ def _money(value):
     return amount if amount.is_finite() and 0 <= amount < 1_000_000_000 else None
 
 
+def mana_pool_single_shipping(as_of, item_amount):
+    """Published buyer shipping for one domestic card under the standard method."""
+    subtotal = _money(item_amount)
+    if not subtotal or not _current(as_of, MANA_POOL_REVIEWED_AT):
+        return None
+    tracked = subtotal >= Decimal("60")
+    amount = "0.00" if tracked else "1.35"
+    locator = "In the US > free tracked shipping at USD 60 or more" if tracked else "In the US > packages under USD 60 > 1–14 cards > Letter"
+    terms = ("Tracking is required at this subtotal. The seller pays outbound postage." if tracked else
+             "One card in a standard untracked letter. Sellers that require tracked shipping and buyers choosing an upgrade follow different charges.")
+    return {**_mana_pool_record(MANA_POOL_SHIPPING, locator, "Mana Pool US · buyer shipping charge", f"USD {amount}"),
+            "amount":amount, "unit":"USD per one-card package", "quantity":1, "marketplace":MANA_POOL,
+            "shippingMethod":"tracked" if tracked else "letter", "conditions":terms}
+
+
+def pango_buyer_paid_postage(as_of):
+    """Seller postage in the standard buyer-paid Media Mail label scenario."""
+    if not _current(as_of, PANGO_REVIEWED_AT):
+        return None
+    rates = _pango_record(PANGO_SHIPPING_RATES, "Current rates by package weight > Who Pays for Shipping?",
+                          "PangoBooks · Media Mail rates", "Based on weight and order value")
+    return {**_pango_record(PANGO_SHIPPING, "Default buyer pays > prepaid USPS label", "PangoBooks US · seller postage with buyer-paid label", "USD 0.00"),
+            "amount":"0.00", "unit":"USD per one-book Media Mail package", "quantity":1, "marketplace":PANGO_BOOKS,
+            "shippingMethod":"buyer-paid-label", "calculationInputs":[rates],
+            "conditions":"Uses PangoBooks’ standard domestic USPS Media Mail label funded by the buyer. The buyer's charge is paid to the platform. "
+                         "No separate seller postage applies for an eligible label. Seller-funded offers, weight corrections and packing costs are outside this scenario."}
+
+
 def scheduled_fee(record, *, sale_basis, order_total):
     """Compute one item's scheduled fee once the caller verifies the input scope."""
     if (record.get("priceRole") != ROLE or record.get("currency") != "USD" or record.get("status") != "sourced"
@@ -136,6 +222,10 @@ def scheduled_fee(record, *, sale_basis, order_total):
         return None
     basis, total = _money(sale_basis), _money(order_total)
     if not basis or total is None or total < basis:
+        return None
+    order_rate = _money(record.get("orderRatePercent", 0))
+    minimum = _money(record.get("minimumFee", 0))
+    if order_rate is None or order_rate > 100 or minimum is None:
         return None
     edge = fee = Decimal("0")
     try:
@@ -153,6 +243,8 @@ def scheduled_fee(record, *, sale_basis, order_total):
         for tier in record["orderFeeTiers"]:
             if tier["through"] is None or total <= Decimal(tier["through"]):
                 fixed = _money(tier["amount"])
-                return (fee + fixed).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if fixed is not None else None
+                if fixed is not None:
+                    return max(minimum, fee + total * order_rate / 100 + fixed).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                return None
     except (InvalidOperation, KeyError, TypeError):
         return None

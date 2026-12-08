@@ -57,3 +57,38 @@ class ReviewedMarketplaceFees(unittest.TestCase):
         self.assertEqual(schedule["feeBaseComponents"], ["item","buyerShipping"])
         self.assertEqual(fees.scheduled_fee(schedule, sale_basis="34.00", order_total="36.72"), Decimal("3.40"))
         self.assertIsNone(fees.scheduled_fee(withdrawal, sale_basis="34.00", order_total="36.72"))
+
+    def test_mana_pool_caps_only_the_marketplace_fee_and_processes_shipping(self):
+        schedule, = fees.observations(fees.MANA_POOL_REVIEWED_AT, fees.MANA_POOL)
+        self.assertEqual((schedule["marketplace"], schedule["categoryId"], schedule["plan"]), (fees.MANA_POOL, "mtg-single", "standard"))
+        self.assertEqual(schedule["feeBaseComponents"], ["item"])
+        self.assertEqual(schedule["calculationInputs"][0]["recordUrl"], fees.MANA_POOL_CAP)
+        for price, order_total, amount in (("20", "21.35", "1.92"), ("1000", "1000", "79.30"), ("2000", "2000", "108.30")):
+            with self.subTest(price=price, order_total=order_total):
+                self.assertEqual(fees.scheduled_fee(schedule, sale_basis=price, order_total=order_total), Decimal(amount))
+        self.assertIsNone(fees.scheduled_fee({**schedule, "orderRatePercent":"NaN"}, sale_basis="20", order_total="21.35"))
+
+    def test_mana_pool_domestic_buyer_shipping_uses_the_exact_single_card_band(self):
+        when = fees.MANA_POOL_REVIEWED_AT
+        for subtotal, method, amount in (("1.00", "letter", "1.35"), ("59.99", "letter", "1.35"), ("60.00", "tracked", "0.00")):
+            with self.subTest(subtotal=subtotal):
+                row = fees.mana_pool_single_shipping(when, subtotal)
+                self.assertEqual((row["shippingMethod"], row["amount"], row["recordUrl"], row["quantity"]),
+                                 (method, amount, fees.MANA_POOL_SHIPPING, 1))
+        expired = fees.REVIEWED_ON + fees.REVIEW_WINDOW
+        self.assertIsNone(fees.mana_pool_single_shipping(expired, "59.99"))
+        self.assertIsNone(fees.mana_pool_single_shipping(when, "NaN"))
+
+    def test_pango_default_book_fee_and_buyer_paid_label(self):
+        when = fees.PANGO_REVIEWED_AT
+        schedule, = fees.observations(when, fees.PANGO_BOOKS)
+        self.assertEqual((schedule["categoryId"], schedule["feeBaseComponents"]), ("books", ["item"]))
+        for price, amount in (("1.25", "0.40"), ("2.00", "0.40"), ("18.99", "3.80")):
+            with self.subTest(price=price):
+                self.assertEqual(fees.scheduled_fee(schedule, sale_basis=price, order_total=price), Decimal(amount))
+        postage = fees.pango_buyer_paid_postage(when)
+        self.assertEqual((postage["amount"], postage["shippingMethod"], postage["recordUrl"]),
+                         ("0.00", "buyer-paid-label", fees.PANGO_SHIPPING))
+        self.assertEqual(postage["calculationInputs"][0]["recordUrl"], fees.PANGO_SHIPPING_RATES)
+        self.assertIsNone(fees.pango_buyer_paid_postage(fees.REVIEWED_ON - timedelta(days=1)))
+        self.assertIsNone(fees.scheduled_fee({**schedule, "minimumFee":"-1"}, sale_basis="10", order_total="10"))

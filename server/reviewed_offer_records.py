@@ -13,27 +13,28 @@ from sources import now
 REVIEW_PERIOD = timedelta(hours=12)
 CHECKED_AT = "2026-12-08T16:00:00+00:00"
 COLLECTIBLES_CHECKED_AT = "2026-12-08T16:06:00+00:00"
+NYKTHOS_CHECKED_AT = "2026-12-08T16:56:50+00:00"
 SPEEDPAK = "https://export.ebay.com/en/resources/important-updates/us-tariffs/"
 TAX = "https://www.oregon.gov/dor/programs/businesses/Pages/sales-tax.aspx"
 LENS_CATALOG = "https://www.bhphotovideo.com/c/product/1718063-REG/ttartisan_f5020_b_x_50mm_f_2_full_frame.html"
 
 
 def speedpak_offer(item, price, freight, variant, brand, mpn, city, seller, aliases, *, catalog,
-                   gtin=None, checked_at=CHECKED_AT):
+                   gtin=None, checked_at=CHECKED_AT, condition="new", bundle_key=None, listing_variant_record=None):
     cost, shipping = Decimal(price), Decimal(freight)
     expires = (boundary(checked_at) + REVIEW_PERIOD).isoformat()
     product = {"recordUrl": "https://www.ebay.com/itm/" + item, "sourceName": "eBay · " + seller,
                "checkedAt": checked_at, "expiresAt": expires, "observationDate": checked_at[:10],
                "observationDateBasis": "Date of listing review", "evidenceMode": "manually-reviewed-import-offer",
                "variant": variant, "brand": brand, "mpn": mpn, "packQuantity": 1, "quantity": 1,
-               "condition": "new", "availabilityStatus": "reported-available", "country": "US", "currency": "USD",
+               "condition": condition, "availabilityStatus": "reported-available", "country": "US", "currency": "USD",
                "shipsFromCountry": "CN", "shippingOrigin": city, "destinationRegion": "Portland, OR",
                "postalCode": "97201", "route": "CN_US", "seller": seller, "status": "sourced", "displayOnly": True,
-               "useForCost": False, **({"gtin": gtin} if gtin else {})}
+               "useForCost": False, **({"gtin": gtin} if gtin else {}), **({"bundleKey": bundle_key} if bundle_key else {})}
     offer = {**product, "priceRole": "merchant-retail-ask", "label": "Mainland China seller’s item price",
              "crossBorderOffer": True, "recordLocator": "Selected variant · Item price",
              "amount": str(cost), "value": cash("USD", cost), "unit": "USD per retail unit",
-             "conditions": f"One new unit of the selected variant from {city}. Stock and final checkout can change."}
+             "conditions": f"One unit in {condition.lower()} condition from {city}. Stock and final checkout can change."}
     delivery = {**product, "priceRole": FREIGHT, "label": "eBay SpeedPAK delivery to Portland, OR",
                 "recordLocator": "Shipping, returns, and payments · Shipping to ZIP 97201",
                 "amount": str(shipping), "value": cash("USD", shipping), "unit": "USD per one-unit order",
@@ -47,6 +48,9 @@ def speedpak_offer(item, price, freight, variant, brand, mpn, city, seller, alia
               "label": "Scope of import fees", "value": "The channel includes tariffs, fees and customs processing"}
     catalog_record = {"recordUrl": catalog, "recordLocator": f"Product listing · {mpn}", "checkedAt": checked_at,
                       "status": "sourced", "label": "Catalog variant", "value": f"{variant} · {mpn}"}
+    listing_proof = [listing_variant_record] if listing_variant_record else []
+    if listing_proof:
+        offer["calculationInputs"] = components(*listing_proof)
     tax = {"recordUrl": TAX, "recordLocator": "Sales Tax in Oregon · Sales tax", "checkedAt": checked_at,
            "status": "sourced", "country": "US", "label": "Oregon general sales tax", "value": "No general sales tax"}
     total = {**product, "priceRole": DELIVERED, "label": "Published one-unit landed cost to Portland, OR",
@@ -54,8 +58,9 @@ def speedpak_offer(item, price, freight, variant, brand, mpn, city, seller, alia
              "amount": str(cost + shipping), "value": cash("USD", cost + shipping), "unit": "USD per delivered order",
              "formula": f"{cash('USD', cost)} item + {cash('USD', shipping)} freight = {cash('USD', cost + shipping)}",
              "taxTreatment": "Import charges included", "conditional": True,
-             "conditions": f"One new unit ships from {city} to ZIP 97201. Import charges are included in the offer. Stock and final checkout can change.",
-             "calculationInputs": components(offer, delivery, clearance, policy, catalog_record, tax)}
+             "conditions": (f"One unit in {condition.lower()} condition ships from {city} to ZIP 97201. "
+                            "Import charges are included in the offer. Stock and final checkout can change."),
+             "calculationInputs": components(offer, delivery, clearance, policy, catalog_record, *listing_proof, tax)}
     return {**product, "_aliases": aliases, "rows": (offer, delivery, clearance, total)}
 
 
@@ -122,12 +127,22 @@ REVIEWED = (
                    "EBG0187", "China", "zhangjinlong", ("Hiya Toys EBG0187", "Hiya Toys Energized Godzilla EBG0187"),
                    catalog="https://www.hiyatoys.com/products/hiya-exquisite-basic-series-none-scale-7-inch-godzilla-x-kong-the-new-empire-energized-godzilla-action-figure",
                    checked_at=COLLECTIBLES_CHECKED_AT),
+    speedpak_offer("127136010546", "29.99", "10.00", "Nykthos, Shrine to Nyx · THS #223 · Simplified Chinese · Non-foil",
+                   "Wizards of the Coast", "834b27a0-dfd7-4f96-8cde-cacac4b24acc", "Shanghai, China", "QuyanPlayer",
+                   ("Nykthos, Shrine to Nyx THS #223 Simplified Chinese", "Nykthos, Shrine to Nyx THS #223 Simplified Chinese Near Mint",
+                    "Nykthos Shrine to Nyx THS #223 Simplified Chinese Non-foil"),
+                   catalog="https://scryfall.com/card/ths/223/zhs/nykthos-shrine-to-nyx", checked_at=NYKTHOS_CHECKED_AT,
+                   condition="Near Mint", bundle_key="mtg-CS-NF",
+                   listing_variant_record={"recordUrl":"https://i.ebayimg.com/thumbs/images/g/uGEAAOSwOatoNBCK/s-l500.jpg",
+                                           "recordLocator":"Original listing · single gallery image", "sourceName":"eBay · QuyanPlayer",
+                                           "checkedAt":NYKTHOS_CHECKED_AT, "status":"sourced", "label":"Card language and printing",
+                                           "value":"Theros #223 · Simplified Chinese · regular finish"}),
     openelab_standard_kit(),
 )
 
 
 def known_reviewed_import_product(name):
-    return any(exact_match({"name": name}, record) for record in REVIEWED)
+    return any(exact_match({"name": name}, record, match_code=not record.get("bundleKey")) for record in REVIEWED)
 
 
 def reviewed_import_offers(subject, direction, *, as_of=None, order_text=""):
@@ -140,7 +155,8 @@ def reviewed_import_offers(subject, direction, *, as_of=None, order_text=""):
     product = subject if isinstance(subject, dict) else {"name": subject}
     for offer in REVIEWED:
         checked = boundary(offer["checkedAt"])
-        if not checked <= clock < checked + REVIEW_PERIOD or not exact_match(product, offer):
+        match_code = not offer.get("bundleKey") or product.get("bundleKey") == offer["bundleKey"]
+        if not checked <= clock < checked + REVIEW_PERIOD or not exact_match(product, offer, match_code=match_code):
             continue
         result["rows"].extend(deepcopy(offer["rows"]))
         result["attempts"].append({"sourceName": offer["sourceName"], "url": offer["recordUrl"], "status": "confirmed",

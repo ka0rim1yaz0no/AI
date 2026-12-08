@@ -3,7 +3,8 @@ from unittest.mock import patch
 
 from marketplace_fee_sources import observations
 from resale_economics import (
-    BENCHMARK_CEILING, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE, BENCHMARK_RESALE_FLOOR, COMPLETED_SPREAD, PROJECTED_NET,
+    ALTERNATE_PROCEEDS, BENCHMARK_CEILING, BENCHMARK_FEE, BENCHMARK_NET, BENCHMARK_POSTAGE, BENCHMARK_RESALE_FLOOR,
+    COMPLETED_SPREAD, PROJECTED_NET,
     TRANSACTION_FEE, add_completed_resale, add_public_resale_scenario,
 )
 
@@ -188,3 +189,44 @@ class ResaleEconomics(unittest.TestCase):
         self.assertIn("buyer market unspecified", figures[BENCHMARK_CEILING]["marketBasis"])
         self.assertEqual(figures[BENCHMARK_FEE]["recordUrl"], "https://www.ebay.com/help/selling/fees/fees-sellers?id=4822")
         self.assertNotIn(BENCHMARK_CEILING, self.benchmark({**ask, "country":"CN"}))
+
+    def alternate(self, *rows, channel=None):
+        check = "2026-12-08T17:00:00+00:00"
+        fee = next(row for row in observations(check) if row.get("generalReference") and row.get("rateTiers"))
+        report = {"direction":"CN_US", "checkedAt":check, "economicInputs":{"quantity":1},
+                  "investmentContext":{"goal":"profit", "channel":channel}, "sections":[{"items":[*rows, fee]}]}
+        letter = record("letter", "1.31", conditions="One-ounce untracked USPS letter with surcharge")
+        with patch("postal_rates.us_domestic_nonmachinable_letter", return_value=letter), \
+             patch("postal_rates.us_domestic_postage", return_value=None):
+            add_public_resale_scenario(report)
+        return {row["priceRole"]:row for section in report["sections"][1:] for row in section["items"]}
+
+    def test_mana_pool_fallback_uses_its_own_fees_and_shipping_to_model_full_net(self):
+        sold = {**sale(marketplace="mana-pool-us", variant="Example card", bundleKey="mtg-CS-NF"), "amount":"36.00"}
+        landed = {**cost(), "postalCode":"97201", "amount":"39.99", "variant":"Example card", "bundleKey":"mtg-CS-NF"}
+        figures = self.alternate(sold, landed, channel="eBay")
+        self.assertEqual(figures[BENCHMARK_FEE]["value"], "USD 3.18")
+        self.assertEqual(figures[BENCHMARK_POSTAGE]["value"], "USD 1.31")
+        self.assertEqual(figures[BENCHMARK_NET]["value"], "USD -7.13")
+        self.assertEqual(figures[BENCHMARK_NET]["marketplaceName"], "Mana Pool")
+        self.assertIn("USD 1.35 buyer shipping credited", figures[BENCHMARK_NET]["formula"])
+        self.assertNotIn(BENCHMARK_NET, self.alternate(sold, {**landed, "bundleKey":"mtg-EN-NF"}))
+
+    def test_pango_requires_verified_edition_and_keeps_missing_acquisition_out_of_net(self):
+        sold = {**sale(marketplace="pangobooks-us", variant="Example book", gtin="9780593135228", standardCopyConfirmed=True),
+                "amount":"7.75"}
+        landed = {**cost(), "postalCode":"97201", "amount":"4.00", "variant":"Example book", "gtin":"9780593135228"}
+        figures = self.alternate(sold, landed)
+        self.assertEqual(figures[BENCHMARK_FEE]["value"], "USD 1.55")
+        self.assertEqual(figures[BENCHMARK_POSTAGE]["value"], "USD 0.00")
+        self.assertEqual(figures[BENCHMARK_NET]["value"], "USD 2.20")
+        self.assertNotIn(BENCHMARK_NET, self.alternate({**sold, "standardCopyConfirmed": False}, landed))
+        unresolved = self.alternate(sold, {**landed, "gtin":"9780593135204"})
+        self.assertNotIn(BENCHMARK_NET, unresolved)
+        self.assertEqual(unresolved[ALTERNATE_PROCEEDS]["value"], "USD 6.20")
+
+    def test_ebay_sale_retains_precedence_over_the_alternate_source(self):
+        ebay = sale(variant="Example book", packagedWeightLb="1")
+        pango = sale(marketplace="pangobooks-us", standardCopyConfirmed=True, variant="Example book")
+        landed = {**cost(), "postalCode":"97201"}
+        self.assertEqual(self.alternate(ebay, pango, landed)[BENCHMARK_FEE]["label"], "Modeled eBay selling fee")

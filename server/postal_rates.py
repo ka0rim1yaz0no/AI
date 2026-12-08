@@ -259,6 +259,53 @@ def us_domestic_postage(weight_lb=None, *, zone=1):
     return _domestic_publication(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H"), pounds, zone)
 
 
+def domestic_letter_price(html, checked):
+    """Read the one-ounce stamped table and its nonmachinable surcharge."""
+    notice = plain(html)
+    effective_text, = set(re.findall(r"\bNotice 123\s*[^\w ]{0,8}\s*Effective\s+([A-Za-z]+ \d{1,2}, \d{4})\b", notice, re.I))
+    effective = datetime.strptime(effective_text, "%B %d, %Y").date()
+    if effective > (checked - timedelta(hours=10)).date():
+        raise ValueError("The USPS price list is future-dated.")
+    heading = next((match for match in re.finditer(r"<h[3-5]\b[^>]*>(.*?)</h[3-5]>", html, re.I | re.S)
+                    if plain(match[1]).startswith("Letters (Stamped)")), None)
+    if not heading:
+        raise ValueError("The USPS stamped letter table was not found.")
+    table = re.search(r"^\s*<table\b[^>]*>(.*?)</table>", html[heading.end():], re.I | re.S)
+    if not table:
+        raise ValueError("The USPS stamped letter table was not found.")
+    rows = [[plain(cell) for cell in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", row, re.I | re.S)]
+            for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", table[1], re.I | re.S)]
+    base, = {Decimal(row[1].lstrip("$")) for row in rows if len(row) == 2 and row[0] == "1"
+             and re.fullmatch(r"\$?\d+\.\d{2}", row[1])}
+    footnote = plain(html[heading.end():]).split("USPS Ground Advantage", 1)[0]
+    surcharge, = {Decimal(rate) for rate in re.findall(r"subject to the \$(\d+\.\d{2}) nonmachinable surcharge", footnote, re.I)}
+    if base <= 0 or surcharge <= 0:
+        raise ValueError("The USPS stamped letter prices are invalid.")
+    return base, surcharge, effective.isoformat()
+
+
+def us_domestic_nonmachinable_letter():
+    if os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
+        return None
+    with _domestic_notice_lock:
+        publication = _domestic_notice(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H"))
+    if not publication:
+        return None
+    html, checked = publication
+    try:
+        base, surcharge, effective = domestic_letter_price(html, checked)
+    except ValueError:
+        return None
+    amount = base + surcharge
+    return {"label":"USPS First-Class stamped letter with nonmachinable surcharge", "value":f"USD {amount:.2f}",
+            "amount":str(amount), "unit":"USD per eligible letter", "currency":"USD", "country":"US",
+            "sourceName":"USPS", "source":NOTICE, "recordUrl":NOTICE,
+            "recordLocator":"Notice 123 > First-Class Mail > Retail—Single Piece > Letters (Stamped) > 1 oz and footnote 1",
+            "status":"sourced", "checkedAt":checked.isoformat(), "effectiveDate":effective,
+            "conditions":(f"Eligible stamped domestic letter up to one ounce, with USD {base:.2f} base postage and "
+                          f"USD {surcharge:.2f} nonmachinable surcharge. This modeled letter is untracked.")}
+
+
 def publisher_records(result, endpoints):
     if os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
         raise SourceError("Live USPS rate lookup is disabled.")

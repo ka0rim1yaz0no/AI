@@ -48,3 +48,16 @@ class ReviewedImportOfferTests(unittest.TestCase):
         self.assertTrue(landed["bundleKey"])
         self.assertIn("Customs & Taxes", prepaid["recordLocator"])
         self.assertEqual(self.offer("FNIRSI HS-02A 6-tip kit"), [])
+
+    def test_exact_simplified_chinese_card_keeps_printing_condition_and_gallery_proof(self):
+        product = "Nykthos, Shrine to Nyx THS #223 Simplified Chinese"
+        price, freight, prepaid, landed = self.offer(product)
+        self.assertEqual((price["amount"], freight["amount"], landed["amount"]), ("29.99", "10.00", "39.99"))
+        self.assertEqual((landed["condition"], landed["bundleKey"], landed["postalCode"]), ("Near Mint", "mtg-CS-NF", "97201"))
+        self.assertEqual(prepaid["value"], "Included in the offer")
+        self.assertTrue(any(row["recordLocator"] == "Original listing · single gallery image" for row in landed["calculationInputs"]))
+        self.assertEqual(self.offer(product.replace("Simplified", "Traditional")), [])
+        self.assertEqual(self.offer({"name": product.replace("Simplified", "Traditional"), "mpn": landed["mpn"]}), [])
+        self.assertEqual(self.offer({"name": product, "bundleKey": "mtg-CT-NF"}), [])
+        self.assertEqual(self.offer({"name": product, "condition": "Lightly Played"}), [])
+        self.assertEqual(self.offer(product, when="2026-12-09T04:57:00+00:00"), [])
