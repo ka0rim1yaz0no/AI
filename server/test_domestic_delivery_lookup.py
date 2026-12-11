@@ -71,6 +71,21 @@ class DomesticDeliveryLookupTests(unittest.TestCase):
         self.assertEqual(rows[0]["seller"], "Seller 4")
         self.assertEqual(attempts[-1]["status"], "confirmed")
 
+    def test_trade_lane_rejects_book_bundle_before_opening_a_shipping_cart(self):
+        from tradelane_identity import book_bundle_mismatch
+
+        candidate = {**lead(),"product":{"variant":"The Empyrean Series Fourth Wing, Iron Flame and Onyx Storm"}}
+        with (patch("domestic_delivery_lookup.discover_sellers",return_value=([], [])),
+              patch("domestic_delivery_lookup.web_sellers",return_value=[lead()]),
+              patch("domestic_delivery_lookup.oregon_tax_rule",return_value=({}, {"sourceName":"Oregon"})),
+              patch("domestic_delivery_lookup.read_variant",return_value=(candidate, {"sourceName":"Book retailer"})),
+              patch("domestic_delivery_lookup.request_quote") as quote):
+            rows, attempts = discover_checkout("Fourth Wing",time.monotonic()+5,
+                                               reject_variant=lambda title: book_bundle_mismatch("Fourth Wing",title))
+        quote.assert_not_called()
+        self.assertEqual(rows,[])
+        self.assertIn("different product or edition",[attempt["status"] for attempt in attempts if "status" in attempt])
+
     def test_shop_results_require_exact_product_variant_and_canonical_merchant(self):
         result = {"id": f"gid://shopify/ProductVariant/{ID}", "url": lead()["listing"], "price": {"amount": 1340, "currency": "USD"},
                   "availability": {"available": True}, "seller": {"domain": "pencils.myshopify.com", "name": "Pencil Store"}}

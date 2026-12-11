@@ -9,7 +9,8 @@ from html import unescape
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from checkout_merchants import USER_AGENT, _page_text, _retry_delay, fetch_record
-from delivered_offers import DELIVERED, FREIGHT, PREPAID, cash, components
+from delivered_offers import (BUYER_EXCEPTION, DDP, PREPAID_AT_DOOR, SELLER_PAID, DELIVERED, FREIGHT, PREPAID,
+                              cash, components, current_offer, fresh, same_publisher)
 from delivery_scope import PORTLAND_ZIP
 from evidence_prices import catalog_phrase
 from marketplace_directory import record_restriction
@@ -22,6 +23,12 @@ STORE = "https://openelab.com"
 POLICY = STORE + "/pages/shipping-order"
 OREGON = "https://www.oregon.gov"
 TAX = OREGON + "/dor/programs/businesses/Pages/Sales-Tax.aspx"
+OREGON_GENERAL_TAX = re.compile(r"Oregon doesn['’]t have a general sales or use/transaction tax", re.I)
+STREET_SCOPE = "contiguous united states street address"
+SPECIAL_PURCHASE_TAX = re.compile(
+    r"\b(?:alcohol(?:ic)?|beer|wine|spirits|whisk[ey]+|vodka|liqueur|brandy|rum|gin|cigarettes?|tobacco|"
+    r"vapes?|vaping|nicotine|cannabis|marijuana|hemp|gasoline|diesel|fuel|automobiles?|vehicles?|motorcycles?|"
+    r"suvs?|e[- ]?bikes?|bicycles?|precious metals?|deposit|excise)\b", re.I)
 ELECTRONICS = re.compile(r"\b(?:soldering|robotics?|sensor|development board|dev board|microcontroller|"
                          r"oscilloscope|multimeter|electronics|lora|esp32|raspberry pi|iot|power supply|"
                          r"machine vision|lidar|camera module|display module|controller board|antenna)\b", re.I)
@@ -307,7 +314,7 @@ def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP,
         tax_robot = _shared_record(url,lambda: _robot(OREGON,deadline))
         url = TAX
         tax_text,tax_checked = _shared_record(url,lambda: (_page_text(fetch_record(TAX,deadline,robots=tax_robot))[1],now()))
-        if not re.search(r"Oregon doesn['’]t have a general sales or use/transaction tax",tax_text,re.I):
+        if not OREGON_GENERAL_TAX.search(tax_text):
             raise SourceError("The current Oregon general sales tax treatment could not be confirmed.")
         tax = {**common,"sourceName":"Oregon Department of Revenue","recordUrl":TAX,"recordLocator":"About sales tax in Oregon",
                "label":"Oregon general purchase sales tax","priceRole":"merchant-purchase-local-tax","amount":"0",
@@ -326,6 +333,8 @@ def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP,
                      "formula":f"{cash('USD',price)} goods + {cash('USD',freight)} delivery + USD 0.00 Oregon general sales tax",
                      "conditions":"One exact item from the China warehouse to Portland, Oregon 97201. Duties and clearance are included. Published-rate scenario subject to final checkout.",
                      "calculationInputs":operands}
+        from reviewed_offer_records import reviewed_postage_basis
+        delivered.update(reviewed_postage_basis(goods, boundary(stamp)))
         result["rows"].extend((tax,delivered))
         mark("opened","Confirmed the destination’s general sales tax treatment for this electronics order.")
     except (SourceError, OSError, ValueError, TypeError, AttributeError, ArithmeticError) as exc:
@@ -337,4 +346,115 @@ def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP,
                 _cooldown[origin]=max(_cooldown.get(origin,0),time.monotonic()+_retry_delay(exc.retry_after))
         result["reason"]=reason
         mark(status,reason)
+    return result
+
+
+def portland_ddp_inputs(receipt, subject, checked):
+    from evidence_prices import acceptable_model
+    from import_decision import calculated_amount, exact_amount, scope_matches
+    from resale_economics import exact_record
+
+    if (not isinstance(receipt, dict) or not checked or not isinstance(subject, dict)
+            or subject.get("kind") in {"photo category", "photo candidate"}
+            or receipt.get("priceRole") != DELIVERED or receipt.get("status") != "calculated"
+            or receipt.get("route") != "CN_US" or receipt.get("country") != "US" or receipt.get("shipsFromCountry") != "CN"
+            or receipt.get("postalCode") or receipt.get("importConflict") or receipt.get("currency") != "USD"
+            or type(receipt.get("quantity")) is not int or receipt["quantity"] != 1
+            or type(receipt.get("packQuantity")) is not int or receipt["packQuantity"] != 1
+            or not (receipt.get("sku") or receipt.get("variantId"))
+            or receipt.get("offerAvailability") != "reported-available" or not receipt.get("seller")
+            or receipt.get("taxTreatment") != "Seller-paid under the published DDP terms"
+            or not DDP.search(str(receipt.get("shippingTerms") or ""))
+            or STREET_SCOPE not in {str(receipt.get(key) or "").strip().casefold()
+                                    for key in ("destinationRegion", "destinationPostalScope")}
+            or not current_offer(receipt, checked) or not exact_amount(receipt, checked)
+            or not scope_matches(receipt, subject)):
+        return None
+    name, variant = subject.get("name"), receipt.get("variant")
+    if (not isinstance(name, str) or not isinstance(variant, str) or SPECIAL_PURCHASE_TAX.search(f"{name} {variant}")
+            or not acceptable_model(name, variant, published_brand=receipt.get("brand") or "",
+                                    published_codes=[receipt.get("sku") or "", receipt.get("mpn") or ""])):
+        return None
+
+    # bind_delivery orders the proved merchandise, freight and DDP operands first.
+    inputs = receipt.get("calculationInputs")
+    if not isinstance(inputs, list) or len(inputs) < 3 or not all(
+            isinstance(item, dict) and item.get("status") == "sourced" and exact_record(item) and fresh(item, checked)
+            for item in inputs):
+        return None
+    goods, shipping, customs = inputs[:3]
+    if (goods.get("recordUrl") != receipt.get("offerRecordUrl")
+            or shipping.get("recordUrl") != receipt.get("recordUrl")
+            or not all(same_publisher(item.get("recordUrl"), goods.get("recordUrl")) for item in inputs)
+            or not all(item.get("variant") == variant and type(item.get("quantity")) is int and item["quantity"] == 1
+                       and item.get("currency") == "USD" for item in (goods, shipping, customs))):
+        return None
+    declared = str(customs.get("conditions") or "")
+    if (customs.get("value") != "Included by seller" or not (SELLER_PAID.search(declared) or PREPAID_AT_DOOR.search(declared))
+            or BUYER_EXCEPTION.search(declared)):
+        return None
+    item_price, freight = calculated_amount(goods), calculated_amount(shipping)
+    if item_price is None or item_price <= 0 or freight is None or freight < 0 or item_price + freight != amount_key(receipt["amount"]):
+        return None
+    return goods, item_price, freight
+
+
+def complete_portland_ddp(receipt, subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP, as_of=None):
+    """Apply the Oregon purchase-tax record to an already validated, public one-unit DDP offer."""
+    result = {"rows":[], "attempts":[], "reason":""}
+    if direction != "CN_US" or type(quantity) is not int or quantity != 1 or postal_code != PORTLAND_ZIP:
+        return result
+    checked = boundary(as_of or now())
+    if not (inputs := portland_ddp_inputs(receipt, subject, checked)):
+        return result
+    goods, item_price, freight = inputs
+    quote_expiry = boundary(receipt["checkedAt"]) + timedelta(hours=12)
+    for field in ("expiresAt", "priceValidUntil", "validUntil", "validThrough"):
+        if value := receipt.get(field):
+            quote_expiry = min(quote_expiry, boundary(value, end=True))
+    if quote_expiry <= checked:
+        return result
+
+    deadline = time.monotonic() + 6
+    url = OREGON + "/robots.txt"
+    if time.monotonic() < _cooldown.get(OREGON,0):
+        result["reason"] = "Oregon requested a pause after rate limiting. The seller records are retained."
+        result["attempts"].append({"url":url, "sourceName":"Oregon Department of Revenue", "checkedAt":checked.isoformat(),
+                                   "status":"blocked", "reason":result["reason"]})
+        return result
+    status = "opened"
+    try:
+        robot = _shared_record(url, lambda: _robot(OREGON, deadline))
+        url = TAX
+        tax_text, tax_checked = _shared_record(url, lambda: (_page_text(fetch_record(TAX, deadline, robots=robot))[1], now()))
+        if not OREGON_GENERAL_TAX.search(tax_text):
+            raise SourceError("The current Oregon general sales tax treatment could not be confirmed.")
+        # Keep the earlier seller check intact. The DOR read has its own timestamp.
+        order_id = receipt.get("orderCostId") or f"portland-ddp:{goods['recordUrl']}"
+        tax = {"sourceName":"Oregon Department of Revenue", "seller":receipt["seller"], "recordUrl":TAX,
+               "recordLocator":"About sales tax in Oregon", "label":"Oregon general purchase sales tax",
+               "priceRole":"merchant-purchase-local-tax", "status":"sourced", "amount":"0", "value":"USD 0.00",
+               "unit":"USD per order", "checkedAt":tax_checked, "observationDate":tax_checked[:10],
+               "conditions":"One ordinary purchase delivered to a street address in Portland, Oregon 97201.",
+               "currency":"USD", "country":"US", "quantity":1, "variant":receipt["variant"], "orderCostId":order_id,
+               "postalCode":postal_code, "expiresAt":quote_expiry.isoformat()}
+        scoped = {**receipt, "recordUrl":goods["recordUrl"], "source":goods["recordUrl"], "recordLocator":goods["recordLocator"],
+                  "postalCode":postal_code, "destinationRegion":"Portland, Oregon", "orderCostId":order_id,
+                  "matchedSubject":subject["name"], "expiresAt":quote_expiry.isoformat(), "conditional":True,
+                  "label":"Published duty-paid landed cost to Portland 97201",
+                  "formula":f"{cash('USD',item_price)} goods + {cash('USD',freight)} delivery + USD 0.00 Oregon general sales tax",
+                  "conditions":"One exact item shipped from China to a Portland 97201 street address. The seller includes "
+                               "duties and customs fees. Published rates are subject to final checkout.",
+                  "calculationInputs":[*receipt["calculationInputs"], *components(tax)]}
+        result["rows"].extend((tax, scoped))
+        reason = "Confirmed Oregon general sales tax for the exact Portland shipment scope."
+    except (SourceError, OSError, ValueError, TypeError) as exc:
+        reason = clipped(exc,210)
+        status = "blocked" if isinstance(exc,SourceHTTPError) and exc.status in (401,403,429) else "unavailable"
+        if isinstance(exc,SourceHTTPError) and exc.status == 429:
+            with _cache_lock:
+                _cooldown[OREGON] = max(_cooldown.get(OREGON,0), time.monotonic() + _retry_delay(exc.retry_after))
+        result["reason"] = reason
+    result["attempts"].append({"url":url, "sourceName":"Oregon Department of Revenue", "checkedAt":checked.isoformat(),
+                               "status":status, "reason":reason})
     return result

@@ -2,6 +2,8 @@
 
 AI/SSISTLY uses public eBay category charts by default. The optional Browse integration reads precise eBay US fixed-price listing records. Its three figures are the seller’s asking price, shipping for one listing unit to ZIP 10001, and eBay’s estimated quantity sold when supplied. The API’s estimate has no published measurement window. Import freight requires a separate carrier quote for the actual shipment.
 
+TradeLane makes a separate one-unit request for Portland, Oregon 97201. It calculates landed cost only when the exact listing meets the destination, variant, stock and published duty-paid shipping requirements. It uses independently verified completed sales for resale analysis.
+
 ## Apply through eBay
 
 1. Sign in to the [eBay Developers Program](https://developer.ebay.com/) and [eBay Partner Network](https://partnernetwork.ebay.com/). Use the owner’s own eBay account.
@@ -17,6 +19,8 @@ Explain openly how you expect the app to benefit eBay and what you can measure i
 ## Verify an approved connection
 
 Store the approved production App ID and Cert ID as `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` in the server-side environment. Keep both out of source control and the browser. A configured `AISSISTLY_EBAY_BROWSE_TOKEN` takes precedence. The service loads its root-owned environment on restart. [Hostinger service configuration](README.md)
+
+On Hostinger, run `python3 /opt/aissistly/connect-ebay.py` once the helper has been transferred from this folder. Its hidden inputs accept the two production keys. A free Browse test runs before it updates the private environment and restarts the service. After accepting both values, wait for the health result before closing the terminal.
 
 Run the read-only audit against the hosted app. It creates isolated test chats, clears them after the jobs complete, and prints the exact record and field locator for each available figure.
 

@@ -56,16 +56,17 @@ def candidates(document):
             labels = [clipped(option.get("label"), 80) for option in options[:12] if isinstance(option, dict)] if isinstance(options, list) else []
             rows.append({"title": clipped(product["title"], 220), "optionLabels": labels, "origin": f"https://{parts.hostname}",
                          "listing": urlunsplit(("https", parts.hostname, parts.path.rstrip("/"), f"variant={gid[1]}", "")),
-                         "merchantDomain": vendor, "variantId": gid[1], "seller": clipped(seller.get("name"), 100) or parts.hostname})
+                         "merchantDomain": vendor, "variantId": gid[1], "seller": clipped(seller.get("name"), 100) or parts.hostname,
+                         "catalogPriceCents": price["amount"]})
     return rows
 
 
-def discover_sellers(name, deadline):
+def discover_sellers(name, deadline, *, merchant_country="US", limit=28):
     tool, method = "search_catalog", "tools/call"
     catalog = {"query": name, "context": {"address_country": "US", "currency": "USD"},
-               "filters": {"condition": ["new"], "available": True, "ships_from": [{"country": "US"}],
+               "filters": {"condition": ["new"], "available": True, "ships_from": [{"country": merchant_country}],
                            "ships_to": {"country": "US", "region": "OR", "postal_code": "97201"}},
-               "pagination": {"limit": 28}}
+               "pagination": {"limit": limit}}
     body = {"jsonrpc": "2.0", "id": 1, "method": method,
             "params": {"name": tool, "arguments": {"catalog": catalog},
                        "_meta": {"io.modelcontextprotocol/protocolVersion": VERSION,

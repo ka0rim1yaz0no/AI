@@ -7,6 +7,7 @@ import ImportDecision from './ImportDecision'
 import OfferComparison from './OfferComparison'
 import CompetitorAnalysis from './CompetitorAnalysis'
 import PlatformCoverage from './PlatformCoverage'
+import ProductSourcing from './ProductSourcing'
 
 function Inline({text}) {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part,i)=>{
@@ -424,6 +425,7 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
           {showComparisonFirst && comparison}
           {!focused && <ImportDecision report={turn.result} onScenario={onScenario && (scenario=>onScenario(turn,scenario))} busy={busy}/>}
           <ProductDataTable report={turn.result}/>
+          {!focused && <ProductSourcing report={turn.result}/>}
           {!showComparisonFirst && comparison}
           {!focused && <details className="product-data-details"><summary>Analysis details and source checks</summary>
             <SavedAnswer report={turn.result}/>

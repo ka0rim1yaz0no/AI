@@ -85,6 +85,72 @@ class ListingTests(unittest.TestCase):
         self.assertFalse(any(r.get("priceRole") for r in lane.figures(report)))
 
 
+class MerchantLocationTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}))
+        self.enterContext(patch.dict(pages._locations,{},clear=True))
+
+    @staticmethod
+    def offer(url):
+        return {"recordUrl":url,"recordLocator":"Variant offer","status":"sourced","priceRole":"merchant-retail-ask",
+                "checkedAt":STAMP,"country":"US","currency":"USD","value":"USD 27.00","brand":"TTArtisan"}
+
+    def test_same_seller_contact_applies_to_each_listing_and_dossier_copy(self):
+        direct = {**self.offer("https://www.linsoul.com/products/example?variant=123"),
+                  "priceRole":"shop-catalog-price-reference","useForCost":False}
+        offshore = {**self.offer("https://proengi.com/products/example"),"shipsFromCountry":"US"}
+        impersonator = self.offer("https://linsoul.com.unrelated.example/products/example")
+        brand_only = self.offer("https://example.org/products/ttartisan-lens")
+        report = {"checkedAt":STAMP,"sections":[{"items":[direct,offshore,impersonator,brand_only]}],
+                  "productEvidence":{"observations":[direct.copy()]}}
+        pages_html = {"www.linsoul.com":"<h3>Address</h3><p>Linsoul is based in Shenzhen, China.</p>",
+                      "proengi.com":"<h2>Company Address</h2><p>Kung Um Road<br>Tai Tong, Yuen Long<br>Hong Kong SAR</p>"}
+        def fetch(url, _deadline, **_options):
+            return "User-agent: *" if url.endswith("/robots.txt") else pages_html[pages.urlsplit(url).hostname]
+        with patch.object(pages,"fetch_record",side_effect=fetch) as reader, patch.object(pages,"now",return_value=STAMP):
+            pages.enrich(report,{"query":"Product by model","direction":"CN_US"})
+            pages.enrich(report,{"query":"Same product","direction":"CN_US"})
+        self.assertEqual(reader.call_count,4)
+        self.assertEqual(direct["merchantLocation"],report["productEvidence"]["observations"][0]["merchantLocation"])
+        self.assertEqual(direct["merchantLocation"]["label"],"Shenzhen, China")
+        self.assertEqual(direct["merchantLocation"]["checkedAt"],STAMP)
+        self.assertIn("Address",direct["merchantLocation"]["recordLocator"])
+        self.assertEqual(offshore["merchantLocation"]["country"],"HK")
+        self.assertEqual(offshore["shipsFromCountry"],"US")
+        self.assertNotIn("shipsFromCountry",direct)
+        self.assertFalse(direct["useForCost"])
+        self.assertNotIn("merchantLocation",brand_only)
+        self.assertNotIn("merchantLocation",impersonator)
+        self.assertCountEqual([row["url"] for row in report["sources"]],[direct["merchantLocation"]["recordUrl"],offshore["merchantLocation"]["recordUrl"]])
+
+    def test_only_contact_address_can_locate_official_direct_store(self):
+        offer = self.offer("https://ttartisan.store/products/example")
+        report = {"checkedAt":STAMP,"sections":[{"items":[offer]}]}
+        no_address = "<nav>Hong Kong SAR China Shenzhen</nav><p>Ships from Shenzhen, China or the US.</p>"
+        contact = "<th>Address：</th><td>129, building 7, Longgang District, Shenzhen, China</td>"
+        with patch.object(pages,"fetch_record",side_effect=["User-agent: *",no_address]):
+            pages.merchant_locations(report)
+        self.assertNotIn("merchantLocation",offer)
+        self.assertEqual(report["costSourceChecks"][0]["status"],"opened-no-match")
+        with patch.dict(pages._locations,{},clear=True), patch.object(pages,"fetch_record",side_effect=[pages.SourceHTTPError(404),contact]):
+            pages.merchant_locations(report)
+        self.assertEqual(offer["merchantLocation"]["recordUrl"],"https://ttartisan.com/?contact/=")
+        self.assertEqual(offer["merchantLocation"]["country"],"CN")
+        self.assertNotIn("shipsFromCountry",offer)
+
+    def test_offline_or_blocked_contact_leaves_offer_price_intact(self):
+        offer = self.offer("https://shenzhenaudio.com/products/example")
+        report = {"checkedAt":STAMP,"sections":[{"items":[offer]}]}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"1"}), patch.object(pages,"fetch_record") as reader:
+            pages.merchant_locations(report)
+        reader.assert_not_called()
+        with patch.object(pages,"fetch_record",side_effect=pages.SourceHTTPError(403)):
+            pages.merchant_locations(report)
+        self.assertEqual(report["costSourceChecks"][0]["httpStatus"],403)
+        self.assertEqual(offer["value"],"USD 27.00")
+        self.assertNotIn("merchantLocation",offer)
+
+
 class MarketDayTests(unittest.TestCase):
     def test_source_checks_describe_chart_scope_and_preserve_native_failures(self):
         report = chart_report()

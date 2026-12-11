@@ -147,6 +147,22 @@ def known_reviewed_import_product(name):
     return any(exact_match({"name": name}, record, match_code=not record.get("bundleKey")) for record in REVIEWED)
 
 
+def reviewed_postage_basis(offer, as_of):
+    """Reuse recent package benchmarks for a reopened identical seller variant."""
+    for record in REVIEWED:
+        if not all(offer.get(key) and offer[key] == record.get(key) for key in ("recordUrl", "sku", "seller")):
+            continue
+        for row in record["rows"]:
+            evidence = row.get("postageScenarioEvidence") or []
+            if row.get("postageScenarioWeightLb") and evidence and all(
+                (checked := boundary(source.get("checkedAt"))) and timedelta(0) <= as_of - checked < timedelta(days=90)
+                for source in evidence
+            ):
+                return {"postageScenarioWeightLb":row["postageScenarioWeightLb"],
+                        "postageScenarioEvidence":deepcopy(evidence)}
+    return {}
+
+
 def reviewed_import_offers(subject, direction, *, as_of=None, order_text=""):
     result = {"rows": [], "attempts": []}
     clock = boundary(as_of or now())

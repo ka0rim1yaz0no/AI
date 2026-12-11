@@ -1,16 +1,129 @@
-"""Project the requested listing and explicitly dated chart evidence into TradeLane."""
+"""Project listing, merchant contact and explicitly dated chart evidence into TradeLane."""
 from concurrent.futures import wait
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
+import os
 import re
+from threading import BoundedSemaphore, Lock
 import time
 from urllib.parse import unquote, urldefrag, urlsplit
 
 import conversation
 import trend_roundup as trends
+from checkout_merchants import _page_text, fetch_record
+from delivered_offers import fresh
 from site_analysis import current_view, display_terms
-from site_crawl import path_kind
+from site_crawl import Robots, path_kind
 from site_products import boundary
+from sources import SourceError, SourceHTTPError, in_parallel, now
+
+
+# Each entry describes a public statement the seller must still publish when checked.
+# The TTArtisan manufacturer's contact page also lists its direct official store.
+MERCHANT_CONTACTS = {
+    "linsoul.com": ("Linsoul", "https://www.linsoul.com/pages/help", "Shenzhen, China", "CN", "Address",
+                    r"\bLinsoul\s+is\s+based\s+in\s+Shenzhen\s*,\s*China\b"),
+    "shenzhenaudio.com": ("ShenzhenAudio", "https://shenzhenaudio.com/pages/contact-us", "Shenzhen, China", "CN", "Address",
+                         r"\bAddress\s*[:：]?\s*.{0,220}?\bShenzhen\s*,\s*Guangdong\s*[,，]?\s*China\b"),
+    "proengi.com": ("PROENGI", "https://proengi.com/pages/contact-us", "Yuen Long, Hong Kong SAR", "HK", "Company Address",
+                    r"\bCompany Address\s*[:：]?\s*.{0,220}?\bYuen Long\s*[,，]?\s*Hong Kong SAR\b"),
+    "ttartisan.com": ("TTArtisan", "https://ttartisan.com/?contact/=", "Shenzhen, China", "CN", "Address",
+                     r"\bAddress\s*[:：]\s*.{0,220}?\bShenzhen\s*,\s*China\b"),
+}
+DIRECT_STORE_DOMAINS = {
+    "ttartisan.store":"ttartisan.com", "ttartisan.myshopify.com":"ttartisan.com",
+    "en.ttartisan.com":"ttartisan.com", "cn.ttartisan.com":"ttartisan.com",
+}
+LOCATION_PRICE_ROLES = {"merchant-retail-ask", "china-seller-ask", "china-price-reference", "us-source-retail-ask",
+                        "shop-catalog-price-reference"}
+_locations = {}
+_location_lock = Lock()
+_location_slots = BoundedSemaphore(4)
+
+
+def merchant_domain(row):
+    """Match the verified listing's host, never the product brand or buyer market."""
+    try:
+        listing = urlsplit(row.get("recordUrl") or "")
+        if listing.scheme != "https" or listing.username or listing.password or listing.port not in (None,443):
+            return None
+        host = (listing.hostname or "").removeprefix("www.")
+    except ValueError:
+        return None
+    return DIRECT_STORE_DOMAINS.get(host,host)
+
+
+def merchant_contact(domain, deadline):
+    """Confirm the named merchant's address without using it as warehouse evidence."""
+    seller, url, location, country, locator, proof = MERCHANT_CONTACTS[domain]
+    with _location_lock:
+        if (saved := _locations.get(domain)) and time.monotonic() < saved[0]:
+            return saved[1:]
+    if not _location_slots.acquire(blocking=False):
+        return None, None
+    result, attempt = None, None
+    try:
+        origin = "https://" + urlsplit(url).netloc
+        try:
+            policy = fetch_record(origin + "/robots.txt",deadline)
+        except SourceHTTPError as error:
+            if error.status not in (404,410):
+                raise
+            policy = ""
+        if re.search(r"<!doctype\s+html|<html[\s>]",policy[:400],re.I):
+            raise SourceError("The merchant did not return a public crawl policy.")
+        _, page = _page_text(fetch_record(url, deadline, robots=Robots(policy)))
+        if re.search(proof,page,re.I):
+            result = {"label":location,"country":country,"recordUrl":url,"checkedAt":now(),
+                      "recordLocator":f"Contact page · {locator} · {location}","sourceName":seller}
+        else:
+            attempt = {"status":"opened-no-match","reason":"The merchant did not publish the expected company contact location."}
+    except SourceError as error:
+        attempt = {"status":"unavailable","reason":str(error)}
+        if isinstance(error, SourceHTTPError):
+            attempt["httpStatus"] = error.status
+    finally:
+        _location_slots.release()
+    if attempt:
+        attempt.update(sourceName=seller + " · company contact",url=url,checkedAt=now())
+    with _location_lock:
+        _locations[domain] = (time.monotonic() + (3*3600 if result else 5*60), result, attempt)
+    return result, attempt
+
+
+def merchant_locations(report):
+    if os.getenv("AISSISTLY_OFFLINE", "").lower() in {"1","true","yes"} or not (checked := boundary(report.get("checkedAt"))):
+        return
+    groups = [section.get("items") or [] for section in report.get("sections", [])]
+    for dossier in (report.get("productEvidence"), (report.get("investmentContext") or {}).get("dossier")):
+        if dossier:
+            groups.extend(dossier.get(key) or [] for key in ("observations","facts"))
+    offers = {}
+    for group in groups:
+        for row in group:
+            if (not isinstance(row,dict) or row.get("priceRole") not in LOCATION_PRICE_ROLES or row.get("status") != "sourced"
+                    or not row.get("recordLocator") or not fresh(row,checked)):
+                continue
+            if (domain := merchant_domain(row)) in MERCHANT_CONTACTS:
+                offers.setdefault(domain,[]).append(row)
+    if not offers:
+        return
+    deadline = time.monotonic() + 4
+    calls = [(domain, merchant_contact, (domain,deadline)) for domain in offers]
+    for domain, pair, _ in in_parallel(calls,workers=len(calls)):
+        location, attempt = pair or (None,None)
+        if attempt:
+            report.setdefault("costSourceChecks",[]).append(attempt)
+        for row in offers[domain]:
+            if location:
+                row["merchantLocation"] = location.copy()
+            else:
+                row.pop("merchantLocation",None)
+        if location:
+            sources = report.setdefault("sources",[])
+            if not any(source.get("url") == location["recordUrl"] for source in sources):
+                sources.append({"url":location["recordUrl"],"title":location["sourceName"] + " · company contact",
+                                "evidenceRole":"record","recordLocator":location["recordLocator"],"checkedAt":location["checkedAt"]})
 
 
 def same_page(left, right):
@@ -187,3 +300,4 @@ def enrich(report, payload):
         direct_listing(report,payload)
     elif report.get("trendRoundup"):
         fallback_charts(report,payload)
+    merchant_locations(report)

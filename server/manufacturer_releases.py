@@ -14,6 +14,9 @@ from sources import Page, SourceError, discover, now, products, read_public
 
 
 CN=timezone(timedelta(hours=8))
+RECENT_LAUNCH_DAYS = 14
+DAY_WINDOW = re.compile(r"\b(?:within (?:the )?(?:(?:last|past) )?|(?:last|past) )(\d{1,3}) days\b|(?:过去|最近)\s*(\d{1,3})\s*天", re.I)
+TWO_WEEKS = re.compile(r"\b(?:within (?:the )?(?:(?:last|past) )?|(?:last|past) )(?:two|2) weeks\b|(?:过去|最近|近)(?:两|二|2)周", re.I)
 PUBLISHERS={
     "Apple":{"China":"https://www.apple.com.cn/newsroom/rss-feed.rss","USA":"https://www.apple.com/newsroom/rss-feed.rss"},
     "UGREEN":{"both":"https://www.ugreen.com/blogs/news.atom"},
@@ -181,20 +184,30 @@ def term_ok(term, model, text):
     return True
 
 
-def scope_for(country,question,as_of=None):
+def scope_for(country,question,as_of=None,*,default_days=1):
     market=request_market(question,country)
     today=local_day(market,as_of)
     historical=re.search(r"(?:\bas of\b|\bon\b|在|截至)\s*(20\d{2}-\d{2}-\d{2})",question,re.I)
-    period=re.search(r"\b(?:last|past) (\d{1,3}) days\b|(?:过去|最近)\s*(\d{1,3})\s*天",question,re.I)
+    period=DAY_WINDOW.search(question)
+    fortnight=TWO_WEEKS.search(question)
     end=today
     if historical:
         try:end=date.fromisoformat(historical[1])
         except ValueError:pass
-    days=min(366,max(1,int(period[1] or period[2]))) if period else 1
-    if not historical and not period:
-        if re.search(r"\bthis week\b|本周|这周",question,re.I):days=today.weekday()+1
+    if period:
+        days=min(366,max(1,int(period[1] or period[2])))
+    elif fortnight:
+        days=RECENT_LAUNCH_DAYS
+    else:
+        days=1 if historical else default_days
+    if not historical and not period and not fortnight:
+        if re.search(r"\btoday\b|今天|今日",question,re.I):days=1
+        elif re.search(r"\bthis week\b|本周|这周",question,re.I):days=today.weekday()+1
         elif re.search(r"\b(?:past|last) seven days\b|\bpast week\b|近一周|过去一周",question,re.I):days=7
         elif re.search(r"\blast week\b|上周",question,re.I):end=today-timedelta(days=today.weekday()+1);days=7
+    if period or fortnight:
+        # Duration words are scope, never part of the requested category or model.
+        question=DAY_WINDOW.sub(" ",TWO_WEEKS.sub(" ",question))
     names=publishers(question,market)
     exact=[m for brand in names for m in models(question,brand)]
     cat=next((s for p,s in (
@@ -209,9 +222,12 @@ def scope_for(country,question,as_of=None):
         if m and not re.match(r"^(?:in|from|as of|today|on)\b",m[1].strip(),re.I) and not re.fullmatch(r"(?:(?:new|product|model|item|commercial) )*(?:product|model|item|release|launch)(?:es|s)?",m[1].strip(),re.I):cat=m[1].strip()
     if not cat and not exact:
         cleaned=re.sub(r"https?://\S+|20\d{2}-\d\d-\d\d|\b(?:what|which|what's|is|are|the|has|have|been|was|were|any|me|show|give|latest|most|recent|newest|new|products?|models?|items?|released?|launched?|launches|releases|today|available|in|from|as of|on|during|for|past|last|days?|mainland|China|Chinese|United States|USA?|manufacturers?|supplier|\d+)\b|今天|今日|中国大陆|中国|国内|什么|有哪些|哪些|新品|刚上市|上市|发布|发售|新款|最新|产品|的|在", " ",question,flags=re.I)
-        residue=" ".join(w for w in re.findall(r"[\w\u3400-\u9fff-]{2,}",cleaned) if w.lower() not in {"physical","launch","their","anywhere","does","brand","brands","most","recent","it","and"})[:75]
+        residue=" ".join(w for w in re.findall(r"[\w\u3400-\u9fff-]{2,}",cleaned) if w.lower() not in {
+            "physical","launch","their","anywhere","does","brand","brands","most","recent","it","and","of","please",
+            "can","could","you","find","verify","verified","check","look","search","scan","research","actual"})[:75]
         cat=residue or None
-    many=list_request(question)
+    many=list_request(question) or (default_days==RECENT_LAUNCH_DAYS and bool(re.search(
+        r"\b(?:newest|latest|recent|newly released) (?:physical |consumer )?(?:products|items|models|releases)\b",question,re.I)))
     if many and not family and not exact and cat:
         generic=re.sub(r"\b(?:please|can|could|you|list|show|give|me|find|physical|the|a|an|of|and|all|any|few|some|newly|recently|several|across|different|multiple|categories|category|consumer|number|top|one|two|three|four|five|six|ten|up to|which|what|new|newest|launch|launches|product|products|items|things|releases|were|that|this|week)\b|\d+|列出|举例|商品|各类|不同类别|几款|多个|一些|最近"," ",cat,flags=re.I)
         if not re.search(r"[a-zA-Z\u3400-\u9fff]",generic):cat=None
@@ -515,7 +531,7 @@ def issuer_hosts(brand,attempts,deadline):
         return set()
 
 
-def issuer_catalog_row(body,url,brand,model,market,day):
+def issuer_catalog_row(body,url,brand,model,market,day,*,start_day=None):
     """A matching issuer-owned SKU requires both a release date and market-scoped on-sale date."""
     page=Page();page.feed(body)
     records=[]
@@ -528,8 +544,14 @@ def issuer_catalog_row(body,url,brand,model,market,day):
         if lower(model) not in map(lower,ids):continue
         product_url=p.get("url") or p.get("@id")
         if not isinstance(product_url,str) or urljoin(url,product_url).split("#")[0].rstrip("/")!=url.rstrip("/"):continue
-        if p.get("releaseDate") and p["releaseDate"]!=day:return None
-        if p.get("releaseDate")!=day or not isinstance(p.get("name"),str) or not p["name"].strip():continue
+        release_day=p.get("releaseDate")
+        if not release_day:continue
+        try:
+            valid_day=date.fromisoformat(release_day).isoformat()
+        except (ValueError,TypeError):
+            return None
+        if valid_day!=release_day or not (start_day or day)<=release_day<=day:return None
+        if not isinstance(p.get("name"),str) or not p["name"].strip():continue
         offers=p.get("offers") or []
         valid=[]
         for index,o in enumerate(offers if isinstance(offers,list) else [offers]):
@@ -539,18 +561,18 @@ def issuer_catalog_row(body,url,brand,model,market,day):
             if not isinstance(region,str) or lower(region) not in countries:continue
             if any(isinstance(o.get(k),str) and lower(o[k]) not in map(lower,ids) for k in ("sku","mpn","gtin13")):continue
             valid.append((index,o))
-        if not valid or any(o.get("availabilityStarts")!=day or str(o.get("availability","")).rsplit("/",1)[-1]!="InStock" or
+        if not valid or any(o.get("availabilityStarts")!=release_day or str(o.get("availability","")).rsplit("/",1)[-1]!="InStock" or
                             o.get("availabilityEnds") and str(o["availabilityEnds"])[:10]<day for _,o in valid):continue
         name=p["name"][:220]
         locator=f"Product {model} · releaseDate · offers[{valid[0][0]}].availabilityStarts, eligibleRegion and availability"
-        statement=f"{brand} {name} ({model}) · official product release and {market} sale start {day}."
+        statement=f"{brand} {name} ({model}) · official product release and {market} sale start {release_day}."
         records.append({"label":"Manufacturer catalog release","value":name,"variant":model,"source":url,"recordUrl":url,"country":market,
-            "effectiveDate":day,"releaseDate":day,"publicationDate":None,"checkedAt":now(),"recordLocator":locator,"status":"sourced",
+            "effectiveDate":release_day,"releaseDate":release_day,"publicationDate":None,"checkedAt":now(),"recordLocator":locator,"status":"sourced",
             "excerpt":statement,"launchExcerpt":statement,"conditions":"Exact issuer catalog identity and region-specific purchase availability start."})
     return records[0] if len(records)==1 else None
 
 
-def catalog_candidate(candidate,market,day,attempts):
+def catalog_candidate(candidate,market,day,attempts,*,start_day=None):
     brand=str(candidate.get("brand") or "").strip()
     model=str(candidate.get("model") or "").strip()
     if not (re.fullmatch(r"[\w .&'-]{2,55}",brand) and re.fullmatch(r"[\w.-]{3,40}",model) and
@@ -577,14 +599,14 @@ def catalog_candidate(candidate,market,day,attempts):
         try:
             url,body=read_public(u,guard=guard,limit=1600000,until=deadline)
             attempts.append({"publisher":brand,"url":url,"status":"opened","reason":"Opened the issuer catalog candidate for "+model+"."})
-            match=issuer_catalog_row(body,url,brand,model,market,day)
+            match=issuer_catalog_row(body,url,brand,model,market,day,start_day=start_day)
             if match:return match
         except (OSError,SourceError,ValueError,http.client.HTTPException):
             attempts.append({"publisher":brand,"url":u,"status":"unavailable"})
     return None
 
 
-def verify_listing_launches(candidates,market="USA",as_of=None,attempts=None,zone=None):
+def verify_listing_launches(candidates,market="USA",as_of=None,attempts=None,zone=None,*,start_day=None):
     """Return (original candidate index, verified manufacturer row) pairs; share source reads."""
     if market not in ("USA","China"):return []
     zone=zone or ("America/Los_Angeles" if market=="USA" else "Asia/Shanghai")
@@ -611,7 +633,8 @@ def verify_listing_launches(candidates,market="USA",as_of=None,attempts=None,zon
     verified=[]
     for brand,items in by_brand.items():
         scope=scope_for(market,brand,day)
-        scope.update(timezone=zone,exactModels=[m for _,m in items],manufacturers=[brand])
+        scope.update(timezone=zone,exactModels=[m for _,m in items],manufacturers=[brand],
+                     **({"from":start_day,"todayOnly":start_day==day.isoformat()} if start_day else {}))
         rows,trail=lookup(scope)
         if attempts is not None:attempts.extend(trail)
         for index,model in items:
@@ -619,7 +642,7 @@ def verify_listing_launches(candidates,market="USA",as_of=None,attempts=None,zon
             if row:verified.append((index,row))
     for index,item in other[:1]:
         trail=attempts if attempts is not None else []
-        try:matched=catalog_candidate(item,market,day.isoformat(),trail)
+        try:matched=catalog_candidate(item,market,day.isoformat(),trail,**({"start_day":start_day} if start_day else {}))
         except (ValueError,OSError,SourceError,http.client.HTTPException):matched=None
         if matched:verified.append((index,matched))
     return verified

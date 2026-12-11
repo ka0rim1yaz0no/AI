@@ -8,6 +8,10 @@ const checkLabels = {
   confirmed: 'Record opened', opened: 'Record opened', 'opened-no-match': 'No matching offer', blocked: 'Access blocked',
   unavailable: 'Unavailable', 'link-only': 'Direct check', 'discovery-only': 'Search leads',
 }
+const deliveryCheckLabels = {
+  ...checkLabels, 'requires-approved-api': 'Requires approved API', 'rate limited': 'Rate limited',
+  'publisher error': 'Publisher error', 'not found': 'Record unavailable',
+}
 const whenChecked = new Intl.DateTimeFormat('en', {dateStyle: 'medium', timeStyle: 'short'})
 
 function checkDate(value) {
@@ -15,10 +19,10 @@ function checkDate(value) {
   return Number.isFinite(time) ? whenChecked.format(time) : ''
 }
 
-function checkedSources(attempts) {
+function checkedSources(attempts, labels) {
   const sources = new Map()
   for (const attempt of attempts) {
-    if (!attempt?.sourceName || !checkLabels[attempt.status]) continue
+    if (!attempt?.sourceName || !labels[attempt.status]) continue
     const key = JSON.stringify([attempt.sourceName, attempt.url, attempt.status, attempt.reason])
     if (!sources.has(key) || Date.parse(attempt.checkedAt) > Date.parse(sources.get(key).checkedAt)) sources.set(key, attempt)
   }
@@ -41,10 +45,14 @@ function OrderFigure({item, empty, rank}) {
   </>
 }
 
-function OfferRows({offer}) {
+function OfferRows({offer, showTax, emphasizeDelivery}) {
   const [showEvidence, setShowEvidence] = useState(false)
   const evidenceId = useId()
   const checked = checkDate(offer.checkedAt)
+  const landed = offer.landedRecord
+  const taxes = new Set(landed?.calculationInputs?.filter(item=>item.status==='sourced' &&
+    /\b(?:import duties|import duty|sales tax|local tax|VAT|GST)\b/i.test(item.label || '') && item.value)
+    .map(item=>`${item.label} · ${item.value}`))
   const listing = {status:'sourced', kind:'record', label:'Seller’s item price', value:offer.price, sourceName:offer.marketplace,
     recordUrl:offer.recordUrl, recordLocator:offer.recordLocator, country:offer.country, variant:offer.variant, condition:offer.condition,
     packSize:offer.packQuantity, currency:offer.currency, checkedAt:offer.checkedAt, observationDate:offer.observationDate,
@@ -64,15 +72,18 @@ function OfferRows({offer}) {
       <td role="cell">
         <span className="competitor-mobile-label" aria-hidden="true">Item price</span>
         <strong className="competitor-amount">{offer.price}</strong>
-        {offer.itemPriceRank === 1 && <span className="competitor-rank">Lowest item price</span>}
+        {offer.itemPriceRank === 1 && !emphasizeDelivery && <span className="competitor-rank">Lowest item price</span>}
         <small>{offer.packQuantity ? `${offer.packQuantity} ${offer.packQuantity === 1 ? 'unit' : 'units'} per offer` : 'Pack size unpublished'}</small>
         {offer.couponConditions && <small>{offer.couponConditions}</small>}
         {offer.appliedDiscount && <small>{offer.appliedDiscount}</small>}
       </td>
       <td role="cell">
-        <span className="competitor-mobile-label" aria-hidden="true">Shipping</span>
+        <span className="competitor-mobile-label" aria-hidden="true">{showTax ? 'Shipping & tax' : 'Shipping'}</span>
         {offer.shipping ? <strong className="competitor-amount">{offer.shipping}</strong> : <small>{offer.shippingTerms || 'Rate unpublished'}</small>}
         {offer.shippingDestination && <small>{offer.shippingDestination}</small>}
+        {showTax && (taxes.size > 0
+          ? Array.from(taxes,value=><small key={value}>{value}</small>)
+          : <small>{landed?.salesTax ? `Sales tax ${landed.salesTax}` : landed?.taxTreatment || 'Tax unconfirmed'}</small>)}
       </td>
       <td role="cell"><span className="competitor-mobile-label" aria-hidden="true">Delivered cost</span>
         <OrderFigure item={offer.landedRecord} empty="Total unconfirmed" rank={offer.deliveredPriceRank}/>
@@ -97,9 +108,10 @@ function OfferRows({offer}) {
   </>
 }
 
-function ComparisonGroup({group}) {
+function ComparisonGroup({group, showTax}) {
   const scope = [group.market, group.currency, group.condition, group.packQuantity && `${group.packQuantity} per offer`].filter(Boolean)
   const alternate = group.offers.every(offer=>offer.alternativeBundle)
+  const emphasizeDelivery = showTax && group.offers.some(offer=>offer.deliveredPriceRank===1)
   return <tbody role="rowgroup">
     <tr role="row" className="competitor-scope">
       <th role="rowheader" scope="rowgroup" colSpan={5}>
@@ -110,39 +122,45 @@ function ComparisonGroup({group}) {
           {group.deliveredPriceSpread && <span>Delivered price spread <b>{group.deliveredPriceSpread}</b></span>}
         </div>}
         {group.offers.length > 1 && group.comparison && <div className="competitor-scope-note">{group.comparison}</div>}
-        {group.offers.length > 1 && group.deliveryComparison && <div className="competitor-scope-note">{group.deliveryComparison}</div>}
+        {(showTax || group.offers.length > 1) && group.deliveryComparison && <div className="competitor-scope-note">{group.deliveryComparison}</div>}
       </th>
     </tr>
-    {group.offers.map(offer=><OfferRows key={JSON.stringify([offer.recordUrl, offer.recordLocator, offer.seller])} offer={offer}/>)}
+    {group.offers.map(offer=><OfferRows key={JSON.stringify([offer.recordUrl, offer.recordLocator, offer.seller])}
+      offer={offer} showTax={showTax} emphasizeDelivery={emphasizeDelivery}/>)}
   </tbody>
 }
 
-export default function CompetitorAnalysis({analysis, product, attempts = [], expanded = false, onRecheck, busy}) {
-  const [filter, setFilter] = useState('all')
+export default function CompetitorAnalysis({analysis, product, attempts = [], expanded = false, inline = false, onRecheck, busy}) {
+  const [filter, setFilter] = useState(null)
+  const headingId = useId()
   if (!analysis && !product) return null
   const groups = analysis?.currencyGroups || []
   const conflicts = analysis?.conflicts || []
-  const sources = checkedSources(attempts)
+  const labels = inline ? deliveryCheckLabels : checkLabels
+  const sources = checkedSources(attempts, labels)
   const offers = groups.flatMap(group=>group.offers)
   const sellerCount = analysis?.sellerCount ?? new Set(offers.map(offer=>offer.seller)).size
   const rankable = groups.filter(group=>group.bestOffer || group.bestDeliveredOffer || group.offers.some(offer=>offer.itemPriceRank))
   const alternatives = groups.filter(group=>group.offers.every(offer=>offer.alternativeBundle))
-  const filters = [{id:'all', label:'All offers', groups}, ...(rankable.length && rankable.length !== groups.length ?
+  const matching = groups.filter(group=>!alternatives.includes(group))
+  const scopedFilters = inline && alternatives.length>0 && matching.length>0
+  const filters = scopedFilters ? [{id:'matching',label:'Matching offers',groups:matching},{id:'alternate',label:'Other variants',groups:alternatives}]
+    : [{id:'all', label:'All offers', groups}, ...(rankable.length && rankable.length !== groups.length ?
     [{id:'ranked', label:'Comparable sellers', groups:rankable}] : []), ...(alternatives.length && alternatives.length !== groups.length ?
     [{id:'alternate', label:'Other variants', groups:alternatives}] : [])]
   const active = filters.find(option=>option.id===filter) || filters[0]
   const checked = checkDate(analysis?.asOf)
-  const coverage = !analysis ? 'No comparison saved' : sellerCount ?
+  const coverage = !analysis && !inline ? 'No comparison saved' : sellerCount ?
     `${sellerCount} verified ${sellerCount === 1 ? 'seller' : 'sellers'} · ${offers.length} ${offers.length === 1 ? 'offer' : 'offers'}` :
     'No verified offers'
-  return <details className="competitor-panel" open={expanded || undefined}>
-    <summary><Store size={18} aria-hidden="true"/><span>Competitor analysis</span>
-      <small>{coverage}</small>
-      <ChevronDown size={16} className="competitor-chevron" aria-hidden="true"/>
-    </summary>
-    <div className="competitor-body">
+  const summary = inline && offers.some(offer=>offer.deliveredPriceRank===1)
+    ? 'Delivered-price rankings compare the same variant, quantity and destination.'
+    : analysis?.summary || (inline
+    ? 'No current seller offer matched this product. A delivered-price ranking needs quotes from two sellers for the same variant and destination.'
+    : 'This report has no saved seller comparison.')
+  const body = <div className="competitor-body">
       <div className="competitor-brief">
-        <div><p>{analysis?.summary || 'This report has no saved seller comparison.'}</p>{checked && <small>Research checked {checked}</small>}</div>
+        <div><p>{summary}</p>{checked && <small>Research checked {checked}</small>}</div>
         {onRecheck && <button type="button" className="chat-action" disabled={busy} onClick={onRecheck}>Recheck sellers</button>}
       </div>
       {filters.length > 1 && <div className="competitor-filters" role="group" aria-label="Filter competitor offers">
@@ -151,9 +169,9 @@ export default function CompetitorAnalysis({analysis, product, attempts = [], ex
       </div>}
       {active.groups.length > 0 && <table className="product-data competitor-table" role="table" aria-label="Competitor offers">
         <thead role="rowgroup"><tr role="row">
-          {['Seller','Item price','Shipping','Delivered cost','Projected net'].map(label=><th role="columnheader" scope="col" key={label}>{label}</th>)}
+          {['Seller','Item price',inline ? 'Shipping & tax' : 'Shipping','Delivered cost','Projected net'].map(label=><th role="columnheader" scope="col" key={label}>{label}</th>)}
         </tr></thead>
-        {active.groups.map((group,index)=><ComparisonGroup key={JSON.stringify([group.market, group.currency, group.variant, group.condition, group.packQuantity, index])} group={group}/>)}
+        {active.groups.map((group,index)=><ComparisonGroup key={JSON.stringify([group.market, group.currency, group.variant, group.condition, group.packQuantity, index])} group={group} showTax={inline}/>)}
       </table>}
       {conflicts.length > 0 && <details className="competitor-audit"><summary>Conflicting listing prices ({conflicts.length})</summary><ul>
         {conflicts.map(offer=><li key={`${offer.recordUrl}-${offer.recordLocator}`}>
@@ -162,11 +180,21 @@ export default function CompetitorAnalysis({analysis, product, attempts = [], ex
       </ul></details>}
       {sources.length > 0 && <details className="competitor-audit"><summary>Source checks ({sources.length})</summary><ul>
         {sources.map(attempt=><li key={JSON.stringify([attempt.sourceName, attempt.url, attempt.status, attempt.reason])}>
-          <SourceLink url={attempt.url}>{attempt.sourceName}</SourceLink><strong>{checkLabels[attempt.status]}</strong>
+          <SourceLink url={attempt.url}>{attempt.sourceName}</SourceLink><strong>{labels[attempt.status]}</strong>
           {attempt.reason && <small>{attempt.reason}</small>}
           {checkDate(attempt.checkedAt) && <small>Checked {checkDate(attempt.checkedAt)}</small>}
         </li>)}
       </ul></details>}
-    </div>
+  </div>
+  if (inline) return <section className="competitor-panel competitor-inline" aria-labelledby={headingId}>
+    <header><h3 id={headingId}><Store size={18} aria-hidden="true"/>Competitor analysis</h3><small>{coverage}</small></header>
+    {body}
+  </section>
+  return <details className="competitor-panel" open={expanded || undefined}>
+    <summary><Store size={18} aria-hidden="true"/><span>Competitor analysis</span>
+      <small>{coverage}</small>
+      <ChevronDown size={16} className="competitor-chevron" aria-hidden="true"/>
+    </summary>
+    {body}
   </details>
 }

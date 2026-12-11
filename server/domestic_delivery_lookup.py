@@ -221,7 +221,7 @@ def web_sellers(name):
     return rows
 
 
-def discover_checkout(name, deadline):
+def discover_checkout(name, deadline, *, reject_variant=None):
     attempts, rows = [], []
     source = {"sourceName": "Shop catalog", "url": GUIDE, "checkedAt": now()}
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -245,6 +245,10 @@ def discover_checkout(name, deadline):
         if not leads or time.monotonic() >= deadline:
             return rows, attempts
         for candidate, attempt in pool.map(lambda lead: read_variant(lead, name, deadline), leads):
+            if candidate and reject_variant and reject_variant(candidate["product"]["variant"]):
+                attempts.append({**attempt, "status": "different product or edition",
+                                 "reason": "The catalog listing is a multi-book bundle. The request is for a single title."})
+                continue
             attempts.append(attempt)
             if candidate:
                 verified.append(candidate)

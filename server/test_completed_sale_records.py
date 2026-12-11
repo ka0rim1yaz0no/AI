@@ -1,7 +1,9 @@
 import unittest
 from unittest.mock import patch
 
-from completed_sale_records import CHECKED_AT, METHOD, MOTOR_CHECKED_AT, SAMBA_CHECKED_AT, reviewed_completed_sales
+from completed_sale_records import (CHECKED_AT, METHOD, MOTOR_CHECKED_AT, SAMBA_CHECKED_AT, reviewed_comparable_badge,
+                                    reviewed_completed_sales)
+from site_products import boundary
 
 
 AS_OF = "2026-12-08T16:00:00+00:00"
@@ -75,6 +77,22 @@ class CompletedSaleRecordsTests(unittest.TestCase):
                          ("377232569465", "99.99", "2026-10-16", MOTOR_CHECKED_AT))
         self.assertEqual((row["currency"], row["categoryId"], row["quantity"]), ("USD", "262324", 1))
         self.assertNotIn("soldCount", row)
+
+    def test_comparable_listing_badge_preserves_its_unpublished_observation_date(self):
+        before = boundary("2026-12-10T17:00:59Z")
+        after = boundary("2026-12-10T17:01:01Z")
+        comparable, = reviewed_completed_sales("FNIRSI HS-02A kit", "CN_US", as_of=after)["rows"]
+        self.assertIsNone(reviewed_comparable_badge(comparable,before))
+        badge = reviewed_comparable_badge(comparable,after)
+        self.assertEqual(badge["checkedAt"],"2026-12-10T17:01:00+00:00")
+        self.assertEqual(comparable["checkedAt"],"2026-12-08T16:43:00+00:00")
+        self.assertEqual(badge["value"],"8 sold · cumulative eBay listing badge")
+        self.assertEqual(badge["recordUrl"],comparable["recordUrl"])
+        self.assertIn("snapshot date are unpublished",badge["conditions"])
+        self.assertTrue(badge["comparisonOnly"])
+        self.assertFalse(badge["useForCost"])
+        for field in ("observationDate","periodStart","periodEnd","amount","soldCount","transactionId"):
+            self.assertNotIn(field,badge)
 
     def test_rigol_name_finds_the_used_us_sale_and_preserves_bundle_scope(self):
         as_of = "2026-12-08T17:25:00Z"

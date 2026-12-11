@@ -21,7 +21,7 @@ try {
     $manifestPath = "$archivePath.manifest.json"
     $serverFiles = @(
         'server/tradelane_index.py', 'server/tradelane_research.py', 'server/tradelane_openai.py',
-        'server/tradelane_shipping.py', 'server/tradelane_identity.py', 'server/tradelane_pages.py', 'server/AISSISTLY_TradeLane_Access.json',
+        'server/tradelane_shipping.py', 'server/tradelane_ebay.py', 'server/tradelane_identity.py', 'server/tradelane_pages.py', 'server/AISSISTLY_TradeLane_Access.json',
         'server/app.py', 'server/chat_history.py', 'server/conversation.py', 'server/directory.py',
         'server/evidence.py', 'server/source_quality.py', 'server/reference_checks.py', 'server/research.py',
         'server/product_grounding.py', 'server/product_investment.py', 'server/product_query_scope.py', 'server/category_shortlist.py', 'server/category_records.py', 'server/shortlist_profit.py', 'server/evidence_prices.py', 'server/photo_market_refs.py', 'server/investment_checks.py',
@@ -35,8 +35,10 @@ try {
         'server/us_excise.py', 'server/cn_commercial.py', 'server/oxo_us_tariff.py', 'server/hardware_supply.py',
         'server/alternate_sellers.py', 'server/record_math.py',
         'server/marketplace.py', 'server/ebay_listings.py', 'server/ebay_bestsellers.py', 'server/ebay_auto.py', 'server/manufacturer_releases.py',
+        'server/aliexpress_offers.py', 'server/aliexpress_capture.py', 'server/shop_import_catalog.py',
+        'server/cn_launch_marketplaces.py', 'server/cn_huawei_launches.py', 'server/cn_brand_social_launches.py',
         'server/analyst_model.py', 'server/analyst_advice.py', 'server/AISSISTLY_Analyst_Model.json',
-        'server/site_crawl.py', 'server/site_products.py', 'server/site_analysis.py', 'server/open_prices.py', 'server/municipal_sales.py', 'server/iowa_sales.py', 'server/pololu_shipping.py', 'server/county_sales.py', 'server/county_sales_cache.py', 'server/offer_language.py', 'server/china_trends.py', 'server/china_retail.py',
+        'server/site_crawl.py', 'server/site_products.py', 'server/site_analysis.py', 'server/open_prices.py', 'server/municipal_sales.py', 'server/iowa_sales.py', 'server/pololu_shipping.py', 'server/county_sales.py', 'server/county_sales_cache.py', 'server/offer_language.py', 'server/china_trends.py', 'server/china_retail.py', 'server/china_wholesale.py',
         'server/marketplace_directory.py', 'server/woo_products.py', 'server/freight_worksheet.py', 'server/AISSISTLY_Marketplace_Reference_Directory.json', 'server/AISSISTLY_Marketplace_Reference_Directory.csv',
         'server/offer_comparison.py', 'server/trade_knowledge.py', 'server/AISSISTLY_Analyst_Knowledge.json',
         'server/trend_roundup.py', 'server/retail_scope.py', 'server/retail_taxonomy.py', 'server/cn_market_charts.py', 'server/cn_retail_charts.py', 'server/cn_weekly_charts.py',

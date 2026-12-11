@@ -5,6 +5,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import tradelane_shipping as lane
+from delivered_offers import BEFORE_DUTIES, bind_delivery
 from resale_economics import available_delivered_orders
 from site_products import boundary
 from sources import SourceError, SourceHTTPError
@@ -81,6 +82,18 @@ class TradeLanePublicShipping(unittest.TestCase):
         self.assertTrue(rows[-1]["conditional"])
         self.assertEqual([r["recordUrl"] for r in rows[-1]["calculationInputs"]],[rows[0]["recordUrl"],lane.POLICY,lane.POLICY,lane.TAX])
         self.assertEqual(available_delivered_orders(rows,"CN_US",boundary(rows[0]["checkedAt"])),[rows[-1]])
+
+    def test_package_benchmark_can_outlive_a_reviewed_price_for_the_identical_seller_sku(self):
+        from reviewed_offer_records import openelab_standard_kit, reviewed_postage_basis
+
+        offer = openelab_standard_kit()["rows"][0]
+        checked = boundary("2026-12-11T01:00:00+00:00")
+        self.assertLess(boundary(offer["expiresAt"]), checked)
+        basis = reviewed_postage_basis(offer, checked)
+        self.assertEqual(basis["postageScenarioWeightLb"], "1")
+        self.assertTrue(all("Comparable" in row["label"] for row in basis["postageScenarioEvidence"]))
+        self.assertEqual(reviewed_postage_basis({**offer,"sku":"other-kit"}, checked), {})
+        self.assertEqual(reviewed_postage_basis(offer, boundary("2027-03-20T01:00:00+00:00")), {})
 
     def test_lost_tax_or_seller_terms_preserve_independent_opened_records(self):
         self.assertEqual(len(self.lookup(tax="No relevant tax record")["rows"]),3)
@@ -169,3 +182,77 @@ class TradeLanePublicShipping(unittest.TestCase):
         for url in ("https://openelab.com.otherhost.com/products/a","https://openelab.com/checkout",
                     self.item_url+"?country=CN",self.item_url+"?variant=12&variant=13",self.item_url+"?redirect=other"):
             self.assertIsNone(lane._product_lead(url))
+
+
+class TradeLanePortlandPublishedDelivery(unittest.TestCase):
+    stamp = "2026-12-10T23:40:00+00:00"
+    subject = {"name":"Example wooden whale automaton"}
+    item = "https://shop.example/products/whale?variant=123"
+    policy = "https://shop.example/policies/shipping"
+
+    def setUp(self):
+        lane._shared.clear()
+        lane._cooldown.clear()
+        common = {"variant":self.subject["name"], "variantId":"123", "quantity":1, "packQuantity":1, "currency":"USD",
+                  "sourceName":"Example Shop", "seller":"Example Shop", "status":"sourced", "country":"US",
+                  "shipsFromCountry":"CN", "checkedAt":self.stamp, "observationDate":self.stamp[:10],
+                  "destinationRegion":"Contiguous United States street address"}
+        goods = {**common, "priceRole":"merchant-retail-ask", "label":"Exact package price", "recordUrl":self.item,
+                 "recordLocator":"Variant 123", "value":"USD 32.00", "amount":"32.00", "availabilityStatus":"reported-available"}
+        freight = {**common, "priceRole":"merchant-buyer-shipping", "label":"Delivery", "recordUrl":self.policy,
+                   "recordLocator":"Contiguous US shipping", "value":"USD 5.00", "amount":"5.00", "offerAvailability":"reported-available",
+                   "shippingOption":"Standard US", "shippingTerms":"DDP", "offerRecordUrl":self.item, "offerRecordLocator":"Variant 123",
+                   "importCoverage":{"recordUrl":self.policy, "recordLocator":"US duties", "checkedAt":self.stamp,
+                                     "conditions":"Duties: to US addresses, import duties and customs fees are prepaid (DDP), so nothing is charged at your door."}}
+        with patch("delivered_offers.now", return_value=self.stamp):
+            self.receipt = next(row for row in bind_delivery([goods, freight], "CN_US") if row["priceRole"] == lane.DELIVERED)
+
+    def tearDown(self):
+        lane._shared.clear()
+        lane._cooldown.clear()
+
+    def read(self, url, deadline, robots=None):
+        return "User-agent: *\nAllow: /" if url.endswith("/robots.txt") else "Oregon doesn't have a general sales or use/transaction tax."
+
+    def test_adds_the_official_local_tax_to_a_separately_scoped_delivered_price(self):
+        with patch.object(lane, "now", return_value="2026-12-10T23:41:00+00:00"), patch.object(lane, "fetch_record", side_effect=self.read) as fetch:
+            result = lane.complete_portland_ddp(self.receipt, self.subject, "CN_US", as_of=self.stamp)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [lane.OREGON + "/robots.txt", lane.TAX])
+        tax, scoped = result["rows"]
+        self.assertEqual((scoped["postalCode"], scoped["recordUrl"], scoped["value"]), ("97201", self.item, "USD 37.00"))
+        self.assertEqual(tax["amount"], "0")
+        self.assertEqual(tax["orderCostId"], scoped["orderCostId"])
+        self.assertNotEqual(tax["checkedAt"], scoped["checkedAt"])
+        self.assertEqual(scoped["calculationInputs"][-1]["recordUrl"], lane.TAX)
+        self.assertNotIn("postalCode", self.receipt)
+        self.assertTrue(scoped["conditional"])
+
+    def test_ignores_other_routes_quantities_regions_stale_or_unverified_quotes(self):
+        for changes in (
+            {"priceRole":BEFORE_DUTIES}, {"status":"estimated"}, {"shipsFromCountry":"US"},
+            {"quantity":2}, {"packQuantity":3}, {"destinationRegion":"United States"}, {"postalCode":"10001"},
+            {"importConflict":{"conditions":"duties may apply"}}, {"offerAvailability":"out-of-stock"}, {"expiresAt":"2026-12-08"},
+            {"amount":"36.99"}, {"offerRecordUrl":"https://shop.example/products/other"}, {"variant":"Different SKU"},
+        ):
+            with self.subTest(changes=changes), patch.object(lane, "fetch_record", side_effect=AssertionError("No public request expected")):
+                outcome = lane.complete_portland_ddp({**self.receipt, **changes}, self.subject, "CN_US", as_of=self.stamp)
+                self.assertFalse(outcome["rows"])
+        with patch.object(lane, "fetch_record", side_effect=AssertionError("No public request expected")):
+            self.assertFalse(lane.complete_portland_ddp(self.receipt,self.subject,"CN_US",quantity=2,as_of=self.stamp)["rows"])
+            self.assertFalse(lane.complete_portland_ddp(self.receipt,self.subject,"CN_US",postal_code="10001",as_of=self.stamp)["rows"])
+            self.assertFalse(lane.complete_portland_ddp(self.receipt,self.subject,"CN_US",as_of="2026-12-11T12:00:00+00:00")["rows"])
+
+    def test_excludes_special_tax_products_and_missing_tax_or_conflicting_operands(self):
+        conflicted = deepcopy(self.receipt)
+        conflicted["calculationInputs"][2]["conditions"] = "Buyer pays any import duty when delivered."
+        special = {**self.receipt, "variant":"Example vodka 750 mL"}
+        with patch.object(lane, "fetch_record", side_effect=AssertionError("No public request expected")):
+            self.assertFalse(lane.complete_portland_ddp(conflicted,self.subject,"CN_US",as_of=self.stamp)["rows"])
+            self.assertFalse(lane.complete_portland_ddp(special,{"name":special["variant"]},"CN_US",as_of=self.stamp)["rows"])
+        with patch.object(lane, "fetch_record", side_effect=SourceHTTPError(429,"120")) as fetch:
+            failed = lane.complete_portland_ddp(self.receipt,self.subject,"CN_US",as_of=self.stamp)
+            paused = lane.complete_portland_ddp(self.receipt,self.subject,"CN_US",as_of=self.stamp)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(failed["attempts"][0]["status"], "blocked")
+        self.assertEqual(paused["rows"], [])
+        self.assertIn("pause", paused["reason"])

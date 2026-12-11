@@ -9,16 +9,20 @@ import threading
 import time
 import zlib
 from collections import OrderedDict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 
 import conversation
+import manufacturer_releases
 import openai_provider
 import product_investment
 import research
 import tradelane_openai as ai
+from aliexpress_capture import CAPTURE_MARKER, capture_product_matches, current_capture_date, parse_capture, same_destination, without_capture
+from aliexpress_offers import ITEM_PATH, item_url as aliexpress_item_url, lookup as aliexpress_lookup
 from automatic_economics import is_exact_single_piece_goods
 from competitor_analysis import attach_competitor_analysis
+from delivery_scope import US_QUOTE_DESTINATION, named_delivery_prompt, portland_applies, requested_delivery
 from evidence import annotate_report
 from import_decision import build_import_decision, current_delivery, scope_matches, unique
 from site_products import boundary
@@ -31,10 +35,11 @@ CACHE = OrderedDict()
 CACHE_LOCK = threading.Lock()
 CACHE_BYTES = 12 * 1024**2
 CACHE_SECONDS = 3 * 3600
+DELIVERY_RETRY_SECONDS = 5 * 60
 HEADINGS = ai.HEADINGS
 EXCLUDED = {"unverified", "date-unknown", "future", "expired", "directory"}
 PRICE = {"marketplace-completed-sale", "municipal-completed-sale", "open-prices-receipt",
-         "merchant-retail-ask", "us-source-retail-ask", "china-seller-ask", "county-retail-ask",
+         "merchant-retail-ask", "us-source-retail-ask", "china-seller-ask", "china-wholesale-listing", "county-retail-ask",
          "merchant-checkout-delivered-price", "alternate-domestic-delivered-price"}
 DEMAND = {"documented-completed-sales", "county-reported-sold-units", "municipal-sold-lots", "merchant-reported-sold-units"}
 LANDED = ("completed-resale-projected-net", "merchant-delivered-landed-cost", "benchmark-one-unit-net",
@@ -45,6 +50,17 @@ NAME_QUERY = re.compile(r"^(?:compare|find|give|how|what|which|why|can|is|are|do
                         r"analyse|analyze|check|estimate|tell|newest|best|latest|trending|use|and|yes|"
                         r"calculate|recommend|shipping|tax|margin|profit|freight|duty|try|my|its|their|"
                         r"would|could|should|will|any|where|when|who|list|more|update|research)\b", re.I)
+PORTLAND_SHORTHAND = re.compile(r"(\b(?:to|into|in)\s+)Portland(\s+(?:so|and|with|including|for|before)\b|(?=\s*(?:[.?!;]|$)))", re.I)
+DELIVERY_FOLLOWUP = re.compile(r"\b(?:ship(?:ping)?|freight|landed|duty(?:[- ]paid)?|import tax)\b", re.I)
+RECHECK_DELIVERY = re.compile(r"\b(?:recheck|refresh|verify again|actual delivery|actual duty[- ]paid)\b", re.I)
+ALIEXPRESS_SCOPE = re.compile(r"\s+(?:on|from|at|via)\s+AliExpress\b",re.I)
+ALIEXPRESS_RECHECK = re.compile(r"^(?:please\s+)?(?:(?:recheck|check|retry|refresh)\s+AliExpress(?:\s+(?:again|sources?|listings?))?|(?:what|how) about AliExpress)[?!.\s]*$", re.I)
+ALIEXPRESS_ONLY = re.compile(r"\b(?:AliExpress\s+only|only\s+(?:(?:on|from|use|check|search)\s+)?AliExpress)\b", re.I)
+ALIEXPRESS_LOOKUP = re.compile(r"^(?:please\s+)?(?:only\s+)?(?:check|search|look on|recheck|try)\s+AliExpress(?:\s+(?:only|first))?\s+for\s+", re.I)
+ALIEXPRESS_FIRST = re.compile(r"\bAliExpress\s+first\b", re.I)
+OTHER_SELLERS = re.compile(r"\b(?:(?:other|alternative) (?:(?:free|live|verified) )*(?:sites|sellers|stores|marketplaces|sources)|competitors?|eBay|Amazon|Shopify|OpenELAB|Walmart|Made-in-China)\b", re.I)
+ALIEXPRESS_PRICE_LEAD = re.compile(r"^(?:(?:please|can you)\s+)*(?:find|check|search(?: for)?|show|give|compare|what(?:'s| is))\s+"
+                                  r"(?:me\s+)?(?:the\s+)?(?:(?:lowest|cheapest|best|current)\s+)?(?:(?:price|offer|deal)s?\s+(?:for|of|on)\s+)?",re.I)
 
 
 class Cancelled(Exception):
@@ -76,6 +92,8 @@ def cache_put(key, result):
     # Earlier quote expiries or changes to the trading day end reuse sooner.
     now_dt = datetime.now(timezone.utc)
     ttl = CACHE_SECONDS
+    if result.get("retryableDelivery"):
+        ttl = min(ttl, DELIVERY_RETRY_SECONDS)
     started = boundary(result["checkedAt"]) or now_dt
     for group in result["report"].get("sections", []):
         for row in group.get("items", []):
@@ -372,28 +390,266 @@ def current_product(previous):
     return products[selected] if type(selected) is int and 0 <= selected < len(products) else None
 
 
-def merchant_lead(report, product):
+def aliexpress_only_report(payload, previous):
+    query = payload["query"].strip()
+    has_capture = bool(CAPTURE_MARKER.search(query))
+    prompt = without_capture(query).removesuffix("Pasted page text").strip()
+    destination_match = US_QUOTE_DESTINATION.search(prompt) if payload["direction"] == "CN_US" else None
+    destination = requested_delivery(prompt)
+    if destination_match:
+        destination = requested_delivery("Destination: " + destination_match["place"])
+        prompt = (prompt[:destination_match.start()] + prompt[destination_match.end():]).strip()
+    if destination and payload["direction"] == "CN_US" and portland_applies(destination):
+        destination = "Portland, OR 97201"
+    only = ALIEXPRESS_ONLY.search(prompt)
+    past_ali = (previous or {}).get("sourceScope") == "aliexpress-only"
+    capture_followup = has_capture and past_ali and re.fullmatch(r"(?:analyze this product listing[.!?]?)?",prompt,re.I)
+    if not only and (has_capture and not capture_followup or OTHER_SELLERS.search(prompt)):
+        return None
+    exact = next((link for raw in research.URL.findall(prompt) if (link := aliexpress_item_url(raw.rstrip(".,)")))),None)
+    recheck = ALIEXPRESS_RECHECK.fullmatch(prompt)
+    lookup = ALIEXPRESS_LOOKUP.match(prompt)
+    scope = ALIEXPRESS_SCOPE.search(prompt)
+    preferred_recheck = recheck and previous and not past_ali and (previous.get("productEvidence") or {}).get("aliexpress")
+    bare_listing = exact and research.URL.fullmatch(prompt)
+    if not (only or bare_listing or (recheck and not preferred_recheck) or capture_followup):
+        return None
+    prior_product = current_product(previous)
+    past_sourcing = ((previous or {}).get("productEvidence") or {}).get("aliexpress") or {}
+    past_links = tuple(row["recordUrl"] for row in past_sourcing.get("candidates", []) if aliexpress_item_url(row.get("recordUrl")))
+    if exact:
+        name = prior_product["name"] if prior_product and exact in past_links else "AliExpress item " + ITEM_PATH.fullmatch(urlsplit(exact).path)[1]
+        product = {"name":name,"kind":"user-supplied listing link","productUrl":exact}
+    elif recheck or capture_followup:
+        product = prior_product
+    else:
+        text = (prompt[lookup.end():] if lookup else prompt[:scope.start()] if scope else ALIEXPRESS_ONLY.sub("", prompt)).strip(" ,:;.-")
+        text = re.sub(r"^(?:for|use)\s+", "", text, flags=re.I)
+        name = conversation.named_command_subject(text) or conversation.catalog_subject(ALIEXPRESS_PRICE_LEAD.sub("",text))
+        if not name or re.fullmatch(r"(?:it|this|that)(?: (?:product|item|model))?|(?:on|from|use|check|test|search|recheck)",name,re.I):
+            product = prior_product
+        else:
+            product = {"name":name,"kind":"user-named"}
+    same_product = product and prior_product and product["name"].casefold() == prior_product["name"].casefold()
+    if same_product and not destination:
+        destination = (previous.get("investmentContext") or {}).get("deliveryDestination")
+    quantity_field = product_investment.field_matches(prompt).get("quantity",{})
+    requested_quantity = quantity_field.get("amount")
+    ambiguous_quantity = bool(quantity_field and requested_quantity is None or
+                              re.search(r"\b\d+\s+(?:or|to)\s+\d+\s+(?:units?|pieces?|pcs|items?)\b",prompt,re.I))
+    quantity = int(product_investment.decimal(requested_quantity)) if requested_quantity else None
+    if same_product and quantity is None and not (previous.get("investmentContext") or {}).get("quantityAssumed",True):
+        quantity = (previous.get("economicInputs") or {}).get("quantity")
+    direction = payload["direction"]
+    stamp = now()
+    report = {"kind":"trade","title":product["name"] if product else "AliExpress source check",
+              "query":query,"direction":direction,"checkedAt":stamp,"sourceScope":"aliexpress-only",
+              "sections":[],"sources":[],
+              "investmentContext":{"candidates":[product],"selected":0,"deliveryDestination":destination} if product else {}}
+    capture = None
+    if product and has_capture:
+        order_text = f"Destination: {destination}" if destination else prompt
+        if ambiguous_quantity:
+            capture = {"records":[],"complete":False,"issues":["Use one order quantity to match checkout evidence."]}
+        else:
+            capture = parse_capture(query,product,direction,as_of=stamp,quantity=quantity,order_text=order_text)
+    elif same_product and recheck:
+        prior_capture = previous.get("aliexpressCapture") or {}
+        if (prior_capture.get("complete") and prior_capture.get("postalCode") and
+                capture_product_matches(product,prior_capture["variant"],prior_capture["recordUrl"]) and
+                (quantity is None or quantity == prior_capture.get("quantity")) and
+                same_destination(destination,prior_capture["destination"],prior_capture["postalCode"]) and
+                current_capture_date(prior_capture.get("capturedAt"),boundary(stamp),prior_capture.get("country"))):
+            capture = prior_capture
+    if capture:
+        report["aliexpressCapture"] = capture
+        if capture["records"] and capture.get("quantity"):
+            quantity = capture["quantity"]
+    captured_link = capture["recordUrl"] if capture and capture["records"] else ""
+    sourcing = aliexpress_lookup(product or "",direction,as_of=stamp,refresh=True,storefront_only=True,
+                                 order_text=captured_link,prior_links=past_links if same_product else ())
+    report["productEvidence"] = {"aliexpress":sourcing,"attempts":sourcing["attempts"]}
+    report["economicInputs"] = {"quantity":None if ambiguous_quantity else quantity or 1}
+    report["investmentContext"]["quantityUnconfirmed"] = ambiguous_quantity
+    report["investmentContext"]["quantityAssumed"] = quantity is None
+    return report
+
+
+def all_in_total(parts, currency):
+    """Reconcile independently sourced components, including purchase tax and duty."""
+    from competitor_analysis import TAX_LABEL
+    from site_products import amount_key
+
+    amounts = {}
+    for part in parts:
+        label = part.get("label", "")
+        value = str(part.get("value", ""))
+        amount = amount_key(value[len(currency)+1:].replace(",", "")) if value.startswith(currency + " ") else None
+        if re.search(r"\b(?:dut(?:y|ies)|customs|import tax)\b", label, re.I):
+            slot = "duty"
+            if re.fullmatch(r"Included(?: in the item price| by seller| under eBay shipping policy)?", value, re.I):
+                amount = 0
+        elif TAX_LABEL.search(label):
+            slot = "tax"
+            if re.fullmatch(r"No general sales tax", value, re.I):
+                amount = 0
+        elif re.search(r"\b(?:shipping|freight|delivery)\b", label, re.I):
+            slot = "freight"
+        elif re.search(r"\b(?:price|merchandise|goods)\b", label, re.I):
+            slot = "goods"
+        elif re.search(r"\bfee(?:s)?\b", label, re.I):
+            slot = "fees"
+        elif amount is None:
+            continue
+        else:
+            return None
+        if slot in amounts or amount is None or amount < 0:
+            return None
+        amounts[slot] = amount
+    if {"goods", "freight", "duty", "tax"} <= amounts.keys() and amounts["goods"] > 0:
+        return sum(amounts.values())
+    return None
+
+
+def rank_delivered_matches(offers):
+    """Rank comparable quotes within an exact package and keep distinct variants separate."""
+    from collections import defaultdict
+    from competitor_analysis import IN_STOCK, condition_of, key, pack_of, rank_rows, shared_identity, variant_key
+    from product_variants import VARIANT_FIELDS, same_variant_details
+    from site_products import amount_key
+
+    groups = defaultdict(list)
+    for offer in offers:
+        condition, pack = condition_of(offer.get("condition")), pack_of(offer.get("packQuantity"))
+        if not condition or not pack or key(offer.get("availabilityStatus")) not in IN_STOCK:
+            continue
+        scope = (offer["currency"], variant_key(offer), key(condition), pack, key(offer.get("bundleKey")),
+                 key(offer.get("couponConditions")), tuple(key(str(offer.get(field) or "")) for field in VARIANT_FIELDS))
+        groups[scope].append(offer)
+    for group in groups.values():
+        first = group[0]
+        if not shared_identity(group) or not all(same_variant_details(
+            first, row, require_sizing=not (first.get("gtin") and row.get("gtin"))) for row in group):
+            continue
+        best, _, count = rank_rows(group, lambda item: amount_key(item["amount"]), "deliveredPriceRank")
+        for offer in group:
+            if offer.get("deliveredPriceRank"):
+                offer.update(comparableSellerCount=count, tiedForLowest=not best and offer["deliveredPriceRank"] == 1)
+    return sorted(offers, key=lambda offer: offer.get("deliveredPriceRank", float("inf")))
+
+
+def sourcing_comparison(report):
+    """Compare verifiable delivered records at the same order scope."""
+    from delivered_offers import DELIVERED, ROUTES, cash
+    from delivery_scope import PORTLAND_ZIP, normalized_place, portland_applies, requested_delivery
+    from evidence_prices import acceptable_model
+    from open_prices import sku_key
+    from product_variants import VARIANT_FIELDS
+    from site_products import amount_key
+
+    sourcing = (report.get("productEvidence") or {}).get("aliexpress")
+    product = current_product(report)
+    checked = boundary(report.get("checkedAt"))
+    route = report.get("direction")
+    if not (sourcing and product and checked and route in ROUTES):
+        return None
+    quantity = (report.get("economicInputs") or {}).get("quantity")
+    state = report.get("investmentContext") or {}
+    place = state.get("deliveryDestination") or requested_delivery(report.get("query"))
+    target = ROUTES[route][1]
+    postal = PORTLAND_ZIP if target == "US" and portland_applies(place) else ""
+    if not postal and place:
+        digits = 5 if target == "US" else 6
+        postcodes = set(re.findall(rf"(?<!\d)\d{{{digits}}}(?!\d)", place))
+        if len(postcodes) == 1:
+            postal = next(iter(postcodes))
+    destination = "Portland, OR 97201" if target == "US" and postal == PORTLAND_ZIP and portland_applies(place) else place or target
+    result = {"destination": destination, "quantity": quantity,
+              "offers": [], "requestedProduct": product["name"]}
+    if not postal or quantity != 1 or product.get("kind") in {"photo category", "photo candidate"}:
+        return result
+    name = product["name"]
+    found = {}
+    for row in figures(report):
+        variant = row.get("variant")
+        if (row.get("postalCode") != postal or row.get("shipsFromCountry") != ROUTES[route][0]
+                or not variant or not (row.get("seller") or row.get("sourceName"))
+                or not current_delivery((row,), DELIVERED, route, product, checked)):
+            continue
+        if normalized_place(row.get("matchedSubject")) != normalized_place(name) and not acceptable_model(
+                name, variant, published_brand=row.get("brand") or "", published_codes=[row.get("mpn") or ""]):
+            continue
+        components = row["calculationInputs"]
+        if not all(part.get("status") == "sourced" and ai.safe_url(part.get("recordUrl")) and part.get("recordLocator")
+                   for part in components):
+            continue
+        if all_in_total(components,row["currency"]) != amount_key(row["amount"]):
+            continue
+        seller = row.get("seller") or row["sourceName"]
+        key = seller.casefold(), row["recordUrl"], row.get("variantId") or variant, row["currency"]
+        found.setdefault(key, {})[row["value"]] = {"seller":seller,"variant":variant,"value":row["value"],
+                  "amount":row["amount"],"currency":row["currency"],"checkedAt":row["checkedAt"],
+                  "recordUrl":row["recordUrl"],"recordLocator":row["recordLocator"],"components":components,
+                  "postalCode":row["postalCode"],"conditions":row.get("conditions"),"condition":row.get("condition"),
+                  "gtin":sku_key(str(row.get("gtin") or "")),"mpn":row.get("mpn"),"brand":row.get("brand"),
+                  "packQuantity":row.get("packQuantity"),"bundleKey":row.get("bundleKey"),
+                  "availabilityStatus":row.get("availabilityStatus") or row.get("offerAvailability"),
+                  "couponConditions":row.get("couponConditions"),"conditional":row.get("conditional") is True,
+                  **{field: row[field] for field in VARIANT_FIELDS if row.get(field)}}
+    offers = [next(iter(prices.values())) for prices in found.values() if len(prices) == 1]
+    result["offers"] = rank_delivered_matches(offers)[:6]
+    capture = report.get("aliexpressCapture") or {}
+    if not capture.get("complete") or capture.get("postalCode") != postal or capture.get("quantity") != quantity:
+        return result
+    result["checkout"] = {"seller":capture["seller"],"variant":capture["variant"],"recordUrl":capture["recordUrl"],
+                          "value":cash(capture["currency"],amount_key(capture["orderTotal"])),"components":capture["records"]}
+    for offer in result["offers"]:
+        barcode_matches = bool(offer["gtin"] and offer["gtin"] == capture.get("gtin"))
+        model_matches = all(normalized_place(offer[key]) == normalized_place(capture.get(key)) != "" for key in ("brand", "mpn"))
+        conflicting_barcode = offer["gtin"] and capture.get("gtin") and not barcode_matches
+        if ((barcode_matches or model_matches) and not conflicting_barcode
+                and normalized_place(offer["variant"]) == normalized_place(capture["variant"])
+                and normalized_place(offer["condition"]) == normalized_place(capture["condition"]) != ""
+                and offer["packQuantity"] == capture["packQuantity"] and offer["currency"] == capture["currency"]):
+            difference = amount_key(capture["orderTotal"]) - amount_key(offer["amount"])
+            offer["checkoutDifference"] = cash(offer["currency"],abs(difference))
+            offer["checkoutRelation"] = "higher" if difference > 0 else "lower" if difference < 0 else "equal"
+    return result
+
+
+def attach_sourcing_comparison(report):
+    attach_competitor_analysis(report)
+    if comparison := sourcing_comparison(report):
+        report["sourcingComparison"] = comparison
+
+
+def merchant_leads(report, product):
     from completed_sale_records import exact_match
     from reviewed_offer_records import REVIEWED
     # An expired record can still point to its original product page. This
     # step reads only its identity and URL. Today's stock, price and terms are fetched anew.
     candidates = [r.get("recordUrl") for r in REVIEWED if exact_match(product,r,match_code=not r.get("bundleKey"))]
     candidates += [product.get("productUrl"),product.get("recordUrl")]
-    candidates += [row.get("recordUrl") for row in (report.get("productEvidence") or {}).get("observations",[])
-                   if row.get("priceRole") == "merchant-retail-ask" and scope_matches(row,product)]
-    parsed = [urlsplit(url) for url in candidates if ai.safe_url(url)]
+    candidates.extend(row.get("recordUrl") for row in figures(report)
+                      if row.get("priceRole") in {"merchant-retail-ask", "ebay-browse-observation"} and scope_matches(row,product))
+    return tuple(dict.fromkeys(url for url in candidates if ai.safe_url(url)))
+
+
+def openelab_lead(urls):
+    parsed = (urlsplit(url) for url in urls)
     matches = {url.geturl() for url in parsed if url.scheme == "https" and url.netloc == "openelab.com"
-               and re.fullmatch(r"/products/[a-z0-9-]{1,180}/?",url.path)}
+               and re.fullmatch(r"/products/[a-z0-9-]{1,180}/?", url.path)}
     return next(iter(matches)) if len(matches) == 1 else ""
 
 
 def supplement_delivery(report):
     """Try a permitted merchant for a missing exact shipment. Keep every checkout scope intact."""
     from automatic_economics import add_published_costs
-    from delivered_offers import current_offer
-    from delivery_scope import allows_portland, portland_applies
+    from delivered_offers import DELIVERED
+    from delivery_scope import PORTLAND_ZIP, allows_portland, portland_applies
     from resale_economics import add_completed_resale, add_public_resale_scenario
-    from tradelane_shipping import openelab_lookup
+    from tradelane_ebay import duty_paid_lookup
+    from tradelane_shipping import complete_portland_ddp, openelab_lookup
     state = report.get("investmentContext") or {}
     product = current_product(report)
     checked = boundary(report.get("checkedAt"))
@@ -404,21 +660,42 @@ def supplement_delivery(report):
             or not allows_portland(report.get("query")) or not portland_applies(state.get("deliveryDestination"))
             or os.getenv("AISSISTLY_OFFLINE","").lower() in {"1","true","yes"}):
         return
-    if any(r.get("priceRole") == "merchant-delivered-landed-cost" and r.get("route") == report["direction"]
-           and scope_matches(r,product) and current_offer(r,checked) for r in figures(report)):
-        return
-    supplement = openelab_lookup(product["name"],report["direction"],quantity=quantity,postal_code="97201",
-                                 product_url=merchant_lead(report,product))
-    report.setdefault("costSourceChecks",[]).extend(supplement["attempts"])
-    records = supplement["rows"]
+    rows = figures(report)
+    urls = merchant_leads(report, product)
+    scope = {"quantity":quantity, "postal_code":PORTLAND_ZIP}
+    supplements, replaced = [], set()
+    for row in rows:
+        if row.get("priceRole") != DELIVERED or row.get("postalCode"):
+            continue
+        completion = complete_portland_ddp(row,product,report["direction"],as_of=report["checkedAt"],**scope)
+        if completion["rows"]:
+            replaced.add(id(row))
+        if completion["rows"] or completion["attempts"]:
+            supplements.append(completion)
+    delivered_rows = [row for row in rows if row.get("postalCode") == PORTLAND_ZIP and
+                      current_delivery((row,),DELIVERED,report["direction"],product,checked)]
+    if not any(row.get("seller") == "OpenELAB" for row in delivered_rows):
+        supplements.append(openelab_lookup(product["name"],report["direction"],product_url=openelab_lead(urls),**scope))
+    if not any(urlsplit(row["recordUrl"]).netloc in {"ebay.com","www.ebay.com"} for row in delivered_rows):
+        supplements.append(duty_paid_lookup(product,report["direction"],product_urls=urls,anchors=rows,**scope))
+    attempts = [attempt for supplement in supplements for attempt in supplement["attempts"]]
+    report.setdefault("costSourceChecks",[]).extend(attempts)
+    records = [row for supplement in supplements for row in supplement["rows"]]
+    if attempts and not delivered_rows and not any(r.get("priceRole") == DELIVERED for r in records):
+        report["retryableDelivery"] = any(r.get("status") in {"blocked","unavailable","rate limited","timed out","publisher error"}
+                                          for r in attempts)
     if not records:
         return
+    if replaced:
+        for section in report["sections"]:
+            if "items" in section:
+                section["items"] = [row for row in section["items"] if id(row) not in replaced]
     report["sections"].append({"title":"China supplier delivery to Portland, Oregon","items":records})
     for row in records:
         if ai.safe_url(row.get("recordUrl")) and all(s.get("url") != row["recordUrl"] for s in report["sources"]):
             report["sources"].append({"url":row["recordUrl"],"title":row["sourceName"],"recordLocator":row["recordLocator"],
                                       "checkedAt":row["checkedAt"],"evidenceRole":"record"})
-    if not any(r.get("priceRole") == "merchant-delivered-landed-cost" for r in records):
+    if not any(r.get("priceRole") == DELIVERED for r in records):
         return
     # Rebuild financial scenarios from the new acquisition evidence and existing independently checked sale/fee facts.
     report["sections"] = [s for s in report["sections"] if s["title"] not in {
@@ -427,11 +704,15 @@ def supplement_delivery(report):
         s["title"].startswith("One-unit ") and s["title"].endswith(" resale scenario"))]
     add_published_costs(report)
     add_completed_resale(report)
-    add_public_resale_scenario(report)
+    if not any(row.get("priceRole") == "china-wholesale-listing" for row in rows):
+        add_public_resale_scenario(report)
 
 
 def local_report(payload, previous, photo_hint, external_photo):
     query = payload["query"].strip()
+    if payload["direction"] == "CN_US":
+        query = PORTLAND_SHORTHAND.sub(lambda m:m[1]+"Portland, OR 97201"+(";" + m[2] if m[2] else ""),query)
+        payload = {**payload,"query":query}
     budget = payload.get("budget")
     budget_line = f"\nBudget: USD {budget:g}" if isinstance(budget,(float,int)) and not isinstance(budget,bool) and math.isfinite(budget) and budget > 0 else ""
     scenario = {**payload,"query":query+budget_line} if budget_line else payload
@@ -454,9 +735,57 @@ def local_report(payload, previous, photo_hint, external_photo):
         state = conversation.estimate_state(scenario,None)
         state.update(photoIdentification=photo,choices=[{"name":name,"kind":"photo candidate"} for name in photo.get("candidates",[])])
         return product_investment.photo_reply(scenario,state,{},photo,False)
+    if manufacturer_releases.is_request(query):
+        if launch := research.launch_report(payload,previous):
+            return launch
+    subject_prompt, delivery = named_delivery_prompt(query,payload["direction"])
+    if delivery and not requested_delivery(query):
+        scenario = {**scenario,"query":scenario["query"] + "\nDestination: " + delivery}
+    if "aliexpress" in query.casefold():
+        lookup = ALIEXPRESS_LOOKUP.match(subject_prompt)
+        recheck = ALIEXPRESS_RECHECK.fullmatch(subject_prompt)
+        if lookup:
+            subject = subject_prompt[lookup.end():].strip(" .,:;")
+            name = conversation.named_command_subject(subject) or conversation.catalog_subject(subject)
+            if name:
+                return conversation.product_look(scenario,previous,{"name":name,"kind":"user-named"})
+        if (recheck or ALIEXPRESS_FIRST.search(subject_prompt) and OTHER_SELLERS.search(subject_prompt)) and (chosen := current_product(previous)):
+            if not conversation.changed_product_subject(subject_prompt,previous):
+                return conversation.product_look({**scenario,"_freshSources":True},previous,chosen)
+        exact = next((link for raw in research.URL.findall(query) if (link := aliexpress_item_url(raw.rstrip(".,)")))),None)
+        if exact or CAPTURE_MARKER.search(query):
+            fields = research.split_fields(query)
+            supplied_name = research.value(fields,"product","product name","name","商品名称","产品名称")
+            prompt = without_capture(query).removesuffix("Pasted page text").strip()
+            asked = (conversation.named_command_subject(prompt) or conversation.catalog_subject(prompt)) if CAPTURE_MARKER.search(query) else ""
+            name = asked or conversation.catalog_subject(supplied_name or "") or (
+                "AliExpress item " + ITEM_PATH.fullmatch(urlsplit(exact).path)[1] if exact else "")
+            if name:
+                product = {"name":name,"kind":"user-supplied listing link","productUrl":exact} if exact else {"name":name,"kind":"user-named"}
+                return conversation.product_look({**scenario,"query":prompt or name},previous,product)
+        if hint := ALIEXPRESS_SCOPE.search(subject_prompt):
+            subject = subject_prompt[:hint.start()].strip()
+            label = ALIEXPRESS_PRICE_LEAD.sub("",subject)
+            if re.fullmatch(r"(?:it|this|that)(?: (?:product|item|model))?",label,re.I) and (chosen := current_product(previous)):
+                return conversation.product_look(scenario,previous,chosen)
+            name = conversation.named_command_subject(subject) or conversation.catalog_subject(label)
+            if name:
+                return conversation.product_look(scenario,previous,{"name":name,"kind":"user-named"})
+    if subject_prompt != query and not NAME_QUERY.match(subject_prompt):
+        if name := conversation.catalog_subject(subject_prompt):
+            return conversation.product_look(scenario,previous,{"name":name,"kind":"user-named"})
+    if research.URL.fullmatch(query):
+        # A link by itself should open the original listing before any seller search.
+        # The optional competitor intent would route a bare link to a cost-intake form.
+        payload = {**payload,"_competitorRequested":False}
+        scenario = {**scenario,"_competitorRequested":False}
     if research.URL.search(query):
         if linked := conversation.product_link_request(payload, previous):
             return linked
+    if (previous and (prior_product := current_product(previous))
+            and DELIVERY_FOLLOWUP.search(query) and product_investment.keeps_product_context(query)
+            and not conversation.changed_product_subject(query,previous)):
+        return conversation.product_look({**scenario,"_freshSources":bool(RECHECK_DELIVERY.search(query))},previous,prior_product)
     if (previous and previous.get("websiteScan") and (linked_product := current_product(previous))
             and re.search(r"\b(?:shipping|freight|landed|profit|duty|tax|margin|cost)\b",query,re.I)
             and (product_investment.keeps_product_context(query) or len(query.split()) <= 4 and NAME_QUERY.match(query))
@@ -478,9 +807,6 @@ def local_report(payload, previous, photo_hint, external_photo):
     if re.fullmatch(r"(?:best (?:product )?trends|(?:what(?:'s| is) )?trending(?: products)?)[?.! ]*",query,re.I):
         geo = "China" if payload["direction"] == "CN_US" else "the US"
         return conversation.respond({**payload,"query":f"Which physical products are trending in {geo} across different categories?"},None)
-    if re.fullmatch(r"(?:newest|latest)(?: physical)? products[?.! ]*",query,re.I):
-        geo = "China" if payload["direction"] == "CN_US" else "the US"
-        return conversation.respond({**payload,"query":f"List the newest products in {geo} across different categories in the last 90 days."},None)
     if budget_line and re.search(r"what (?:should|could|to|can)|suggest|recommend",query,re.I) and not re.search(r"\$|\bUSD\b",query,re.I):
         from category_shortlist import analyze as shortlist
         if options := shortlist({**payload,"query":f"{query.rstrip('?')} with a USD {budget:g} budget?"},previous):
@@ -533,6 +859,8 @@ def build_sections(report, extracts, today):
             add(HEADINGS[1],chart.get("coverageNote") or "The checked charts did not establish a current product-level ranking for this market.")
         elif topic := (report.get("productOverview") or {}).get("name") or report.get("title"):
             add(HEADINGS[1],f"{topic}. The checked records do not establish a dated sales trend for this scope.")
+    elif scope := report.get("launchResearch"):
+        add(HEADINGS[1],f"Launch dates checked for {scope['targetMarket']} from {scope['from']} through {scope['to']}.")
     price_rows = sorted((r for r in rows if r.get("priceRole") in PRICE), key=lambda r:"completed" not in r["priceRole"])
     for row in price_rows:
         if len(paragraphs[HEADINGS[2]]) < 4 and (line := row_paragraph(row,today)):
@@ -568,7 +896,15 @@ def build_sections(report, extracts, today):
         ref["old"] = bool(day(ref["date"]) and (today-day(ref["date"])).days > 90)
         add(item["heading"],"Publisher excerpt — " + item["text"],[ref])
     next_step = decision.get("nextStep") or (report.get("decision") or {}).get("next") or shortlist.get("guidance")
-    add(HEADINGS[5],next_step or "Compare a matched destination sale with the same variant’s delivered import cost and seller fees.")
+    step_sources = []
+    if (ceiling := next((row for row in rows if row.get("priceRole") == "benchmark-landed-cost-ceiling"
+                         and row.get("marketBasis") == "completed sale" and row_paragraph(row,today)),None)):
+        if any(check.get("status") == "requires-approved-api" for check in report.get("costSourceChecks",[])):
+            next_step = ("The verified sale establishes a maximum landed purchase price of "
+                         f"{ceiling['value']} per unit before packaging, returns and overhead. "
+                         "This lookup found no current duty-paid offer to ZIP 97201. eBay’s automated delivery check requires configured Browse access.")
+            step_sources = row_citations(ceiling,today)
+    add(HEADINGS[5],next_step or "Compare a matched destination sale with the same variant’s delivered import cost and seller fees.",step_sources)
     defaults = {HEADINGS[2]:"A dated selling price for a matching transaction is still needed. Use the calculator to test an explicitly assumed resale price.",
                 HEADINGS[3]:"The records do not support a full shipment cost and net profit. The calculator identifies the missing inputs and models explicit assumptions.",
                 HEADINGS[4]:"A delivered-price comparison needs independent sellers quoting the same pack, shipping address and tax treatment."}
@@ -596,13 +932,21 @@ def analyze(payload, previous=None, *, phase=None, cancelled=None, cache_owner=N
     prior = (previous or {}).get("report") if (previous or {}).get("kind") == "tradelane" else None
     if prior and prior.get("direction") != payload["direction"]:
         prior = None
+    if report := aliexpress_only_report(payload, prior):
+        checkpoint("research")
+        return {"kind":"tradelane","title":report["title"],"query":payload["query"],"direction":report["direction"],
+                "checkedAt":report["checkedAt"],"sourceScope":report["sourceScope"],"sections":[],"report":report,
+                "calculatorInputs":None,"sourceChecks":source_checks(report,day(report["checkedAt"])),
+                "warnings":[],"modelProvider":"free-sources","cached":False}
     wants_ai = enabled() and payload.get("allowExternalAi") is True
     clock = datetime.now(timezone.utc)
-    # Daily Chinese charts can change before UTC midnight.
+    # Market-day results expire at local midnight in China and the US.
     key = (cache_owner, digest([payload["query"],payload["direction"],payload.get("budget"),payload.get("image"),
                                prior, payload.get("messages"), wants_ai, clock.date().isoformat(),
-                               (clock+timedelta(hours=8)).date().isoformat()]))
-    if cache_owner and (hit := cache_get(key)):
+                               manufacturer_releases.local_day("China",clock).isoformat(),
+                               manufacturer_releases.local_day("USA",clock).isoformat()]))
+    refreshing = bool(ALIEXPRESS_RECHECK.fullmatch(payload["query"].strip()))
+    if cache_owner and not refreshing and (hit := cache_get(key)):
         return hit
     subject = (current_product(prior) or {}).get("name", "")
     directory = select_sources((subject + " " + payload["query"]).strip(),payload["direction"], limit=15)[:15]
@@ -618,16 +962,24 @@ def analyze(payload, previous=None, *, phase=None, cancelled=None, cache_owner=N
     checkpoint("research")
     # Disable the old general-chat external provider explicitly, even if the host enables it elsewhere.
     with openai_provider.request_scope({"allowExternalAi":False}):
-        report = local_report({**payload,"allowExternalAi":False,"_tradelaneLiveRecords":True},prior,photo,answered and bool(payload.get("image")))
+        report = local_report({**payload,"allowExternalAi":False,"_tradelaneLiveRecords":True,"_competitorRequested":True},
+                              prior,photo,answered and bool(payload.get("image")))
     checkpoint("research")
     report = report or {"kind":"general","title":"Product research","warnings":["The product identity is unresolved."]}
     report.setdefault("checkedAt",now())
     report.setdefault("direction",payload["direction"])
     report.setdefault("sources",[])
     report.setdefault("sections",[])
+    if CAPTURE_MARKER.search(payload["query"]) and (product := current_product(report)):
+        state = report.get("investmentContext") or {}
+        quantity = None if state.get("quantityAssumed") else (report.get("economicInputs") or {}).get("quantity")
+        if capture := parse_capture(payload["query"],product,report["direction"],as_of=report["checkedAt"],
+                                    quantity=quantity,order_text=report.get("query","")):
+            report["aliexpressCapture"] = capture
     from tradelane_pages import enrich
     enrich(report,payload)
-    for heading, quote, url in leads:
+    launch_scope = report.get("launchResearch")
+    for heading, quote, url in (() if launch_scope else leads):
         checkpoint("research")
         try:
             candidate = current_product(report) or {}
@@ -637,17 +989,20 @@ def analyze(payload, previous=None, *, phase=None, cancelled=None, cache_owner=N
                                  "reason":str(exc)[:240],"checkedAt":now()})
     if report.get("kind") != "general":
         supplement_delivery(report)
-        annotate_report(report)
-        attach_competitor_analysis(report)
+        annotate_report(report,as_of=boundary(report["checkedAt"]) if launch_scope else None)
+        attach_sourcing_comparison(report)
         if decision := build_import_decision(report):
             report["importDecision"] = decision
-    today = (cn_date(report["checkedAt"]) if report.get("trendRoundup") else day(report["checkedAt"])) or clock.date()
+    if launch_scope:
+        today = manufacturer_releases.local_day(launch_scope["targetMarket"],report["checkedAt"],launch_scope.get("timezone"))
+    else:
+        today = (cn_date(report["checkedAt"]) if report.get("trendRoundup") else day(report["checkedAt"])) or clock.date()
     verdict, sections = build_sections(report,extracts,today)
     result = {"kind":"tradelane","title":report["title"],"direction":payload["direction"],"query":payload["query"],
               "checkedAt":report["checkedAt"],"recommendation":verdict,"sections":sections,"report":report,
               "calculatorInputs":seed_inputs(report),"sourceChecks":extra_checks + source_checks(report,today),
               "warnings":[*warnings,*report.get("warnings",[])],"modelProvider":"openai" if answered else "free-sources",
-              "cached":False}
+              "cached":False, "retryableDelivery":report.get("retryableDelivery",False)}
     checkpoint("research")
     if cache_owner and not warnings:
         cache_put(key,result)

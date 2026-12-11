@@ -8,7 +8,7 @@ from collections import OrderedDict
 from hashlib import sha256
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 
 FILE = Path(__file__).with_name("AISSISTLY_Marketplace_Reference_Directory.json")
@@ -19,12 +19,14 @@ FALLBACK = "Attach a permitted quote or seller export, paste its dated details, 
 _LEAD_CACHE = OrderedDict()
 _LEAD_LOCK = threading.Lock()
 _LEAD_SLOTS = threading.BoundedSemaphore(2)
+MIC_PRODUCT = re.compile(r"/product/[A-Za-z0-9]+/([\w.%~-]+)\.html", re.I)
+WIPE_QUERY = re.compile(r"\bmake[\s-]*up(?:\s+(?:remover|removal|removing|cleansing))?\s+(?:wet\s+)?(?:wipes?|towelettes?)\b", re.I)
 
 # Public store technology and a marketplace's permission to republish data are separate.
 # These domains have specific reference or authorized routes in the directory.
 RECORD_HOSTS = {
     "amazon.com": "Amazon", "amazon.cn": "Amazon", "bestbuy.com": "Best Buy",
-    "etsy.com": "Etsy", "aliexpress.com": "AliExpress", "temu.com": "Temu",
+    "etsy.com": "Etsy", "aliexpress.com": "AliExpress", "aliexpress.us": "AliExpress", "temu.com": "Temu",
     "facebook.com": "Facebook Marketplace", "tiktokshop.com": "TikTok Shop",
     "made-in-china.com": MIC, "1688.com": "1688 (阿里巴巴)", "alibaba.com": "Alibaba.com",
     "jd.com": "JD.com (京东)", "tmall.com": "Tmall", "taobao.com": "Taobao",
@@ -182,10 +184,25 @@ def select(product, direction, query="", budget=None):
             "topic":topic, "platforms":selected, "directoryReviewedOn":directory()["reviewed_on"]}
 
 
+def supplier_keyword(value):
+    return WIPE_QUERY.sub("makeup remover wipes", str(value or "").replace('"', '')).strip()
+
+
+def supplier_listing(value):
+    from site_crawl import normalize
+
+    safe = normalize(value)
+    parts = urlsplit(safe)
+    if (parts.scheme != "https" or not parts.hostname or not parts.hostname.endswith(".made-in-china.com")
+            or not MIC_PRODUCT.fullmatch(parts.path) or parts.query):
+        return ""
+    return safe
+
+
 def supplier_links(term, discover, *, refresh=False):
     """Retain only addresses returned by public search. Never retrieve seller data from MIC."""
-    from site_crawl import normalize
     from sources import SourceError, now
+    term = supplier_keyword(term)
     language = "zh-CN" if re.search(r"[\u3400-\u9fff]", term) else "en-US"
     cache_key = (discover, term.casefold(), language)
     with _LEAD_LOCK:
@@ -195,20 +212,18 @@ def supplier_links(term, discover, *, refresh=False):
     if not _LEAD_SLOTS.acquire(blocking=False):
         raise SourceError("Supplier link discovery is busy. The official supplier search remains available.")
     try:
-        urls = discover("site:made-in-china.com/product/ "+term, language, limit=8)
+        urls = discover("site:made-in-china.com/product/ " + term, language, limit=12, accept=supplier_listing)
     finally:
         _LEAD_SLOTS.release()
-    accepted = []
-    for url in urls:
-        safe = normalize(url)
-        parts = urlsplit(safe)
-        if (parts.scheme != "https" or not parts.hostname or not parts.hostname.endswith(".made-in-china.com")
-                or not re.fullmatch(r"/product/[A-Za-z0-9]+/[\w.%~-]+\.html", parts.path, re.I) or parts.query):
-            continue
-        if safe not in accepted:
-            accepted.append(safe)
+    accepted = [safe for raw in urls if (safe := supplier_listing(raw))]
+    if WIPE_QUERY.search(term):
+        # Only a title naming the makeup-removal product is a usable lead.
+        accepted = [url for url in accepted if (slug := unquote(MIC_PRODUCT.fullmatch(urlsplit(url).path)[1]).replace('-', ' '))
+                    and (WIPE_QUERY.search(slug) or re.search(r"卸妆湿巾|\b(?:wipe|wipes|towelettes)\b.{0,35}\bmakeup removal\b", slug, re.I))]
     checked = now()
-    rows = [{"url":url, "status":"discovery-only", "platform":MIC, "discoveredAt":checked} for url in accepted[:3]]
+    rows = [{"url":url, "status":"discovery-only", "platform":MIC, "discoveredAt":checked,
+             "title":unquote(MIC_PRODUCT.fullmatch(urlsplit(url).path)[1]).replace('-', ' ')[:145]}
+            for url in list(dict.fromkeys(accepted))[:3]]
     with _LEAD_LOCK:
         _LEAD_CACHE[cache_key] = (time.monotonic()+(600 if rows else 60), rows)
         _LEAD_CACHE.move_to_end(cache_key)
@@ -219,6 +234,7 @@ def supplier_links(term, discover, *, refresh=False):
 
 def supplier_search_url(name):
     from evidence_prices import catalog_phrase
+    name = supplier_keyword(name)
     if not catalog_phrase(name):
         return MIC_DISCOVERY
     # The publisher documents this link format at /aboutus/linktous/.
@@ -229,6 +245,8 @@ def supplier_search_url(name):
 def attach_plan(report, product, query, *, links=(), budget=None):
     plan = select(product, report["direction"], query, budget)
     plan["supplierLinks"] = list(links)
+    if report["direction"] == "CN_US":
+        plan["supplierSearchUrl"] = supplier_search_url(product)
     report["marketplaceResearch"] = plan
     checks = report.setdefault("referenceChecks", [])
     used = {c.get("id") for c in checks}

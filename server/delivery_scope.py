@@ -5,6 +5,11 @@ import unicodedata
 
 PORTLAND_ZIP = "97201"
 ZIP = re.compile(r"\b(?:zip(?:\s*code)?|postal code)\s*[:=#]?\s*(\d{5})(?:-\d{4})?\b", re.I)
+US_QUOTE_DESTINATION = re.compile(r"\s+(?:(?:shipped|delivered|shipping)\s+)?to\s+"
+                                  r"(?P<place>(?:[a-z][a-z., -]{0,50}\s+)?(?:zip(?: code)?\s*[:#]?\s*)?"
+                                  r"\d{5}(?:-\d{4})?)\b", re.I)
+ALIEXPRESS_QUOTE_DESTINATION = re.compile(r"(?<=AliExpress first)\s+for\s+"
+                                         r"(?P<place>[a-z][a-z., -]{0,50}\s+\d{5}(?:-\d{4})?)\b", re.I)
 LOCATION = re.compile(
     r"\b(?:ship(?:s|ped|ping|ment)?|deliver(?:s|ed|y|ing)?|import(?:s|ed|ing)?|freight|postage|landed|checkout|"
     r"arriv(?:e|al|es|ed)|send|sent)\b[^?;!\n]{0,75}?\b(?:to|into|in)\s+"
@@ -43,6 +48,17 @@ def requested_delivery(query):
                 return place[:5]
             return place[:80]
     return next(iter(postcodes), "")
+
+
+def named_delivery_prompt(prompt, direction):
+    """Separate a US delivery address from the catalog name while retaining order scope."""
+    match = (US_QUOTE_DESTINATION.search(prompt) or ALIEXPRESS_QUOTE_DESTINATION.search(prompt)) if direction == "CN_US" else None
+    destination = requested_delivery(prompt)
+    if not match:
+        return prompt, destination
+    if not destination:
+        destination = requested_delivery("Destination: " + match["place"])
+    return (prompt[:match.start()] + prompt[match.end():]).strip(), destination
 
 
 def portland_applies(destination):

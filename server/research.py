@@ -390,7 +390,20 @@ def launch_report(payload, previous=None):
         site_seed=previous["websiteScan"].get("seedUrl")
     links = [u.rstrip(".,)") for u in URL.findall(question)] or ([site_seed] if site_seed else [])
     direction = payload["direction"]
-    scope = releases.scope_for(ROUTES[direction][1], URL.sub("",question))
+    tradelane = bool(payload.get("_tradelaneLiveRecords"))
+    default_days = releases.RECENT_LAUNCH_DAYS if tradelane else 1
+    default_market = ROUTES[direction][0 if tradelane else 1]
+    scope_text = URL.sub("",question)
+    cn_market = None
+    if tradelane and releases.request_market(scope_text,default_market) == "China":
+        import cn_launch_marketplaces as cn_market
+        providers = cn_market.requested(question)
+        if providers:
+            for provider in providers:
+                scope_text = re.sub(cn_market.ALIASES[provider]," ",scope_text,flags=re.I)
+            scope_text = re.sub(r"\b(?:across|from|on|at)\s*(?:[,，、/&]|\band\b|\bor\b|\s)*(?=[?.!]|$)"," ",scope_text,flags=re.I)
+    scope = releases.scope_for(default_market, scope_text,default_days=default_days)
+    window = {"start_day":scope["from"]} if default_days>1 and scope["from"]!=scope["to"] else {}
     origin=scope["targetMarket"]
     fields=split_fields(question)
     brand=value(fields,"brand","manufacturer","品牌","制造商")
@@ -402,7 +415,9 @@ def launch_report(payload, previous=None):
               and any(releases.allowed(u,b,origin,True) for u in links)]
     if links and official:
         scope.update(manufacturers=official,explicitRecords=[u for u in links if any(releases.allowed(u,b,origin) for b in official)])
-    shop=bool(links and not official)
+    market_seeds = [url for url in links if cn_market and any(cn_market.entry_page(url,name) for name in cn_market.PLATFORMS)]
+    shop=bool(links and not official and not market_seeds)
+    china_roundup=bool(cn_market and not official and (not links or market_seeds))
     offline = os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1","true","yes")
     attempts, rows = [], []
     if shop:
@@ -421,25 +436,53 @@ def launch_report(payload, previous=None):
                      pagesRead=len(scan.get("pages") or []),itemCandidates=len(candidates),manufacturers=[])
         attempts=[{"url":p["url"],"publisher":host,"status":"opened"} for p in scan.get("pages") or []]
         attempts.extend({"url":p["url"],"publisher":host,"status":"unavailable","reason":p.get("reason","")} for p in (scan.get("skipped") or [])[:8] if p.get("url"))
-        if candidates and scope["from"]==scope["to"]:
-            hits=releases.verify_listing_launches(candidates,origin,scope["to"],attempts,zone=scope["timezone"])
+        if candidates and (scope["from"]==scope["to"] or window):
+            hits=releases.verify_listing_launches(candidates,origin,scope["to"],attempts,zone=scope["timezone"],**window)
             rows=[{**r,"matchedSiteRecord":candidates[i]["siteRecord"],"matchedSiteName":candidates[i]["title"]} for i,r in hits]
         scope["manufacturers"]=list(dict.fromkeys(a["publisher"] for a in attempts if a["publisher"] not in (host,"Wikidata")))
     elif not offline and not scope["future"]:
-        if scope["manufacturers"] and not payload.get("suppressDiscovery") and len(question)<180 and "@" not in question and "\n" not in question and not links:
+        if scope["manufacturers"] and not china_roundup and not payload.get("suppressDiscovery") and len(question)<180 and "@" not in question and "\n" not in question and not links:
             term=scope["category"]+" "+scope["targetMarket"]+" "+scope["to"]
             calls=[(k,discover,(q,lang)) for k,q,lang in search_tasks(term,direction,"trends","suppliers")]
             for _,found,_ in in_parallel(calls):
                 links.extend(u for u in found or [] if isinstance(u,str) and
                              any(releases.allowed(u,b,scope["targetMarket"]) for b in scope["manufacturers"]))
-        rows, attempts = releases.lookup(scope, links)
-        if not rows and explicit_catalog and scope["from"]==scope["to"] and not payload.get("suppressDiscovery"):
-            hit=releases.catalog_candidate({"brand":brand,"model":model},origin,scope["to"],attempts)
+        if china_roundup and not payload.get("suppressDiscovery"):
+            import cn_brand_social_launches
+            import cn_huawei_launches
+            scope.update(marketplaces=providers or list(cn_market.PLATFORMS),marketplaceSeeds=market_seeds)
+            jobs = [("Manufacturer newsrooms",releases.lookup,(scope,links)),
+                    ("Huawei support",cn_huawei_launches.lookup,(scope,)),
+                    ("Public brand announcements",cn_brand_social_launches.lookup,(scope,))]
+            for _, result, _ in in_parallel(jobs):
+                if result:
+                    brand_rows, brand_attempts = result
+                    rows.extend(brand_rows)
+                    attempts.extend(brand_attempts)
+            rows, market_attempts = cn_market.lookup(scope,brand_records=rows)
+            scope["marketplaceAttempts"] = [entry for entry in market_attempts if entry.get("publisher") in cn_market.PLATFORMS]
+            attempts.extend(market_attempts)
+            rows = [row for row in rows if row.get("country")=="China" and scope["from"]<=row.get("releaseDate","")<=scope["to"]
+                    and row.get("recordLocator") and row.get("recordUrl") and not cn_market.marketplace_for(row["recordUrl"])]
+            for row in rows:
+                if not row.get("category"):
+                    row["category"] = next((name for name, _, _ in releases.CATEGORIES if releases.category_match(row["value"],name)),"Other physical products")
+            scope["manufacturers"] = list(dict.fromkeys([*scope["manufacturers"], *(r["publisher"] for r in attempts
+                if r.get("publisher") and r["publisher"] not in cn_market.PLATFORMS and r["publisher"]!="Wikidata")]))
+        else:
+            rows, attempts = releases.lookup(scope, links)
+        if not rows and explicit_catalog and (scope["from"]==scope["to"] or window) and not payload.get("suppressDiscovery"):
+            hit=releases.catalog_candidate({"brand":brand,"model":model},origin,scope["to"],attempts,**window)
             if hit:rows=[hit]
             if any(a.get("publisher")==brand for a in attempts):scope["manufacturers"]=[brand]
+    rows.sort(key=lambda row:row["effectiveDate"],reverse=True)
     scope.update(attempts=attempts, attempted=bool(attempts), records=rows)
     candidates=release_candidates(rows)
-    scope["verifiedProductCount"]=len(candidates)
+    alternate_bases = ("brand-announced-date","brand-sale-announcement")
+    announced = [row for row in rows if row.get("launchBasis") in alternate_bases]
+    scope["verifiedProductCount"]=len(release_candidates([row for row in rows if row.get("launchBasis") not in alternate_bases])) if announced else len(candidates)
+    if announced:
+        scope["brandAnnouncedProductCount"] = len(release_candidates(announced))
     shown_candidates=(candidates[:scope["limit"]] if scope["listRequested"] else
                       [c for c in candidates if c["date"]==candidates[0]["date"]] if candidates else [])
     scope["shownProductCount"]=len(shown_candidates)
@@ -449,8 +492,12 @@ def launch_report(payload, previous=None):
     zh = bool(re.search(r"[\u3400-\u9fff]",question))
     if candidates and scope["listRequested"]:
         shown=shown_candidates
-        answer=(f"在 {market} 指定范围内，我核实了 {len(candidates)} 款不同产品的上市记录。" if zh else
-                f"I verified {len(candidates)} distinct {'product release' if len(candidates)==1 else 'product releases'} for {market} within the searched sources.")
+        if announced:
+            answer = (f"在 {market} 核实了 {scope['verifiedProductCount']} 款产品的开售记录，另列出品牌公告中的发售日期。" if zh else
+                      f"The sources confirmed {scope['verifiedProductCount']} first-sale records in {market}. The results also include dated brand announcements and on-sale reports.")
+        else:
+            answer=(f"在 {market} 指定范围内，我核实了 {len(candidates)} 款不同产品的上市记录。" if zh else
+                    f"I verified {len(candidates)} distinct {'product release' if len(candidates)==1 else 'product releases'} for {market} within the searched sources.")
         if len(shown)<len(candidates):answer+=(f" 最近 {len(shown)} 款如下。" if zh else f" Showing the {len(shown)} most recent.")
         lines=[f"{i}. {item['name']} — {item['date']} · {urlsplit(item['recordUrl']).hostname}" for i,item in enumerate(shown,1)]
         answer+="\n\n"+"\n".join(lines)+"\n\n"

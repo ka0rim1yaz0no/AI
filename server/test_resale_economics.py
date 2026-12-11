@@ -65,6 +65,18 @@ class ResaleEconomics(unittest.TestCase):
         self.assertFalse(first_group["useForCost"])
         self.assertEqual((second_group["variant"], second_group["value"]), (other_variant["variant"], "1 documented sale"))
 
+    def test_documented_sale_counts_keep_publisher_scope_even_without_order_ids(self):
+        source = sale(variant="Exact printing", marketplace="mana-pool-us", evidenceMode="publisher-api",
+                      transactionId=None, country=None, marketplaceVariantId="printing-1", soldAt="2026-12-08T10:00:00+00:00")
+        earlier = {**source, "soldAt":"2026-12-08T09:00:00-01:00"}
+        later = {**source, "soldAt":"2026-12-08T11:00:00+00:00"}
+        conflicted = {**source, "amount":"102.00"}
+        future = {**source, "soldAt":"2026-12-08T16:00:00+00:00"}
+        count, = documented_sale_counts([source, earlier, later, conflicted, future], boundary(STAMP))
+        self.assertEqual((count["value"], count["marketplaceVariantId"]), ("1 documented sale", "printing-1"))
+        self.assertNotIn("country", count)
+        self.assertEqual(count["calculationInputs"][0]["soldAt"], later["soldAt"])
+
     def setUp(self):
         self.buyer_shipping = charge("marketplace-sale-buyer-shipping", "10.00")
         self.buyer_tax = charge("marketplace-sale-buyer-tax", "8.00")
@@ -73,11 +85,13 @@ class ResaleEconomics(unittest.TestCase):
         self.schedule = next(row for row in observations(STAMP) if row.get("categoryId") == "36025" and row.get("plan") == "no-store")
 
     def test_fee_schedule_uses_buyer_tax_in_the_fee_base_only(self):
-        spread, net = figures(cost(), sale(), self.buyer_shipping, self.buyer_tax, self.fulfillment, self.local_tax, self.schedule)
+        spread, net, fee = figures(cost(), sale(), self.buyer_shipping, self.buyer_tax, self.fulfillment, self.local_tax, self.schedule)
         self.assertEqual((spread["priceRole"], spread["value"]), (COMPLETED_SPREAD, "USD 50.00"))
         self.assertEqual((net["priceRole"], net["value"]), (PROJECTED_NET, "USD 36.05"))
         self.assertIn("USD 16.45 selling fees", net["formula"])
         self.assertIn(self.schedule["recordUrl"], {row["recordUrl"] for row in net["calculationInputs"]})
+        self.assertEqual((fee["priceRole"], fee["amount"], fee["transactionId"]), (BENCHMARK_FEE, "16.45", "sale-1"))
+        self.assertEqual(fee["saleRecordUrl"], sale()["recordUrl"])
 
     def test_actual_fee_has_priority_and_explicit_zero_is_retained(self):
         actual = charge(TRANSACTION_FEE, "11.00")
@@ -91,7 +105,8 @@ class ResaleEconomics(unittest.TestCase):
                         (self.buyer_tax, self.fulfillment, self.local_tax, self.schedule)):
             self.assertEqual([row["priceRole"] for row in figures(cost(), sale(), *records)], [COMPLETED_SPREAD])
         wrong_tax = {**self.local_tax, "orderCostId": "another cart"}
-        self.assertEqual(len(figures(cost(), sale(), self.buyer_shipping, self.buyer_tax, self.fulfillment, wrong_tax, self.schedule)), 1)
+        self.assertEqual([row["priceRole"] for row in figures(cost(), sale(), self.buyer_shipping, self.buyer_tax,
+                         self.fulfillment, wrong_tax, self.schedule)], [COMPLETED_SPREAD, BENCHMARK_FEE])
         self.assertEqual(len(figures(cost(), sale(otherFeeBaseChargesExcluded=False), self.buyer_shipping, self.buyer_tax,
                                      self.fulfillment, self.local_tax, self.schedule)), 1)
 
@@ -112,9 +127,10 @@ class ResaleEconomics(unittest.TestCase):
     def test_profit_uses_latest_fully_documented_sale_when_newer_sale_is_missing_charges(self):
         older = sale(observationDate="2026-12-01")
         newer = {**sale(transactionId="newer", recordUrl="https://sell.example/records/newer"), "amount": "110.00"}
-        _, net = figures(cost(), older, newer, self.buyer_shipping, self.buyer_tax, self.fulfillment,
+        _, net, fee = figures(cost(), older, newer, self.buyer_shipping, self.buyer_tax, self.fulfillment,
                          self.local_tax, self.schedule)
         self.assertEqual((net["transactionId"], net["value"]), ("sale-1", "USD 36.05"))
+        self.assertEqual(fee["transactionId"], net["transactionId"])
 
     def test_shared_style_code_cannot_bind_another_size_or_ship_from_another_country(self):
         delivered = {**cost(), "size":"US Men's 6.5", "shipsFromCountry":"CN"}
@@ -148,6 +164,7 @@ class ResaleEconomics(unittest.TestCase):
         landed = {**cost(), "postalCode":"97201", "variant":"Example kit"}
         findings = self.benchmark(landed)
         self.assertEqual(findings[BENCHMARK_RESALE_FLOOR]["value"], "USD 58.33")
+        self.assertEqual(findings[BENCHMARK_FEE]["value"], "USD 8.33")
         self.assertIn("before US postage", findings[BENCHMARK_RESALE_FLOOR]["label"])
         self.assertNotIn(BENCHMARK_NET, findings)
         self.assertNotIn(BENCHMARK_RESALE_FLOOR, self.benchmark({**landed, "postalCode":"90210"}))

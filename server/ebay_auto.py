@@ -95,13 +95,15 @@ def access_token(deadline):
         TOKEN_LOCK.release()
 
 
-def browse_record(path, *, deadline=None, shipping=False):
+def browse_record(path, *, deadline=None, shipping=False, postal_code=POSTAL_CODE):
     if not PATH.fullmatch(path):
         raise SourceError("The eBay lookup did not identify a supported Browse record.")
+    if shipping and not re.fullmatch(r"\d{5}", str(postal_code)):
+        raise SourceError("The eBay lookup needs a five-digit US ZIP code.")
     deadline = deadline if deadline is not None else time.monotonic()+6
     headers = {"Authorization":"Bearer "+access_token(deadline), "X-EBAY-C-MARKETPLACE-ID":"EBAY_US"}
     if shipping:
-        headers["X-EBAY-C-ENDUSERCTX"] = "contextualLocation="+quote(f"country=US,zip={POSTAL_CODE}", safe="")
+        headers["X-EBAY-C-ENDUSERCTX"] = "contextualLocation="+quote(f"country=US,zip={postal_code}", safe="")
     url = API + path
     return url, http_json(url, headers, deadline)
 

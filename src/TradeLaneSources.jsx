@@ -1,27 +1,11 @@
 import {useEffect, useState} from 'react'
 import {ArrowUpRight, Search} from 'lucide-react'
 import {api} from './store.js'
-
-export function recordDate(value) {
-  if (!value) return ''
-  const time = new Date(value)
-  if (!Number.isFinite(time.getTime())) return ''
-  return new Intl.DateTimeFormat('en', {year:'numeric', month:'short', day:'numeric', timeZone:'UTC'}).format(time)
-}
+import {RecordLink, recordDate} from './RecordLink.jsx'
 
 export function oldRecord(value) {
   const time = Date.parse(value)
   return Number.isFinite(time) && Date.now() - time > 90 * 86400000
-}
-
-export function RecordLink({url, children}) {
-  try {
-    const link = new URL(url)
-    if (['http:', 'https:'].includes(link.protocol) && !link.username && !link.password) {
-      return <a href={link.href} target="_blank" rel="noopener noreferrer">{children}<ArrowUpRight size={13} aria-hidden="true"/></a>
-    }
-  } catch { /* Records without a public URL remain plain text. */ }
-  return <span>{children}</span>
 }
 
 const recordsChecked = '2026-12-09'
@@ -85,6 +69,7 @@ function searchGroups(english, chinese, direction) {
   const intoUS = direction === 'CN_US'
   return [
     [intoUS ? 'Buy in China' : 'Sell in China', [
+      ['AliExpress', (intoUS?'https://www.aliexpress.us':'https://www.aliexpress.com')+(e?'/w/wholesale-'+encodeURIComponent(english.trim().replace(/\s+/g,'-'))+'.html':'/')],
       ['Alibaba', 'https://www.alibaba.com/trade/search?SearchText='+e],
       ['Made-in-China', 'https://www.made-in-china.com/productdirectory.do?word='+e],
       ['1688', 'https://s.1688.com/selloffer/offer_search.htm?keywords='+z+'&charset=utf8'],

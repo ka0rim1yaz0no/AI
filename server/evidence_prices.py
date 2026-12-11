@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from urllib.parse import unquote, urlencode, urlsplit
 
 from cn_market_charts import ChartPage
-from product_query_scope import COMPLETED_ROLE, completed_sale_window, filter_completed_sales
+from product_query_scope import COMPLETED_ROLE, completed_sale_day, completed_sale_window, filter_completed_sales
 from site_products import amount_key, boundary
 from sources import SourceError, SourceHTTPError, discover, now, read_public
 
@@ -1004,7 +1004,7 @@ def distinct_auction_facts(rows):
 
 
 def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketplace=None,refresh=False,*,order_text="",pango_result=None,
-                     competitor=False, live_transactions_only=False):
+                     competitor=False, live_transactions_only=False, prefer_aliexpress=False):
     """Check current records and preserve each claim's role and exact opened source."""
     previous=previous or {}
     name=subject_name(subject).strip()
@@ -1015,6 +1015,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         if not name or direction not in ("CN_US","US_CN"):return dossier
     clock=boundary(stamp)
     if not clock:return dossier
+    if prefer_aliexpress:
+        import aliexpress_offers
+        dossier["aliexpress"] = {"marketplace":"AliExpress", "searchUrl":aliexpress_offers.search_url(subject,direction),
+                                 "candidates":[], "records":[], "attempts":[], "checkedAt":stamp}
     if not refresh:
         if previous.get("websiteScan",{}).get("pages"):
             historic=site_observations(previous,name,clock)+[row for row in merchant_report_rows(previous,name,clock)
@@ -1034,7 +1038,7 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from beelle_offers import eligible_beelle_subject, lookup_beelle_offer
     from delivered_offers import BEFORE_DUTIES, DELIVERED, bind_delivery
     from auction_sale_sources import METHODOLOGY, discover_auction_sales, eligible_auction_subject, lookup_auction_sales
-    from completed_sale_records import reviewed_completed_sales
+    from completed_sale_records import COMPARABLE_BADGE, COMPARISON, reviewed_comparable_badge, reviewed_completed_sales, saved_sale_reference
     from equipment_seller_catalog import eligible_equipment_sellers, lookup_equipment_sellers
     from duty_paid_merchants import eligible as duty_paid_eligible, lookup_duty_paid_offer
     from photo_market_refs import CANDIDATE, observations as photo_observations, scope as photo_scope
@@ -1097,11 +1101,11 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         if live_transactions_only:
             # Reviewed eBay item URLs can subsequently display a live/out-of-stock
             # offer and cumulative sold badge. Neither proves the dated sale amount.
-            # Keep catalog identifiers for discovery, but never use this archive
-            # alone in the TradeLane table, sale count, or any dependent arithmetic.
-            dossier["attempts"].extend(checked("eBay", row["recordUrl"], "needs transaction record",
-                "A saved item-listing reference needs an individual dated sale record to verify its sold price.")
-                for row in completed["rows"])
+            # Keep exact saved listings as discovery leads. A reviewed transaction
+            # for another bundle can be shown as explicitly different context.
+            dossier["attempts"].extend(saved_sale_reference(row) for row in completed["rows"])
+            dossier["facts"].extend({**row, "comparisonOnly":True} for row in completed["rows"] if row["priceRole"] == COMPARISON)
+            dossier["facts"].extend(badge for row in completed["rows"] if (badge := reviewed_comparable_badge(row,clock)))
             completed_rows = []
         else:
             dossier["facts"].extend(completed["rows"])
@@ -1209,6 +1213,21 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
     market_tasks = []
+    if prefer_aliexpress:
+        search_url = dossier["aliexpress"]["searchUrl"]
+        market_tasks.append(("AliExpress",search_url,"aliexpress",lambda:(
+            aliexpress_offers.lookup(subject,direction,as_of=stamp,order_text=order_text,refresh=refresh),[])))
+        if direction == "CN_US" and term and not photo:
+            import shop_import_catalog
+
+            market_tasks.append(("Shop catalog · China sellers",shop_import_catalog.GUIDE,"merchant",
+                                 lambda:shop_import_catalog.lookup(name,term,request_deadline)))
+    if live_transactions_only and direction == "CN_US" and not photo:
+        from china_wholesale import ORIGIN as CHINA_WHOLESALE, makeup_wipes, request_count
+
+        if request_count(name) is not None:
+            market_tasks.append(("Chinagoods wholesale catalog", CHINA_WHOLESALE, "facts",
+                                 lambda:makeup_wipes(name, request_deadline)))
     if term and not photo:
         primary_hosts=tuple(urlsplit(url).hostname for url in [*(url for _,url,_ in specialists),*links, *([hardware_supply.LISTING] if hardware else [])])
         primary_hosts=(*primary_hosts, *sorted(seller_hosts))
@@ -1238,6 +1257,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         label,url,key,read=task
         try:
             rows,details=read()
+            if key=="aliexpress":
+                return key,rows,rows["attempts"]
             if label == "China-direct seller catalogs" and not (rows or details):
                 return key, rows, details
             if key=="supplierLinks":
@@ -1430,7 +1451,12 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     from domestic_delivery_lookup import discover_checkout, supported_name as delivery_name
 
     if not photo and (delivery_subject := delivery_name(subject, direction, quantity, order_text)):
-        tasks.insert(0, ("Live delivered seller comparison", None, "merchant", lambda:discover_checkout(delivery_subject, request_deadline)))
+        delivery_options = {}
+        if live_transactions_only:
+            from tradelane_identity import book_bundle_mismatch
+            delivery_options["reject_variant"] = lambda variant: book_bundle_mismatch(name, variant)
+        tasks.insert(0, ("Live delivered seller comparison", None, "merchant",
+                        lambda:discover_checkout(delivery_subject, request_deadline, **delivery_options)))
     # Start the separate source and destination markets even if a specialist source is slow.
     tasks = market_tasks + specialist_tasks + tasks
     if tasks:
@@ -1446,7 +1472,10 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
                 dossier["attempts"].append(checked(label, url, "unavailable", "The source did not finish within this product lookup."))
                 continue
             key,rows,attempts = job.result()
-            if key=="merchant":
+            if key=="aliexpress":
+                if rows:
+                    dossier[key] = {**rows,"checkedAt":stamp}
+            elif key=="merchant":
                 for row in rows:
                     dossier["observations" if row["priceRole"]=="merchant-retail-ask" else "facts"].append(row)
             else:dossier[key].extend(rows)
@@ -1462,6 +1491,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
         filter_product_matches(dossier, name)
     if sale_window := completed_sale_window(order_text, direction, marketplace, clock):
         dossier["facts"] = filter_completed_sales(dossier["facts"], sale_window)
+        dossier["facts"] = [row for row in dossier["facts"] if row["priceRole"] != COMPARABLE_BADGE
+                            and (row["priceRole"] != COMPARISON
+                                 or ((sold := completed_sale_day(row)) and sale_window[0] <= sold <= sale_window[1]))]
         if not any(row["priceRole"] == COMPLETED_ROLE and row["status"] == "sourced" for row in dossier["facts"]):
             start, end = sale_window
             dates = str(start) if start == end else f"{start} to {end}"

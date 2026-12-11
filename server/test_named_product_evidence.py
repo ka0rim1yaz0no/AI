@@ -465,6 +465,37 @@ class NamedEvidence(unittest.TestCase):
         self.assertTrue(any(current["value"] in line for line in dossier["summary"]))
         self.assertIn(old,unrestricted["facts"])
 
+    def test_live_sale_checks_preserve_prior_dates_and_distinguish_variant_mismatch(self):
+        stamp = ep.now()
+        prior = ep.boundary(stamp) - timedelta(days=2)
+        base = {"priceRole":"marketplace-completed-sale", "status":"sourced", "sourceName":"eBay", "marketplace":"ebay-us",
+                "variant":"FNIRSI HS-02A with KU tip, USB-C cable and bag", "recordLocator":"Item 123456789012 · sold price and date",
+                "recordUrl":ITEM, "observationDate":(prior.date() - timedelta(days=1)).isoformat(), "checkedAt":prior.isoformat(),
+                "market":"eBay US", "value":"USD 63.00"}
+        other = {**base, "priceRole":"marketplace-comparable-sale", "variant":"FNIRSI HS-02A with six tips and stand",
+                 "recordUrl":"https://www.ebay.com/itm/234567890123", "conditions":"The original listing shows six tips and a stand."}
+        with patch.dict(os.environ,{"AISSISTLY_OFFLINE":"0"}), patch("evidence_prices.discover",return_value=[]), \
+             patch("ebay_auto.configured",return_value=False), \
+             patch("ux_auction_export.lookup_ux_auction_sales",return_value={"rows":[],"attempts":[]}), \
+             patch("completed_sale_records.reviewed_completed_sales",return_value={"rows":[base,other],"attempts":[]}):
+            dossier = ep.product_evidence({},"FNIRSI HS-02A kit","CN_US",as_of=stamp,live_transactions_only=True,
+                                          pango_result={"rows":[],"attempts":[]})
+        checks = {row["url"]:row for row in dossier["attempts"] if row.get("url") in {ITEM,other["recordUrl"]}}
+        exact, mismatch = checks[ITEM], checks[other["recordUrl"]]
+        self.assertEqual(exact["status"],"needs transaction record")
+        self.assertEqual(mismatch["status"],"different product or edition")
+        for check in (exact,mismatch):
+            self.assertEqual(check["checkedAt"],prior.isoformat())
+            self.assertEqual(check["observationDate"],base["observationDate"])
+            self.assertIn(base["observationDate"],check["reason"])
+            self.assertNotIn(base["value"],check["reason"])
+        self.assertIn("six tips",mismatch["reason"])
+        self.assertIn("six tips",mismatch["scope"])
+        self.assertFalse(any(row.get("priceRole") == base["priceRole"] for row in dossier["facts"]))
+        comparison, = [row for row in dossier["facts"] if row.get("priceRole") == other["priceRole"]]
+        self.assertTrue(comparison["comparisonOnly"])
+        self.assertEqual(comparison["checkedAt"],prior.isoformat())
+
     def test_failed_refresh_preserves_only_a_dated_previous_public_observation(self):
         rows=ep.xtechz_offers(MODEL,shop([offer()]),STAMP)
         ep.remember_xtechz(MODEL,rows,STAMP)

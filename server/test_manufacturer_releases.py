@@ -32,6 +32,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(scope["todayOnly"])
         self.assertEqual(scope["from"],DAY)
 
+    def test_two_week_window_bounds_the_actual_launch_date(self):
+        stamp = "2025-04-02T16:05:00Z"
+        for query in ("List the newest phones in China.", "List the newest phones in China within 2 weeks."):
+            scope = press.scope_for("China",query,stamp,default_days=press.RECENT_LAUNCH_DAYS)
+            self.assertEqual((scope["from"],scope["to"]),("2025-03-21",DAY))
+            self.assertFalse(scope["todayOnly"])
+            for date, allowed in (("March 20, 2025",False),("March 21, 2025",True),
+                                  ("April 3, 2025",True),("April 4, 2025",False)):
+                html = article("iPhone 20 Pro went on sale in mainland China on "+date+".")
+                self.assertEqual(bool(press.event_rows(html,CN,"Apple",scope)),allowed)
+        today = press.scope_for("China","List today's new releases in China.",stamp,default_days=press.RECENT_LAUNCH_DAYS)
+        explicit = press.scope_for("China","List releases in China in the past 7 days.",stamp,default_days=press.RECENT_LAUNCH_DAYS)
+        self.assertEqual(today["from"],DAY)
+        self.assertEqual(explicit["from"],"2025-03-28")
+
     def test_publication_is_independent_and_market_model_are_exact(self):
         scope=press.scope_for("China","What is the latest iPhone 20 Pro in China?",DAY)
         for statement in [
@@ -190,6 +205,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(apply()[0][1]["recordUrl"],url)
             for key,bad in (("releaseDate","2025-04-02"),("mpn","TQ123X"),("manufacturer",{"name":"Other"})):
                 with patch.dict(p,{key:bad}):self.assertEqual(apply(),[])
+            for release_day,in_window in (("2025-03-21",True),("2025-03-20",False),("2025-03-32",False)):
+                with patch.dict(p,{"releaseDate":release_day}),patch.dict(p["offers"],{"availabilityStarts":release_day}):
+                    result=press.verify_listing_launches([candidate],"USA",DAY,start_day="2025-03-21")
+                    self.assertEqual([record["releaseDate"] for _,record in result],[release_day] if in_window else [])
             with patch.dict(p["offers"],{"eligibleRegion":{"name":"CN"}}):self.assertEqual(apply(),[])
             with patch.dict(candidate,{"siteRecord":"https://shop.example/retail/tq123"}):self.assertEqual(apply(),[])
 

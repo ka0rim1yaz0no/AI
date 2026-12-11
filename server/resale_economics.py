@@ -61,21 +61,32 @@ def usable_completed_sale(row, as_of):
 
 
 def documented_sale_counts(rows, as_of):
-    """Count distinct, recent completed transaction records within each published variant scope."""
+    """Count distinct, recent completed records within each published variant scope."""
     scope_fields = ("marketplace", "country", "market", "currency", "variant", "brand", "mpn", "gtin",
-                    "bundleKey", "packQuantity", "condition", *VARIANT_FIELDS)
+                    "sku", "isbn", "variantId", "marketplaceVariantId", "bundleKey", "packQuantity", "condition",
+                    *VARIANT_FIELDS)
     transactions = {}
     for row in rows:
         amount = amount_key(row.get("amount"))
         if (row.get("priceRole") != "marketplace-completed-sale" or row.get("status") != "sourced"
                 or row.get("saleState") != "completed" or row.get("saleMarketType") != "consumer-resale"
                 or row.get("priceBasis") != "item-only" or amount is None or amount <= 0
-                or not all(row.get(key) for key in ("marketplace", "transactionId", "variant", "condition", "packQuantity"))
+                or not all(row.get(key) for key in ("marketplace", "variant", "condition", "packQuantity"))
                 or not usable_completed_sale(row, as_of)):
             continue
         observed = observed_sale_time(row, as_of).date().isoformat()
+        if row.get("transactionId"):
+            record_key = ("transaction", str(row["transactionId"]))
+        elif (row["marketplace"] == "mana-pool-us" and row.get("evidenceMode") == "publisher-api"
+              and row.get("marketplaceVariantId") and (sold_at := boundary(row.get("soldAt")))
+              and sold_at.date().isoformat() == observed and sold_at <= min(as_of, boundary(row["checkedAt"]))):
+            # The publisher does not expose transaction IDs. Count distinct sale times
+            # conservatively and suppress conflicting records for the same instant.
+            record_key = ("publisher timestamp", row["marketplaceVariantId"], sold_at.isoformat())
+        else:
+            continue
         scope = tuple(normalized(row.get(key)) for key in scope_fields)
-        key = scope[0], str(row["transactionId"])
+        key = scope[0], record_key
         signature = scope, observed, amount, row.get("quantity")
         transactions.setdefault(key, {}).setdefault(signature, row)
     groups = {}
@@ -90,17 +101,18 @@ def documented_sale_counts(rows, as_of):
         start = ordered[0][0]
         items = [row for _, row in ordered]
         count = len(items)
-        result = {key:last[key] for key in ("country", "market", "marketplace", "sourceName", "recordUrl",
-                                            "variant", "condition", "packQuantity") if last.get(key)}
+        result = {key:last[key] for key in (*scope_fields, "sourceName", "recordUrl", "matchedSubject") if last.get(key)}
+        inputs = [{**proof, **{key: row[key] for key in ("transactionId", "marketplace", "soldAt") if row.get(key)}}
+                  for row, proof in zip(items, components(*items))]
         results.append({**result, "label":"Completed sales documented", "priceRole":DOCUMENTED_SALES,
                         "value":f"{count} documented {'sale' if count == 1 else 'sales'}", "amount":str(count),
                         "unit":"completed transaction records", "checkedAt":as_of.isoformat(timespec="seconds"),
                         "observationDate":end, "periodStart":start, "periodEnd":end,
                         "recordLocator":f"Completed sale sample · {last['recordLocator']}",
                         "status":"calculated", "displayOnly":True, "useForCost":False,
-                        "formula":f"Count of distinct matching transaction IDs = {count}",
-                        "conditions":"Counts the public completed-sale records checked for this marketplace, variant, condition and pack. Marketplace-wide volume and later returns remain unverified.",
-                        "calculationInputs":components(*items)})
+                        "formula":f"Distinct matching completed-sale records = {count}",
+                        "conditions":"Counts reviewed public sale records in this sample for the listed marketplace, variant, condition and pack. Total volume and later returns remain unpublished.",
+                        "calculationInputs":inputs})
     return results
 
 
@@ -179,8 +191,14 @@ def published_fee(rows, sale, item_price, freight, as_of):
     amount = scheduled_fee(schedule, sale_basis=sum(bases[name] for name in names), order_total=order_total)
     if amount is None:
         return None
-    return amount, {**schedule, "label": "Modeled fee for this sale", "value": cash(sale["currency"], amount),
-                    "calculationInputs": components(schedule, buyer_tax[1])}
+    return amount, {**schedule, "label": "Selling fee at the completed sale price", "value": cash(sale["currency"], amount),
+                    "priceRole":BENCHMARK_FEE, "transactionId":sale["transactionId"], "variant":sale.get("variant"),
+                    "saleRecordUrl":sale.get("recordUrl"), "saleRecordLocator":sale.get("recordLocator"),
+                    "amount":str(amount), "unit":f"{sale['currency']} per completed order", "quantity":1,
+                    "status":"calculated", "conditional":True, "marketBasis":"completed sale",
+                    "conditions":"Calculated from the published fee schedule for the sale’s category, seller plan and recorded fee basis. The seller’s invoice amount is private.",
+                    "calculationInputs": [*components(schedule, sale, freight[1], buyer_tax[1]),
+                                           *schedule.get("calculationInputs", [])]}
 
 
 def documented_pairs(rows, direction, channel, as_of):
@@ -225,10 +243,16 @@ def verified_order_charges(rows, sale, cost, as_of):
     tax = sourced_amount(rows, "merchant-purchase-local-tax", cost, "seller", as_of)
     if shipping is None or outbound is None or tax is None:
         return None
-    fee = sourced_amount(rows, TRANSACTION_FEE, sale, "marketplace", as_of)
-    if fee is None:
-        fee = published_fee(rows, sale, amount_key(sale["amount"]), shipping, as_of)
+    fee = sale_fee(rows, sale, as_of, shipping)
     return (shipping, outbound, tax, fee) if fee is not None else None
+
+
+def sale_fee(rows, sale, as_of, shipping=None):
+    if fee := sourced_amount(rows, TRANSACTION_FEE, sale, "marketplace", as_of):
+        return fee
+    if shipping or (shipping := sourced_amount(rows, "marketplace-sale-buyer-shipping", sale, "marketplace", as_of)):
+        return published_fee(rows, sale, amount_key(sale["amount"]), shipping, as_of)
+    return None
 
 
 def add_completed_resale(report):
@@ -273,6 +297,9 @@ def add_completed_resale(report):
                         "conditions": "Uses the latest equivalent completed sale with all applicable charges documented. The projection is per order before company overhead and income tax.",
                         "calculationInputs": [*evidence, *components(shipping[1], outbound[1], tax[1], fee[1]),
                                               *fee[1].get("calculationInputs", [])]})
+    fee = charges[3] if charges else sale_fee(rows, sale, as_of)
+    if fee and fee[1]["priceRole"] == BENCHMARK_FEE:
+        figures.append({**fee[1], "acquisitionRecordUrl":cost["recordUrl"], "acquisitionRecordLocator":cost["recordLocator"]})
     report["sections"].append({"title": "Completed resale and order economics", "items": figures})
     return report
 
@@ -425,12 +452,15 @@ def delivered_resale_floor(report, rows, as_of, schedule, target):
         if target:
             proof.append({"label":"Your target margin", "value":f"{target:f}%", "unit":"% of item revenue",
                           "status":"user-provided", "recordLocator":"Scenario input · target margin"})
-        if rate:
-            figures.append({**schedule, "label":f"eBay fee at the Zone {zone} resale threshold", "priceRole":BENCHMARK_FEE,
+        if fee is not None:
+            fee_label = f"eBay fee at the Zone {zone} resale threshold" if zone else "eBay fee at the resale threshold before postage"
+            figures.append({**schedule, "label":fee_label, "priceRole":BENCHMARK_FEE,
                             "amount":str(fee), "value":cash("USD", fee), "unit":"USD per item sold",
                             "status":"calculated", "conditional":True, "displayOnly":True, "useForCost":False,
                             "variant":offer["variant"], "conditions":f"{tax_scope} Based on a {cash('USD', price)} sale.",
-                            "calculationInputs":[*components(schedule), *tax_record]})
+                            "marketBasis":f"{cash('USD', price)} resale threshold", "postageZone":zone,
+                            "acquisitionRecordUrl":offer["recordUrl"], "acquisitionRecordLocator":offer["recordLocator"],
+                            "calculationInputs":proof[:]})
         figures.append({**offer, "label":f"Resale price needed {note} {postage_text}", "priceRole":BENCHMARK_RESALE_FLOOR,
                         "amount":str(price), "value":cash("USD", price), "unit":"USD per item sold",
                         "formula":f"{cash('USD', price)} item price − {cash('USD', fee)} eBay fee{postage_formula}{reserve} covers {cash('USD', acquisition)} landed cost",

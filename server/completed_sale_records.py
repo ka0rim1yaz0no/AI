@@ -19,6 +19,7 @@ MARKETPLACE = "ebay-us"
 METHOD = "manually-reviewed-marketplace-record"
 ROLE = "marketplace-completed-sale"
 COMPARISON = "marketplace-comparable-sale"
+COMPARABLE_BADGE = "marketplace-comparable-listing-sold"
 SALE_WINDOW_DAYS = 90
 CHECKED_AT = "2026-12-08T15:59:14+00:00"
 MOTOR_CHECKED_AT = "2026-12-08T16:04:29+00:00"
@@ -29,6 +30,9 @@ RELATED_OFFER_CHECKS = {
                      "status": "opened-no-match", "checkedAt": "2026-12-08T20:06:14+00:00",
                      "reason": "The seller ended the Shenzhen listing on Sep 27, 2026. The current page shows the item is no longer available."},
 }
+# This is the time the researcher viewed the public snapshot, not the date the
+# platform recorded or updated its cumulative listing badge.
+VIEWED_LISTING_BADGES = {"406322391866": (8, "2026-12-10T17:01:00+00:00")}
 POLICY = "https://www.ebay.com/help/selling/selling-tools/terapeak-research-and-SEO?id=4853"
 
 
@@ -208,6 +212,39 @@ def exact_match(product, row, *, match_code=True):
 
 def known_reviewed_product(name):
     return any(exact_match({"name": name}, row) for row in REVIEWED)
+
+
+def saved_sale_reference(row):
+    """Explain a saved listing without treating an earlier check as live sale data."""
+    stamp, observed = row.get("checkedAt"), row.get("observationDate")
+    comparable = row.get("priceRole") == COMPARISON
+    scope = " · ".join(str(value) for value in (row.get("variant"), row.get("market") or row.get("country")) if value)
+    dated = f"Published sale date {observed}. " if observed else ""
+    if comparable:
+        detail = row.get("conditions") or "The reviewed sale describes a different variant."
+    else:
+        detail = "The saved listing is a lead. A current transaction record must confirm the paid price for this report."
+    return {"sourceName":row.get("sourceName") or PUBLISHER, "url":row["recordUrl"],
+            "status":"different product or edition" if comparable else "needs transaction record",
+            "reason":f"{dated}{detail}", "checkedAt":stamp, "observationDate":observed,
+            "recordLocator":row.get("recordLocator"), "scope":scope}
+
+
+def reviewed_comparable_badge(row, clock):
+    item = row.get("transactionId")
+    if row.get("priceRole") != COMPARISON or not (review := VIEWED_LISTING_BADGES.get(item)):
+        return None
+    count, viewed = review
+    if boundary(viewed) > clock:
+        return None
+    return {"label":"Different listing’s cumulative sales badge", "value":f"{count:,} sold · cumulative eBay listing badge",
+            "priceRole":COMPARABLE_BADGE, "status":"sourced", "comparisonOnly":True, "displayOnly":True, "useForCost":False,
+            "sourceName":PUBLISHER, "source":row["recordUrl"], "recordUrl":row["recordUrl"],
+            "recordLocator":f"Item {item} · listing quantity panel · sold badge", "checkedAt":viewed,
+            "checkedAtBasis":"Public snapshot viewed, snapshot date unpublished", "variant":row["variant"],
+            "market":row.get("market"), "country":row.get("country"),
+            "conditions": ("The public snapshot lists sales for the whole listing. The reporting period and snapshot date are unpublished. "
+                           "This is a different kit. The badge is excluded from the exact product’s count and profit.")}
 
 
 def reviewed_completed_sales(subject, direction, *, as_of=None, marketplace=None):

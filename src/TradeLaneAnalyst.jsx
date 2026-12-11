@@ -1,7 +1,9 @@
-import {Fragment, lazy, Suspense, useEffect, useRef, useState} from 'react'
-import {ArrowRight, Calculator, Clock3, ImagePlus, LoaderCircle, Square, X} from 'lucide-react'
+import {lazy, Suspense, useEffect, useRef, useState} from 'react'
+import {ArrowUp, Calculator, Clock3, ImagePlus, LoaderCircle, Square, X} from 'lucide-react'
 import {api} from './store.js'
-import {RecordLink, TradeLaneMarket, TradeLaneSources, oldRecord, recordDate} from './TradeLaneSources.jsx'
+import {TradeLaneMarket, TradeLaneSources, oldRecord} from './TradeLaneSources.jsx'
+import {RecordLink, recordDate} from './RecordLink.jsx'
+import ProductSourcing from './ProductSourcing.jsx'
 import './tradeLane.css'
 
 const TradeLaneCalculator = lazy(()=>import('./TradeLaneCalculator.jsx'))
@@ -58,42 +60,122 @@ function TrendTable({records,roundup}) {
   </div>
 }
 
-function ResearchAnswer({result,onCalculate}) {
+function LaunchTable({scope}) {
+  const rows = scope.records || []
+  const displayed = [], used = new Set(), categories = new Set()
+  const append = (row)=>{
+    const key = `${row.value}|${row.releaseDate}`
+    if (used.has(key)) return
+    used.add(key)
+    categories.add(row.category)
+    displayed.push(row)
+  }
+  if (scope.listRequested) for (const row of rows) {
+    if (!categories.has(row.category) && displayed.length < scope.limit) append(row)
+  }
+  for (const row of rows) {
+    if (scope.listRequested ? displayed.length >= scope.limit : row.releaseDate !== rows[0].releaseDate) break
+    append(row)
+  }
+  displayed.sort((a,b)=>b.releaseDate.localeCompare(a.releaseDate))
+  const providers = scope.marketplaces || []
+  return <div className="tl-trends">
+    <p className="tl-note">Launch dates checked for China from {scope.from} through {scope.to}. Marketplaces checked {providers.join(', ')}.</p>
+    {displayed.length>0 && <div className="tl-scroll" role="region" aria-label="China product releases" tabIndex={0}>
+      <table><caption>New products in China</caption>
+        <thead><tr><th scope="col">Product</th><th scope="col">Launch date</th><th scope="col">Marketplace records</th><th scope="col">Brand evidence</th></tr></thead>
+        <tbody>{displayed.map(row=>{
+          const matches = row.marketplaceMatches || []
+          const catalog = [...new Map((row.marketplaceCatalogMatches || []).map(match=>[match.recordUrl,match])).values()]
+          const cited = new Set([...matches,...catalog].map(match=>match.marketplace))
+          const channels=(row.marketplaceChannels || []).filter(market=>!cited.has(market))
+          return <tr key={`${row.value}|${row.releaseDate}`}>
+            <th scope="row">{row.value}<small>{row.category}</small></th>
+            <td><time dateTime={row.releaseDate}>{chinaDay.format(new Date(row.releaseDate))}</time>
+              <small>{{'brand-announced-date':'Brand-announced sale date','brand-sale-announcement':'Brand reported on sale by this date'}[row.launchBasis] || 'Brand-verified first sale'}</small></td>
+            <td>{matches.map(match=><span key={match.recordUrl}><RecordLink url={match.recordUrl}>{match.marketplace}</RecordLink> · listing checked</span>)}
+              {catalog.map(match=><span key={match.recordUrl}><RecordLink url={match.recordUrl}>{match.marketplace}</RecordLink> · exact catalog entry</span>)}
+              {channels.length>0 && <small>{channels.join(', ')} · named by brand</small>}
+              {!matches.length && !catalog.length && !channels.length && <small>No exact public listing matched</small>}</td>
+            <td><RecordLink url={row.recordUrl}>{row.sourceName || 'Official brand record'}</RecordLink>
+              <details><summary>View evidence</summary><p>{row.conditions}</p><p>{row.recordLocator}</p></details></td>
+          </tr>
+        })}</tbody>
+      </table>
+    </div>}
+  </div>
+}
+
+function ResearchSection({section, charts, roundup, launch, recommendation}) {
+  const showTrends = charts.length > 0 && section.title === 'Product and demand'
+  const showLaunch = launch?.marketplaceAttempts?.length && section.title === 'Product and demand'
+  const paragraphs = showTrends ? section.paragraphs?.filter(p=>!charts.some(row=>p.text.includes(row.product)
+    && p.citations?.some(c=>c.url===row.chartUrl))) : section.paragraphs
+  return <section className="tl-answer-section">
+    <h3>{section.title}</h3>
+    {showTrends && <TrendTable records={charts} roundup={roundup}/>}
+    {showLaunch ? <LaunchTable scope={launch}/> : null}
+    {showLaunch && launch.records?.length ? null : paragraphs?.length ? paragraphs.map((p,i)=>{
+      const verdict=section.title==='Recommendation' && i===0 && recommendation
+      const content=verdict && p.text.startsWith(verdict+'. ') ? p.text.slice(verdict.length+2) : p.text
+      return <div className="tl-paragraph" key={i}>{verdict && <b className="tl-verdict" data-verdict={verdict.toLowerCase()}>{verdict}</b>}
+        <p>{content}</p>{citations(p.citations)}</div>
+    }) : !showTrends && <div className="tl-paragraph"><p>{section.text}</p>{citations(section.citations)}</div>}
+  </section>
+}
+
+function ResearchAnswer({result,onCalculate,onCheckoutEvidence}) {
   const {report,sections=[],sourceChecks=[]} = result
-  const hasMetrics = report && (report.productOverview || report.investmentContext || report.productEvidence || report.economics || report.productQueryScope)
+  const aliOnly = report?.sourceScope==='aliexpress-only'
+  const hasMetrics = !aliOnly && report && (report.productOverview || report.investmentContext || report.productEvidence || report.economics || report.productQueryScope)
+  const showCompetitors = !aliOnly && (hasMetrics || report?.competitorAnalysis)
+  const audited = new Set(sourceChecks.filter(check=>check.url && check.reason).map(check=>check.url+'\n'+check.reason))
+  const sellerAttempts = showCompetitors ? [...(report.productEvidence?.attempts || []), ...(report.costSourceChecks || [])]
+    .filter(check=>!audited.has(check.url+'\n'+check.reason)) : []
   const charts = chartProducts(report?.trendRoundup)
+  const compact = hasMetrics && !report.trendRoundup && !report.launchResearch
+  const conflicts = compact ? (report.evidenceConflicts || []).filter(conflict=>conflict.material && conflict.status==='unresolved') : []
+  const mainSections = compact ? sections.filter(section=>section.title === 'Recommendation') : sections
+  const detailSections = compact ? sections.filter(section=>section.title !== 'Recommendation') : []
   const timestamp=Date.parse(result.checkedAt)
+  const renderSection = (section,index) => <ResearchSection key={section.title+'-'+index} section={section} charts={charts}
+    roundup={report?.trendRoundup} launch={report?.launchResearch} recommendation={result.recommendation}/>
   return <article className="tl-answer" aria-label="Product analysis">
     <header className="tl-answer-head"><div><h2>{result.title}</h2>
       <small><Clock3 size={13}/>{result.cached?'Cached research':'Research checked'} {Number.isFinite(timestamp) && new Intl.DateTimeFormat('en',{dateStyle:'medium',timeStyle:'short'}).format(timestamp)}
-        {result.modelProvider && ' · '+(String(result.modelProvider).toLowerCase().includes('openai')?'OpenAI-assisted':'Free research')}</small></div></header>
-    {sections.map((section,index)=>{
-      const showTrends = charts.length>0 && section.title==='Product and demand'
-      const paragraphs = showTrends ? section.paragraphs?.filter(p=>!charts.some(row=>p.text.includes(row.product)
-        && p.citations?.some(c=>c.url===row.chartUrl))) : section.paragraphs
-      return <Fragment key={section.title+'-'+index}><section className="tl-answer-section">
-      <h3>{section.title}</h3>
-      {showTrends && <TrendTable records={charts} roundup={report.trendRoundup}/>}
-      {paragraphs?.length ? paragraphs.map((p,i)=>{
-        const verdict=section.title?.toLowerCase()==='recommendation' && i===0 && result.recommendation
-        const text=verdict && p.text.startsWith(verdict+'. ') ? p.text.slice(verdict.length+2) : p.text
-        return <div className="tl-paragraph" key={i}>{verdict && <b className="tl-verdict" data-verdict={verdict.toLowerCase()}>{verdict}</b>}<p>{text}</p>{citations(p.citations)}</div>
-      }) : !showTrends &&
-        <div className="tl-paragraph"><p>{section.text}</p>{citations(section.citations)}</div>}
-    </section>
-    {index===0 && hasMetrics && <div className="tl-report"><Suspense fallback={<p role="status">Loading the product table…</p>}>
-      <ProductDataTable report={report}/>
-      {report.competitorAnalysis && <CompetitorAnalysis analysis={report.competitorAnalysis} product={report.title} attempts={report.productEvidence?.attempts} />}
+        {result.modelProvider && ' · '+(String(result.modelProvider).toLowerCase().includes('openai')?'OpenAI-assisted':'Free research')}</small></div>
+      {result.calculatorInputs && <button type="button" className="tl-button" onClick={()=>onCalculate(result)}>
+        <Calculator size={16}/>Send figures to calculator</button>}
+    </header>
+    {mainSections.slice(0,1).map(renderSection)}
+    {aliOnly && <ProductSourcing report={report} onCheckoutEvidence={onCheckoutEvidence}/>}
+    {conflicts.length>0 && <aside className="tl-warning tl-figure-conflicts" aria-label="Conflicting figures">
+      <strong>Conflicting figures</strong>
+      {conflicts.map(conflict=><details key={conflict.id}>
+        <summary>{conflict.label}</summary>
+        <p>{conflict.reason}</p>
+        <ul>{(conflict.records || []).map((record,i)=><li key={i}>
+          <strong>{record.value}</strong>{record.checkedAt && <> · Checked {recordDate(record.checkedAt)}</>}{' '}
+          <RecordLink url={record.recordUrl}>{record.sourceName || 'Source record'}</RecordLink>
+        </li>)}</ul>
+        {conflict.next && <p>{conflict.next}</p>}
+      </details>)}
+    </aside>}
+    {showCompetitors && <div className="tl-report"><Suspense fallback={<p role="status">Loading product records…</p>}>
+      {hasMetrics && <ProductDataTable report={report} compact={compact} calculatorInputs={result.calculatorInputs}/>}
+      {hasMetrics && <ProductSourcing report={report} onCheckoutEvidence={onCheckoutEvidence}/>}
+      <CompetitorAnalysis inline analysis={report.competitorAnalysis} product={report.title || result.title} attempts={sellerAttempts}/>
     </Suspense></div>}
-    </Fragment>})}
+    {mainSections.slice(1).map(renderSection)}
+    {detailSections.length>0 && <details className="tl-analysis-details"><summary>Analysis notes and sources</summary>
+      {detailSections.map(renderSection)}
+    </details>}
     {sourceChecks.length>0 && <details className="tl-checks"><summary>Source checks ({sourceChecks.length})</summary>
       <ul>{sourceChecks.map((source,index)=><li key={index}><RecordLink url={source.url || source.recordUrl}>{source.name || source.sourceName || source.title || 'Source record'}</RecordLink>
         {source.status && <strong> · {source.status}</strong>}{source.checkedAt && <small> · {recordDate(source.checkedAt)}</small>}
         {(source.reason || source.detail) && <p>{source.reason || source.detail}</p>}</li>)}</ul>
     </details>}
     {result.warnings?.length>0 && <div className="tl-warning">{result.warnings.map((warning,i)=><p key={i}>{warning}</p>)}</div>}
-    {result.calculatorInputs && <button type="button" className="tl-button" onClick={()=>onCalculate(result)}>
-      <Calculator size={16}/>Send figures to calculator</button>}
   </article>
 }
 
@@ -119,6 +201,7 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
   const [consent,setConsent] = useState(false)
   const [seed,setSeed] = useState(null)
   const active = useRef(null), readId = useRef(0), file = useRef(null), prompt = useRef(null), answer = useRef(null)
+  const checkoutInput = useRef(null)
   useEffect(()=>{
     if (turns.length && answer.current?.getClientRects().length) {
       answer.current.focus({preventScroll:true})
@@ -224,13 +307,14 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
   const latest=turns.at(-1)
   const quick=[
     ['Best product trends','Which physical products are trending across different categories in '+market+'?'],
-    ['Newest products','Find the most recent product launches you can verify in '+market+'.'],
+    ['Newest products','List product releases across different categories in '+market+'.'],
     ['What to sell with $2,000','What physical products could I import and sell with a $2,000 budget?',2000],
   ]
   return <div className="trade-lane">
     <header className="tl-header"><h1>TradeLane Analyst</h1>
       <div className="tl-direction" role="group" aria-label="TradeLane direction">{Object.entries(directions).map(([key,label])=>
-        <button key={key} type="button" disabled={busy} aria-pressed={direction===key} onClick={()=>changeDirection(key)}>{label}</button>)}</div>
+        <button key={key} type="button" disabled={busy} aria-pressed={direction===key} onClick={()=>changeDirection(key)}>
+          <span className={key==='CN_US'?'flag china':'flag usa'} aria-hidden="true"/>{label}</button>)}</div>
     </header>
     <div className="tl-tabs" role="tablist" aria-label="TradeLane views">{tabs.map(([id,label],index)=><button type="button" key={id}
       id={'tl-tab-'+id} role="tab" tabIndex={tab===id?0:-1} aria-selected={tab===id} aria-controls={'tl-view-'+id}
@@ -240,27 +324,37 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
         event.preventDefault();chooseTab(tabs[to][0]);document.getElementById('tl-tab-'+tabs[to][0])?.focus()
       }}>{label}</button>)}</div>
     <div hidden={tab!=='ask'} role="tabpanel" id="tl-view-ask" aria-labelledby="tl-tab-ask">
-      <section className="tl-panel tl-composer"><h2>Ask the analyst</h2>
-        <div className="tl-quick">{quick.map(([label,q,b])=><button key={label} type="button" disabled={busy || reading} onClick={()=>{setDraft(q);if(b)setBudget(String(b));prompt.current?.focus()}}>{label}</button>)}</div>
+      <section className="tl-panel tl-composer">
+        <header className="tl-composer-head">
+          <h2>Ask the analyst</h2>
+          <div className="tl-quick">{quick.map(([label,q,b])=><button key={label} type="button" disabled={busy || reading} onClick={()=>{setDraft(q);if(b)setBudget(String(b));prompt.current?.focus()}}>{label}</button>)}</div>
+        </header>
         <form onSubmit={event=>{event.preventDefault();submit()}}>
-          <label className="tl-field">{latest?'Follow-up question':'Product or question'}<textarea aria-label={latest?'Follow-up question':'Product or question'} ref={prompt} value={draft} disabled={busy} rows={3} maxLength={16000}
-            placeholder={latest?'Ask about '+latest.result.title+'…':'Enter a product name, website link or question…'} onChange={e=>setDraft(e.target.value)}
-            onPaste={e=>{const image=Array.from(e.clipboardData.files).find(f=>f.type.startsWith('image/'));if(image){e.preventDefault();attach(image)}}}/></label>
-          <div className="tl-details-row"><div>
-            <button type="button" className="tl-button" disabled={busy} onClick={()=>file.current?.click()}><ImagePlus size={17}/>Attach photo</button>
-            <input hidden ref={file} aria-label="Product photo" accept="image/jpeg,image/png,image/webp" type="file" onChange={e=>{attach(e.target.files[0]);e.target.value=''}}/>
-            {reading && <span role="status" className="tl-note"> Reading photo…</span>}
+          <div className="tl-entry">
+            <label className="tl-field">{latest?'Follow-up question':'Product or question'}<textarea aria-label={latest?'Follow-up question':'Product or question'} ref={prompt} value={draft} disabled={busy} rows={3} maxLength={16000}
+              placeholder={latest?'Ask about '+latest.result.title+'…':'Enter a product name, website link or question…'} onChange={e=>setDraft(e.target.value)}
+              onPaste={e=>{const image=Array.from(e.clipboardData.files).find(f=>f.type.startsWith('image/'));if(image){e.preventDefault();attach(image)}}}/></label>
+            <div className="tl-details-row">
+              <button type="button" className="tl-attach" disabled={busy} onClick={()=>file.current?.click()}><ImagePlus size={16}/>Attach photo</button>
+              <input hidden ref={file} aria-label="Product photo" accept="image/jpeg,image/png,image/webp" type="file" onChange={e=>{attach(e.target.files[0]);e.target.value=''}}/>
+              {reading && <span role="status" className="tl-note">Reading photo…</span>}
+              {busy ? <button key="stop" type="button" className="tl-button tl-submit" onClick={event=>{event.preventDefault();stop()}}><Square size={14}/>Stop</button> :
+                <button key="analyze" type="submit" className="tl-primary tl-submit" disabled={reading || (!draft.trim() && !photo && !pageText.trim())}>Analyze <ArrowUp size={16}/></button>}
+            </div>
             {photo && <div className="tl-preview"><img src={photo.data} alt="Attached product"/><span>{photo.name}</span>
               <button type="button" aria-label="Remove photo" disabled={busy} onClick={()=>setPhoto(null)}><X size={15}/></button></div>}
-          </div><label className="tl-field tl-budget">Budget in USD (optional)<input type="number" min="0.01" step="any" disabled={busy} value={budget} onChange={e=>setBudget(e.target.value)} placeholder="USD"/></label></div>
-          <details className="tl-page-text"><summary>Paste text from a listing</summary><label className="tl-field">Page text<textarea aria-label="Page text" rows={4} maxLength={16000}
-            value={pageText} disabled={busy} onChange={e=>setPageText(e.target.value)}/></label></details>
+          </div>
+          <div className="tl-options">
+            <label className="tl-field tl-budget">Budget in USD (optional)<input type="number" min="0.01" step="any" disabled={busy} value={budget} onChange={e=>setBudget(e.target.value)} placeholder="USD"/></label>
+            <details className="tl-page-text" ref={checkoutInput}><summary>Paste text from a listing</summary>
+              <p className="tl-note">For a checkout record, start with “AliExpress checkout” and include the item URL, seller, selected variant, capture date, quantity, destination, and charge breakdown.</p>
+              <label className="tl-field">Page text<textarea aria-label="Page text" rows={4} maxLength={16000}
+              value={pageText} disabled={busy} onChange={e=>setPageText(e.target.value)}/></label></details>
+          </div>
           {openai ? <label className="tl-opt-in"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/>
             <span>Use OpenAI for this question<small>Your input, relevant conversation context and any photo go to OpenAI. API and web search charges may apply to the configured account.</small></span></label> :
             <p className="tl-note">Free research uses public sources. OpenAI is off.</p>}
           <div className="tl-actions">
-            {busy ? <button key="stop" type="button" className="tl-button" onClick={event=>{event.preventDefault();stop()}}><Square size={14}/>Stop</button> :
-              <button key="analyze" type="submit" className="tl-primary" disabled={reading || (!draft.trim() && !photo && !pageText.trim())}>Analyze <ArrowRight size={16}/></button>}
             {latest && <button type="button" className="tl-button" disabled={busy} onClick={()=>{resetTopic();prompt.current?.focus()}}>New topic</button>}
             <span className="tl-note">20 questions per hour</span>
           </div>
@@ -270,7 +364,13 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
       </section>
       {turns.length>1 && <details className="tl-panel tl-history"><summary>Earlier questions ({turns.length-1})</summary>
         {turns.slice(0,-1).map(turn=><details key={turn.id}><summary>{turn.label}</summary><ResearchAnswer result={turn.result} onCalculate={sendToCalculator}/></details>)}</details>}
-      {latest && <section className="tl-panel tl-result" ref={answer} tabIndex={-1} aria-label="Latest research result"><ResearchAnswer result={latest.result} onCalculate={sendToCalculator}/></section>}
+      {latest && <section className="tl-panel tl-result" ref={answer} tabIndex={-1} aria-label="Latest research result"><ResearchAnswer
+        result={latest.result} onCalculate={sendToCalculator} onCheckoutEvidence={()=>{
+          const details = checkoutInput.current
+          if (!details) return
+          details.open = true
+          details.querySelector('textarea')?.focus()
+        }}/></section>}
     </div>
     <div hidden={tab!=='cost'} role="tabpanel" id="tl-view-cost" aria-labelledby="tl-tab-cost">{(calcVisited || tab==='cost') && <Suspense fallback={<p role="status">Opening calculator…</p>}><TradeLaneCalculator direction={direction} seed={seed}/></Suspense>}</div>
     <div hidden={tab!=='market'} role="tabpanel" id="tl-view-market" aria-labelledby="tl-tab-market">{tab==='market' && <TradeLaneMarket direction={direction} onTrends={()=>{setDraft(quick[0][1]);chooseTab('ask');requestAnimationFrame(()=>prompt.current?.focus())}}/>}</div>

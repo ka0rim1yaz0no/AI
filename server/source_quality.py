@@ -175,15 +175,18 @@ def assess(row, evidence, doc, report, field=None, as_of=None):
         return finding("date-unknown","The validity end precedes its start. Confirm both dates at the source.")
     if (ends and ends < as_of) or row.get("validityStatus")=="expired":
         return finding("expired",f"The stated validity ended on {valid_until}. Keep this as a past observation and request a renewed quote.")
-    chart_day=as_of.astimezone(timezone(timedelta(hours=8))).date() if row.get("chartTiming") or is_rank else None
+    record_day=as_of.astimezone(timezone(timedelta(hours=8))).date() if row.get("chartTiming") or is_rank else None
+    if row.get("releaseDate") and (launch := report.get("launchResearch")) and row.get("country")==launch.get("targetMarket"):
+        from manufacturer_releases import local_day
+        record_day=local_day(launch["targetMarket"],as_of,launch.get("timezone"))
     def ahead(moment,raw):
         if not moment:
             return False
-        if chart_day and re.fullmatch(r"\d{4}-\d{2}-\d{2}",str(raw or "")):
-            return moment.date()>chart_day
+        if record_day and re.fullmatch(r"\d{4}-\d{2}-\d{2}",str(raw or "")):
+            return moment.date()>record_day
         return moment>as_of
     period_start=period_starts(period)
-    future_period=bool(period_start and (period_start.date()>chart_day if chart_day else period_start>as_of))
+    future_period=bool(period_start and (period_start.date()>record_day if record_day else period_start>as_of))
     if row.get("validityStatus")=="future" or future_period or any(ahead(moment,raw) for moment,raw in
             ((begins,valid_from),(effective_moment,effective),(observation_moment,observed),(pub_moment,published),(checked,check))):
         return finding("future","A stated start, observation, publication or check date is still ahead. The record cannot establish a current figure.")

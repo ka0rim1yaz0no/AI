@@ -23,11 +23,30 @@ const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe'
 let browser
 const ts='2026-12-08T18:00:00Z'
 const evidence={url:'https://example.org/sale/42',title:'Fixture sale record',date:'2026-06-01',dateKind:'observed',old:true}
+const checkout=(seller,price,shipping,total,rank)=>({
+  seller,price,shipping,marketplace:seller,variant:'Test coffee press',packQuantity:1,country:'US',currency:'USD',condition:'New',
+  recordUrl:`https://example.org/shop/${rank}`,recordLocator:'Exact product offer',checkedAt:ts,
+  shippingDestination:'97201',deliveredPriceRank:rank,
+  landedRecord:{status:'calculated',label:'Published delivered price',value:total,recordUrl:`https://example.org/cart/${rank}`,
+    recordLocator:'Portland order total',calculationInputs:[{label:'Oregon sales tax',value:'No general sales tax',status:'sourced',
+      recordUrl:'https://example.org/tax/oregon',recordLocator:'Oregon sales tax'}]},
+})
+const sellers=[checkout('Store Birch','USD 24.00','USD 3.00','USD 27.00',1),checkout('Store Cedar','USD 20.00','USD 11.00','USD 31.00',2)]
+const sellerGroup={market:'United States',currency:'USD',variant:'Test coffee press',condition:'New',packQuantity:1,offers:sellers,
+  deliveryComparison:'Delivered prices include freight and comparable tax.',deliveredPriceSpread:'USD 4.00'}
+const otherItem={...checkout('Store Maple','USD 40.00','USD 1.00','USD 41.00',3),variant:'Test coffee press with case',
+  alternativeBundle:true,deliveredPriceRank:null}
+const otherGroup={...sellerGroup,variant:otherItem.variant,offers:[otherItem],deliveredPriceSpread:null,deliveryComparison:null}
+const listingPrice={label:'Catalog item price',priceRole:'shop-catalog-price-reference',value:'USD 24.00',amount:'24',currency:'USD',
+  status:'sourced',country:'US',variant:'Test coffee press',recordUrl:sellers[0].recordUrl,recordLocator:'Exact item in catalog',checkedAt:ts}
+const productReport={title:'Test coffee press',direction:'CN_US',checkedAt:ts,sections:[{items:[listingPrice]}],investmentContext:{quantityAssumed:true},
+  competitorAnalysis:{asOf:ts,sellerCount:3,summary:'Store Birch has the lowest verified delivered price at USD 27.00.',currencyGroups:[sellerGroup,otherGroup]}}
 const result={
   title:'Test coffee press',recommendation:'Test small',kind:'tradelane',checkedAt:ts,modelProvider:'free-sources',cached:true,
   sections:[{title:'Recommendation',paragraphs:[{text:'Test small. Compare delivered offers.',citations:[]}]},
     {title:'Prices',paragraphs:[{text:'Completed transaction for this test fixture.',citations:[evidence]}]}],
-  calculatorInputs:{name:'Test coffee press',unitPrice:20,quantity:2},sourceChecks:[{title:'Merchant',status:'Access blocked',reason:'HTTP 403',checkedAt:ts}],
+  report:productReport,calculatorInputs:{name:'Test coffee press',unitPrice:20,quantity:2},
+  sourceChecks:[{title:'Merchant',status:'Access blocked',reason:'HTTP 403',checkedAt:ts}],
 }
 const charts=Array.from({length:7},(_,i)=>({product:i===0?'Stainless stockpot':'Chart product '+(i+1),rank:i+1,
   category:'Kitchen',marketplace:'JD',platform:'Rank publisher',chartUrl:'https://example.org/chart/'+i,
@@ -72,8 +91,31 @@ try {
   await expect(page.getByRole('article',{name:'Product analysis'})).toContainText('Cached research')
   assert.equal(submissions[0].allowExternalAi,false)
   assert.equal(submissions[0].budget,2000)
+  const data=page.getByRole('table',{name:'Product data'})
+  await expect(data.getByRole('row',{name:/Destination retail asking price/}).getByText('USD 24.00',{exact:true})).toBeVisible()
+  await expect(data.getByRole('row',{name:/Supplier item price/})).not.toContainText('USD 24.00')
+  await expect(page.getByRole('table',{name:'Visible seller prices'})).toHaveCount(0)
+  await expect(page.getByText('Completed transaction for this test fixture.',{exact:true})).toBeHidden()
+  await page.getByText('Analysis notes and sources',{exact:true}).click()
   await expect(page.locator('.tl-citations')).toContainText('observed Jun 1, 2026 · Older than 90 days')
   await expect(page.getByRole('link',{name:'Fixture sale record'})).toHaveAttribute('href',evidence.url)
+  const competitors=page.getByRole('region',{name:'Competitor analysis'})
+  const offers=competitors.getByRole('table',{name:'Competitor offers'})
+  await expect(offers).toBeVisible()
+  await expect(offers.getByRole('columnheader',{name:'Shipping & tax'})).toBeVisible()
+  const birch=offers.getByRole('row',{name:/Store Birch/})
+  const cedar=offers.getByRole('row',{name:/Store Cedar/})
+  await expect(birch).toContainText('USD 27.00')
+  await expect(birch).toContainText('Lowest delivered price')
+  await expect(birch).toContainText('Oregon sales tax · No general sales tax')
+  await expect(cedar).not.toContainText('Lowest delivered price')
+  await expect(offers.getByRole('row',{name:/Store Maple/})).toHaveCount(0)
+  await competitors.getByRole('button',{name:'Other variants'}).click()
+  await expect(offers.getByRole('row',{name:/Store Maple/})).toBeVisible()
+  await expect(birch).toHaveCount(0)
+  await competitors.getByRole('button',{name:'Matching offers'}).click()
+  await birch.getByRole('button',{name:/View evidence for Store Birch/}).click()
+  await expect(offers.getByRole('link',{name:'Open original listing'})).toHaveAttribute('href',sellers[0].recordUrl)
   await page.getByRole('button',{name:'Send figures to calculator'}).click()
   await expect(page.getByRole('tab',{name:'Landed cost',exact:true})).toHaveAttribute('aria-selected','true')
   await expect(page.getByRole('textbox',{name:'Product name',exact:true})).toHaveValue('Test coffee press')
@@ -135,6 +177,36 @@ try {
   await expect(table.getByRole('row')).toHaveCount(8)
   assert.equal(await page.locator('.tl-answer-section h3').count(),6)
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+  await page.getByRole('button',{name:'New topic'}).click()
+  reply={...result,report:{...productReport,competitorAnalysis:{
+    asOf:ts,sellerCount:1,summary:'One current offer verified. A seller ranking needs another matching offer.',
+    currencyGroups:[{...sellerGroup,offers:[{...sellers[0],deliveredPriceRank:null}],deliveredPriceSpread:null,
+      deliveryComparison:'A delivered-price ranking needs complete costs from two sellers.'}],
+  }}}
+  await page.getByLabel('Product or question',{exact:true}).fill('Test coffee press')
+  await page.getByRole('button',{name:'Analyze',exact:true}).click()
+  await expect(offers).toBeVisible()
+  await expect(offers).not.toContainText('Lowest delivered price')
+  await expect(competitors).toContainText('1 verified seller')
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+  await page.getByRole('button',{name:'New topic'}).click()
+  reply={...result,report:{...productReport,competitorAnalysis:null,
+    evidenceConflicts:[{id:'duty-1',material:true,status:'unresolved',label:'Base duty rate',
+      reason:'Two different rates for the same entry.',records:[{value:'8%',recordUrl:'https://example.org/tariff/1',sourceName:'Tariff record one'},
+        {value:'12%',recordUrl:'https://example.org/tariff/2',sourceName:'Tariff record two'}]}],
+    costSourceChecks:[{sourceName:'Seller marketplace',status:'requires-approved-api',reason:'A seller lookup needs API access.',
+      url:'https://example.org/merchant',checkedAt:ts}]}}
+  await page.getByLabel('Product or question',{exact:true}).fill('Test coffee press')
+  await page.getByRole('button',{name:'Analyze',exact:true}).click()
+  await expect(competitors).toContainText('No current seller offer matched this product.')
+  await expect(offers).toHaveCount(0)
+  const conflict=page.getByRole('complementary',{name:'Conflicting figures'})
+  await expect(conflict).toBeVisible()
+  await conflict.getByText('Base duty rate',{exact:true}).click()
+  await expect(conflict.getByRole('link',{name:'Tariff record one'})).toHaveAttribute('href','https://example.org/tariff/1')
+  await expect(conflict.getByRole('link',{name:'Tariff record two'})).toHaveAttribute('href','https://example.org/tariff/2')
+  await competitors.getByText('Source checks (1)',{exact:true}).click()
+  await expect(competitors.getByText('Requires approved API',{exact:true})).toBeVisible()
   assert.deepEqual(errors,[])
-  console.log('PASS TradeLane desktop, mobile dark mode, fonts, free default, follow-up, consent, citation age, cancel, calculator, both routes and directory.')
+  console.log('PASS TradeLane desktop, mobile dark mode, fonts, free default, follow-up, consent, citation age, cancel, calculator, both routes, directory, and two-, one- and zero-seller coverage.')
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve))}

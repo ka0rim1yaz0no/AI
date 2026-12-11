@@ -29,7 +29,7 @@ async function scenario(label,exercise){
     const {id,chatId}=await reply.json()
     chats.add(chatId)
     const view=page.locator('.chat-turn').nth(index)
-    await expect(view.locator('.chat-answer')).toBeVisible({timeout:180000})
+    await expect(view.locator('.answer-actions')).toBeVisible({timeout:180000})
     const job=await (await context.request.get(site+'/api/jobs/'+id)).json()
     assert.equal(job.status,'done')
     const result=job.result
@@ -63,6 +63,32 @@ async function scenario(label,exercise){
 }
 
 const checks=[
+  ['Live prices in the default chat and saved turn',async (turn,page)=>{
+    const {result,view,chatId}=await turn('Moondrop Chu II')
+    assert.equal(result.title,'Moondrop Chu II')
+    assert.equal(result.productEvidence?.aliexpress?.marketplace,'AliExpress')
+    const prices=view.getByRole('table',{name:'Product data'})
+    await expect(prices).toBeVisible()
+    for(const seller of ['Linsoul','SHENZHENAUDIO']){
+      const offer=result.productEvidence.observations.find(row=>row.seller?.toLowerCase().includes(seller.toLowerCase()))
+      assert.ok(offer?.value && offer.merchantLocation?.country==='CN',seller)
+      const row=prices.locator('.product-data-figure').filter({hasText:seller})
+      await expect(row.getByText(offer.value,{exact:true})).toBeVisible()
+      await expect(row.getByRole('link',{name:'Seller based in Shenzhen, China'})).toHaveAttribute('href',offer.merchantLocation.recordUrl)
+    }
+    await page.reload()
+    await expect(page.getByRole('table',{name:'Product data'}).getByText('USD 19.54',{exact:true}).first()).toBeVisible()
+    assert.ok(chatId)
+  }],
+  ['Live landed fallback in the default chat',async turn=>{
+    const {result,view}=await turn('FNIRSI HS-02A kit to Portland 97201')
+    assert.equal(result.title,'FNIRSI HS-02A kit')
+    assert.equal(result.sourcingComparison?.destination,'Portland, OR 97201')
+    const offer=result.sourcingComparison.offers.find(row=>row.seller==='OpenELAB')
+    assert.ok(offer?.components.length>=4)
+    await expect(view.getByRole('table',{name:'Product data'})).toBeVisible()
+    await expect(view.getByRole('table',{name:'Product data'}).getByRole('row',{name:/^Landed cost/})).toContainText(offer.value)
+  }],
   ['Readiness, history, product name and projected contribution',async (turn,page)=>{
     const initial=await turn(readiness)
     assert.equal(initial.result.kind,'general')
@@ -189,7 +215,10 @@ try{
   await status.close()
   assert.equal(config.costPolicy,'local-only')
   assert.ok(!config.externalAIAvailable&&!config.externalImagesAvailable)
-  for(let i=0;i<checks.length;i+=2)await Promise.all(checks.slice(i,i+2).map(([name,work])=>scenario(name,work)))
+  const filter=process.argv.slice(2).join(' ').toLowerCase()
+  const selected=checks.filter(([name])=>!filter || name.toLowerCase().includes(filter))
+  assert.ok(selected.length,'No matching live scenarios')
+  for(let i=0;i<selected.length;i+=2)await Promise.all(selected.slice(i,i+2).map(([name,work])=>scenario(name,work)))
   const failures=observations.filter(item=>!item.passed)
   await mkdir('test-results',{recursive:true})
   await writeFile('test-results/AISSISTLY-analyst-live.json',JSON.stringify({checkedAt:new Date().toISOString(),site,observations},null,2)+'\n')

@@ -98,7 +98,8 @@ PRODUCT_TABLE = re.compile(
 TABLE_REFERENCE = re.compile(r"(?:it|this|that|(?:this|that|the|selected|chosen|current)\s+(?:product|item|model|one))", re.I)
 TABLE_OPTIONS = re.compile(r"\s+with\s+(?:only\s+)?(?:verified (?:rows|numbers|data|figures|sources)|sources|evidence|citations)[.?! ]*$", re.I)
 TABLE_BRAND = re.compile(r"^(?:Adidas|AeroPress|Apple|ASICS|Darn Tough|Dyson|FNIRSI|Hydro Flask|iFixit|IKEA|LEGO|Logitech|"
-                         r"New Balance|Nike|Nintendo|Onitsuka Tiger|Patagonia|Puma|Razer|Samsung|Smartwool)\b\s+\S", re.I)
+                         r"Moondrop|MoveArtly|Naturehike|New Balance|Nike|Nintendo|Onitsuka Tiger|Patagonia|Puma|Razer|"
+                         r"Samsung|Smartwool|TTArtisan)\b\s+\S", re.I)
 NON_PRODUCT_TABLE = re.compile(r"\b(?:multiplication|times table|periodic table|chemical elements|historical timeline|presidents|"
                                r"countries and capitals|world war|verb conjugation|grammar|vocabulary|school schedule|"
                                r"exercise routine|meal plan|class schedule|study schedule|the solar system|planets|"
@@ -1552,6 +1553,13 @@ def respond(payload,previous=None):
             return supplier_route
         if linked:=product_link_request(payload,previous):
             return linked
+        if payload.get("_preferAliexpress") and payload["direction"] == "CN_US":
+            from delivery_scope import named_delivery_prompt, requested_delivery
+
+            subject, delivery = named_delivery_prompt(q,payload["direction"])
+            if delivery and subject != q and standalone_product_name(subject):
+                inquiry = q if requested_delivery(q) else f"{q}\nDestination: {delivery}"
+                return product_look({**payload,"query":inquiry},previous,{"name":subject,"kind":"user-named"})
     if intake:=product_investment.product_intake(payload,previous):
         return intake
     if not image:

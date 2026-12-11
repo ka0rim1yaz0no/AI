@@ -111,8 +111,8 @@ def clipped(text, length):
 
 def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_000, until=None,
                 on_bytes=None, on_headers=None, socket_timeout=5, csv_data=False, pdf_data=False,
-                user_agent="AISSISTLY/1.0 (local product research)", json_media_types=()):
-    """Resolve each hop once and connect to the validated address; preserve TLS SNI."""
+                user_agent="AISSISTLY/1.0 (local product research)", json_media_types=(), head_only=False):
+    """Read a public record or return its HTTP status without a body or redirect follow-up."""
     for _ in range(redirects + 1):
         if guard:
             guard(url)
@@ -146,12 +146,14 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
             conn.sock = sock
             path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
             query = quote(parsed.query, safe="=&%+/?@:$,;!()*'-._~")
-            conn.request("GET", urlunsplit(("", "", path, query, "")), headers={
+            conn.request("HEAD" if head_only else "GET", urlunsplit(("", "", path, query, "")), headers={
                 "User-Agent": user_agent,
                 "Accept": "application/pdf" if pdf_data else "text/csv" if csv_data else "application/json" if json_data else "text/html, application/xml, application/xhtml+xml, text/plain",
                 "Accept-Encoding": "identity",
             })
             res = conn.getresponse()
+            if head_only:
+                return url, res.status
             if res.status in (301, 302, 303, 307, 308) and res.getheader("Location"):
                 url = urljoin(url, res.getheader("Location"))
                 continue
@@ -409,7 +411,7 @@ def model_timeout():
         return 150
 
 
-def discover(query, language, *, limit=3):
+def discover(query, language, *, limit=3, accept=None):
     engine = os.getenv("AISSISTLY_SEARXNG_URL", "").strip()
     if engine:
         arguments = {"q": query, "format": "json", "language": language}
@@ -426,6 +428,8 @@ def discover(query, language, *, limit=3):
             rows = result.get("results") if isinstance(result, dict) else None
             if isinstance(rows, list):
                 urls = [r["url"] for r in rows if isinstance(r, dict) and isinstance(r.get("url"), str) and r["url"].startswith(("https://","http://"))]
+                if accept:
+                    urls = [url for url in urls if accept(url)]
                 if urls:
                     return urls[:limit]
     location = "cn-zh" if language.startswith("zh") else "us-en"
@@ -433,11 +437,13 @@ def discover(query, language, *, limit=3):
     page = Page()
     page.feed(body)
     candidates = []
-    for link in page.links[:limit]:
+    for link in page.links[:limit * 8 if accept else limit]:
         parsed = urlsplit(link)
         target = parse_qs(parsed.query).get("uddg", [link])[0] if parsed.hostname in ("duckduckgo.com", "www.duckduckgo.com") else link
-        if target.startswith(("http://", "https://")):
+        if target.startswith(("http://", "https://")) and (not accept or accept(target)):
             candidates.append(target)
+            if len(candidates) == limit:
+                break
     return candidates
 
 

@@ -324,15 +324,27 @@ def worker():
                     continue
                 payload, previous = started
             with model_progress(lambda phase: update_phase(job, phase)),openai_provider.request_scope(payload) as external:
-                result = respond(payload, previous) if payload["mode"] == "chat" else generate(payload)
+                result = respond({**payload, "_preferAliexpress":True}, previous) if payload["mode"] == "chat" else generate(payload)
             if external["status"]:
                 result["externalAIStatus"]=external["status"]
                 result["modelProvider"]="openai" if external["status"]=="used" else "local-fallback"
             for report in (*result.get("productReports", ()), result):
                 if report.get("kind") == "general":
                     continue
+                sourcing = (payload["mode"] == "chat" and report.get("productOverview")
+                            and (report.get("productEvidence") or {}).get("aliexpress") and not report.get("productQueryScope"))
+                if sourcing:
+                    from tradelane_pages import merchant_locations
+                    from tradelane_research import supplement_delivery
+
+                    supplement_delivery(report)
+                    merchant_locations(report)
                 previous_evidence(job["owner"], report, job.get("chatId"))
                 annotate_report(report)
+                if sourcing:
+                    from tradelane_research import attach_sourcing_comparison
+
+                    attach_sourcing_comparison(report)
                 if focus := report.get("productQueryScope"):
                     excluded = {"future", "expired", "unverified", "directory", "date-unknown"}
                     if focus["metric"] == "price":

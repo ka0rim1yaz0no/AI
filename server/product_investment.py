@@ -1281,6 +1281,11 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
     query=payload.get("query","")
     scope={"direction":route,"marketplace":channel,"quantity":str(q),"subject":identity(name)}
     declared_delivery = requested_delivery(query)
+    prefer_aliexpress = bool(payload.get("_tradelaneLiveRecords")
+                             or payload.get("_preferAliexpress") and route == "CN_US"
+                             or re.search(r"\bAliExpress\b", query, re.I))
+    if prefer_aliexpress:
+        scope["preferredSourcing"]="AliExpress"
     prior_scope = (dossier or {}).get("scope") or {}
     remembered_delivery = prior_scope.get("deliveryDestination") if prior_scope.get("direction") == route else None
     delivery_destination = declared_delivery or state.get("deliveryDestination") or remembered_delivery
@@ -1305,6 +1310,8 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
             options["competitor"] = True
         if payload.get("_tradelaneLiveRecords"):
             options["live_transactions_only"] = True
+        if prefer_aliexpress:
+            options["prefer_aliexpress"] = True
         dossier=product_evidence(context,product,route,quantity=q,as_of=stamp,marketplace=channel,refresh=refresh,
                                  order_text=delivery_text,**options)
         from domestic_checkout_records import checkout_evidence
@@ -1314,6 +1321,9 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
             if verified_checkout[field]:
                 dossier.setdefault(field, []).extend(verified_checkout[field])
         dossier["scope"]=scope
+    if payload.get("_tradelaneLiveRecords"):
+        from tradelane_identity import filter_product_matches
+        filter_product_matches(dossier, name)
     if delivery_destination and not portland_applies(delivery_destination):
         for field in ("observations", "facts"):
             dossier[field] = [row for row in dossier.get(field, []) if not portland_only(row)]
@@ -1403,7 +1413,10 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
     report=add_documented_sale_counts(report)
     if not any(row.get("priceRole") == COMPLETED_SPREAD for section in report["sections"] for row in section["items"]):
         report=add_delivered_spread(report)
-    if not cost_only:
+    # A domestic wholesale record identifies a purchasable pack. A retail price
+    # from another brand or pack cannot give that purchase a break-even point.
+    wholesale_scope = any(row.get("priceRole") == "china-wholesale-listing" for row in dossier.get("facts", []))
+    if not cost_only and not wholesale_scope:
         report=add_market_break_even(report)
         report=add_freight_screen(report)
         report=add_public_resale_scenario(report)
