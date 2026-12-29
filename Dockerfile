@@ -1,8 +1,12 @@
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /build
+# The Linux prebuild uses Python's zipfile to package the optional checkout reader.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY index.html vite.config.js ./
+COPY scripts/build-checkout-extension.mjs scripts/bundle-checkout-ocr.mjs ./scripts/
+COPY checkout-extension ./checkout-extension
 COPY public ./public
 COPY src ./src
 ARG VITE_BROWSER_REPORTS=false
@@ -16,7 +20,8 @@ COPY server/requirements-host.txt ./server/requirements-host.txt
 RUN pip install --no-cache-dir -r server/requirements-host.txt && useradd --create-home app && mkdir -p /app/data && chown app:app /app/data
 COPY --from=frontend /build/dist ./dist
 COPY server/*.py ./server/
-COPY server/AISSISTLY_Trade_Reference_Sources.json server/AISSISTLY_Training_Sourcebook.json server/AISSISTLY_Product_Categories.json server/AISSISTLY_Analyst_Model.json ./server/
+# Only allowlisted reference data enters the build context (see .dockerignore).
+COPY server/*.json ./server/
 USER app
 ENV AISSISTLY_DB=/app/data/AISSISTLY.sqlite3 AISSISTLY_PUBLIC=1 PORT=8765
 EXPOSE 8765

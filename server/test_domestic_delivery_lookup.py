@@ -24,6 +24,14 @@ def listing(*, title="Blackwing 602 Pencils (Set of 12)", option="Default Title"
 
 
 class DomesticDeliveryLookupTests(unittest.TestCase):
+    def test_accessories_cannot_open_a_checkout_for_the_named_main_product(self):
+        for name, title in (("makeup wipes", "Dispenser for makeup wipes"),
+                            ("FNIRSI HS-02A kit", "FNIRSI HS-02A kit without soldering iron, tips only"),
+                            ("yoga mat", "Cotton towel for yoga mat")):
+            with self.subTest(title=title):
+                self.assertIsNone(catalog_variant(listing(title=title), lead(), name))
+        self.assertIsNotNone(catalog_variant(listing(title="Makeup Wipes Dispenser"), lead(), "makeup wipes dispenser"))
+
     def test_exact_pack_binds_the_retailers_live_variant(self):
         match = catalog_variant(listing(), lead(), NAME)
         self.assertEqual(match["product"]["gtin"], "00" + GTIN)
@@ -93,6 +101,35 @@ class DomesticDeliveryLookupTests(unittest.TestCase):
                                                                {**result, "seller": {"domain": "shop.example"}}]}]}
         exact, = candidates(document)
         self.assertEqual(exact["variantId"], str(ID))
+
+    def test_missing_selector_needs_a_seller_bound_variant(self):
+        url = "https://baggu.com/products/large-packing-cube-set-polka-dot-mix"
+        seller = {"domain":"baggu.myshopify.com", "url":"https://www.baggu.com"}
+        base = {"id":f"gid://shopify/ProductVariant/{ID}", "url":url, "seller":seller,
+                "price":{"currency":"USD", "amount":4000}, "availability":{"available":True}}
+        variants = [base, dict(base, url=url+"?variant=12345"), dict(base,url=url+"?variant="),
+                    dict(base,url=url.replace("baggu.com","other.example")),dict(base,seller={"domain":seller["domain"]})]
+        valid, = candidates({"products":[{"title":"Packing cube set", "variants":variants}]})
+        self.assertEqual(valid["listing"],url+"?variant="+str(ID))
+
+    def test_blocked_low_remains_a_reference_when_another_store_has_a_quote(self):
+        cheap = dict(lead(1),catalogPriceCents=1500)
+        other = dict(lead(2),catalogPriceCents=2400)
+        def verify(candidate, name, deadline):
+            if candidate is cheap:
+                return None, {"status":"blocked", "httpStatus":429}
+            return catalog_variant(listing(),candidate,name), {"status":"confirmed"}
+        with (patch("domestic_delivery_lookup.discover_sellers",return_value=([other, cheap], [])),
+              patch("domestic_delivery_lookup.web_sellers",return_value=[]),
+              patch("domestic_delivery_lookup.oregon_tax_rule",return_value=({}, {"sourceName":"Oregon"})),
+              patch("domestic_delivery_lookup.read_variant",side_effect=verify),
+              patch("domestic_delivery_lookup.request_quote",return_value=([{"seller":"Seller 2","recordUrl":other["listing"]}],[])) as quote):
+            rows,_ = discover_checkout(NAME,time.monotonic()+6)
+        quote.assert_called_once()
+        self.assertEqual([x["seller"] for x in rows],["Seller 1","Seller 2"])
+        self.assertEqual(rows[0]["value"],"USD 15.00")
+        self.assertTrue(rows[0]["comparisonOnly"])
+        self.assertFalse(rows[0]["useForCost"])
 
     def test_benchmark_requires_one_unit_and_excludes_other_destinations(self):
         self.assertEqual(supported_name(NAME, "CN_US", 1, ""), NAME)

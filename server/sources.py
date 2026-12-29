@@ -74,7 +74,13 @@ class SocketDeadlines:
                     continue
                 del self.deadlines[sock]
             try:
-                sock.shutdown(socket.SHUT_RDWR)
+                # SSLSocket.shutdown clears the TLS object. Doing that from
+                # this thread can interrupt connect() between TCP setup and
+                # do_handshake(). Interrupt only the underlying transport.
+                if isinstance(sock, ssl.SSLSocket):
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                else:
+                    sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass  # The request may have closed the socket while the watchdog woke.
 
@@ -141,8 +147,16 @@ def read_public(url, redirects=3, json_data=False, *, guard=None, limit=1_500_00
             if parsed.scheme == "https":
                 sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
             if until is not None:
+                # Creating a trust context may have used the last of the
+                # deadline. Do not start a fresh full-length connect here.
+                remaining=until-time.monotonic()
+                if remaining<=0:
+                    raise SourceError("The website scan reached its time limit.")
+                sock.settimeout(min(timeout,remaining))
                 SOCKET_DEADLINES.register(sock, until)
             sock.connect(address[4])
+            if until is not None and time.monotonic()>=until:
+                raise SourceError("The website connection took too long.")
             conn.sock = sock
             path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
             query = quote(parsed.query, safe="=&%+/?@:$,;!()*'-._~")
@@ -248,6 +262,7 @@ class Page(HTMLParser):
         self.title = self.meta = ""
         self.dates = {}
         self.parts, self.structured, self.links = [], [], []
+        self.result_anchor = None
         self.tag = ""
         self.hidden = 0
         self.script = None
@@ -263,10 +278,15 @@ class Page(HTMLParser):
             self.meta = clipped(a.get("content"), 550)
         if tag in ("meta","time"):
             collect_page_date(a,self.dates)
-        if tag == "a" and "result__a" in (a.get("class") or "").split():
-            self.links.append(a.get("href", ""))
+        if tag == "a":
+            self.result_anchor = None
+            if "result__a" in (a.get("class") or "").split():
+                self.result_anchor = {"url": a.get("href", ""), "title": ""}
+                self.links.append(self.result_anchor)
 
     def handle_endtag(self, tag):
+        if tag == "a":
+            self.result_anchor = None
         if tag in ("script", "style", "noscript", "svg"):
             self.hidden = max(0, self.hidden - 1)
         if tag == "script" and self.script is not None:
@@ -278,6 +298,8 @@ class Page(HTMLParser):
         self.tag = ""
 
     def handle_data(self, data):
+        if self.result_anchor is not None and not self.hidden:
+            self.result_anchor["title"] = (self.result_anchor["title"] + data)[:500]
         if self.script is not None:
             self.script.append(data)
         if self.tag == "title":
@@ -388,9 +410,14 @@ def local_json(url, payload=None, timeout=5, *, slot_wait=None):
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, *args):
             return None
+    model = payload is not None and parsed.path.rstrip("/") in ("/api/chat", "/api/generate")
+    # Chat and photos share a CPU model. Keep a follow-up chat from resetting
+    # the vision model's warm interval to the shorter server default.
+    if (model and isinstance(payload,dict) and "keep_alive" not in payload and
+            payload.get("model") and payload["model"] == os.getenv("AISSISTLY_VISION_MODEL")):
+        payload = {**payload,"keep_alive":"60m"}
     request = Request(url, data=json.dumps(payload).encode() if payload is not None else None,
                       headers={"Content-Type": "application/json", "Accept": "application/json"})
-    model = payload is not None and parsed.path.rstrip("/") in ("/api/chat", "/api/generate")
     try:
         with model_slot(slot_wait) if model else nullcontext():
             with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=timeout) as response:
@@ -411,14 +438,26 @@ def model_timeout():
         return 150
 
 
-def discover(query, language, *, limit=3, accept=None):
+def discover(query, language, *, limit=3, accept=None, include_titles=False, until=None, marketplace_index=False,
+             include_excerpt=False):
+    """Return indexed URLs, optionally with their same-result anchor titles."""
     engine = os.getenv("AISSISTLY_SEARXNG_URL", "").strip()
     if engine:
         arguments = {"q": query, "format": "json", "language": language}
-        for providers in ("", "bing,yahoo"):
+        # Product searches need providers that retain the marketplace domain
+        # filter. Leave the general research path and its provider order alone.
+        providers_to_try = (marketplace_index,) if marketplace_index else ("", "bing,yahoo")
+        for providers in providers_to_try:
             params = urlencode({**arguments, **({"engines": providers} if providers else {})})
             try:
-                result = local_json(engine.rstrip("/") + "/search?" + params)
+                url = engine.rstrip("/") + "/search?" + params
+                if until is None:
+                    result = local_json(url)
+                else:
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        return []
+                    result = local_json(url, timeout=min(remaining, 5))
             except SourceHTTPError as exc:
                 if exc.status in (401, 403):
                     break
@@ -427,21 +466,37 @@ def discover(query, language, *, limit=3, accept=None):
                 continue
             rows = result.get("results") if isinstance(result, dict) else None
             if isinstance(rows, list):
-                urls = [r["url"] for r in rows if isinstance(r, dict) and isinstance(r.get("url"), str) and r["url"].startswith(("https://","http://"))]
-                if accept:
-                    urls = [url for url in urls if accept(url)]
-                if urls:
-                    return urls[:limit]
+                matches = [r for r in rows if isinstance(r, dict) and isinstance(r.get("url"), str)
+                           and r["url"].startswith(("https://","http://")) and (not accept or accept(r["url"]))]
+                if matches:
+                    if include_titles:
+                        return [{"url": r["url"], "title": clipped(r.get("title"), 400),
+                                 **({"excerpt": clipped(r.get("content"), 500)} if include_excerpt else {})}
+                                for r in matches[:limit]]
+                    return [r["url"] for r in matches[:limit]]
+                if marketplace_index and not result.get("unresponsive_engines"):
+                    return []
+        if marketplace_index:
+            # Let the caller choose a separate bounded fallback. An outage
+            # must not be reported to the UI as a successful empty lookup.
+            raise SourceError("A public product index did not complete the search.")
     location = "cn-zh" if language.startswith("zh") else "us-en"
-    _, body = public("https://html.duckduckgo.com/html/?" + urlencode({"q": query, "kl": location}))
+    url = "https://html.duckduckgo.com/html/?" + urlencode({"q": query, "kl": location})
+    if until is None:
+        _, body = public(url)
+    elif time.monotonic() < until:
+        _, body = read_public(url, until=until)
+    else:
+        return []
     page = Page()
     page.feed(body)
     candidates = []
-    for link in page.links[:limit * 8 if accept else limit]:
+    for record in page.links[:limit * 8 if accept else limit]:
+        link = record["url"]
         parsed = urlsplit(link)
         target = parse_qs(parsed.query).get("uddg", [link])[0] if parsed.hostname in ("duckduckgo.com", "www.duckduckgo.com") else link
         if target.startswith(("http://", "https://")) and (not accept or accept(target)):
-            candidates.append(target)
+            candidates.append({"url": target, "title": clipped(record["title"], 400)} if include_titles else target)
             if len(candidates) == limit:
                 break
     return candidates

@@ -1,13 +1,18 @@
 import {lazy, Suspense, useEffect, useRef, useState} from 'react'
 import {ArrowUp, Calculator, Clock3, ImagePlus, LoaderCircle, Square, X} from 'lucide-react'
 import {api} from './store.js'
+import {analystTopic,clearAnalystTopic,rememberTopic} from './analystTopic.js'
 import {TradeLaneMarket, TradeLaneSources, oldRecord} from './TradeLaneSources.jsx'
 import {RecordLink, recordDate} from './RecordLink.jsx'
 import ProductSourcing from './ProductSourcing.jsx'
+import MarketplacePrices, {MarketplacePriceLookup} from './MarketplacePrices.jsx'
+import {restoredPriceSearch,turnPriceSearch,useMarketplacePrices} from './marketplacePriceState.js'
+import {PlanRecommendation} from './BuyingPlan.jsx'
 import './tradeLane.css'
 
 const TradeLaneCalculator = lazy(()=>import('./TradeLaneCalculator.jsx'))
 const ProductDataTable = lazy(()=>import('./ProductDataTable.jsx'))
+const PricePreview = lazy(()=>import('./ProductDataTable.jsx').then(module=>({default:module.PricePreview})))
 const CompetitorAnalysis = lazy(()=>import('./CompetitorAnalysis.jsx'))
 const tabs = [['ask','Analyst'],['cost','Landed cost'],['market','Market & rules'],['find','Find sources']]
 const directions = {CN_US:'China → USA', US_CN:'USA → China'}
@@ -124,8 +129,21 @@ function ResearchSection({section, charts, roundup, launch, recommendation}) {
   </section>
 }
 
-function ResearchAnswer({result,onCalculate,onCheckoutEvidence}) {
+function ResearchAnswer({result,pendingPrice,onCalculate,onCheckoutEvidence,current=false,jobId}) {
+  const search=result?.report?.priceSearch?.query ? result.report.priceSearch : result?.earlyPrice || pendingPrice
+  return <MarketplacePriceLookup search={search && {...search,budget:search.budget??result?.planBudget}} report={result?.report} eager={current} jobId={jobId}>
+    <ResearchContent result={result} pendingPrice={search} onCalculate={onCalculate} onCheckoutEvidence={onCheckoutEvidence}/>
+  </MarketplacePriceLookup>
+}
+
+function ResearchContent({result,pendingPrice,onCalculate,onCheckoutEvidence}) {
+  const market=useMarketplacePrices()
+  if (!result) return <article className="tl-answer" aria-label="Product analysis">
+    <MarketplacePrices key="prices"/>
+    <Suspense fallback={null}><PricePreview search={pendingPrice}/></Suspense>
+  </article>
   const {report,sections=[],sourceChecks=[]} = result
+  const localAnalysis = result.modelProvider === 'local-analysis'
   const aliOnly = report?.sourceScope==='aliexpress-only'
   const hasMetrics = !aliOnly && report && (report.productOverview || report.investmentContext || report.productEvidence || report.economics || report.productQueryScope)
   const showCompetitors = !aliOnly && (hasMetrics || report?.competitorAnalysis)
@@ -142,12 +160,14 @@ function ResearchAnswer({result,onCalculate,onCheckoutEvidence}) {
     roundup={report?.trendRoundup} launch={report?.launchResearch} recommendation={result.recommendation}/>
   return <article className="tl-answer" aria-label="Product analysis">
     <header className="tl-answer-head"><div><h2>{result.title}</h2>
-      <small><Clock3 size={13}/>{result.cached?'Cached research':'Research checked'} {Number.isFinite(timestamp) && new Intl.DateTimeFormat('en',{dateStyle:'medium',timeStyle:'short'}).format(timestamp)}
-        {result.modelProvider && ' · '+(String(result.modelProvider).toLowerCase().includes('openai')?'OpenAI-assisted':'Free research')}</small></div>
+      <small><Clock3 size={13}/>{localAnalysis?'Local analysis':result.cached?'Cached research':'Research checked'} {Number.isFinite(timestamp) && new Intl.DateTimeFormat('en',{dateStyle:'medium',timeStyle:'short'}).format(timestamp)}
+        {!localAnalysis && result.modelProvider && ' · '+(String(result.modelProvider).toLowerCase().includes('openai')?'OpenAI-assisted':'Free research')}</small></div>
       {result.calculatorInputs && <button type="button" className="tl-button" onClick={()=>onCalculate(result)}>
         <Calculator size={16}/>Send figures to calculator</button>}
     </header>
-    {mainSections.slice(0,1).map(renderSection)}
+    <PlanRecommendation market={market} report={report} fallback={mainSections.slice(0,1).map(renderSection)}/>
+    <MarketplacePrices key="prices"/>
+    {pendingPrice&&!hasMetrics&&!aliOnly&&<Suspense fallback={null}><PricePreview search={pendingPrice}/></Suspense>}
     {aliOnly && <ProductSourcing report={report} onCheckoutEvidence={onCheckoutEvidence}/>}
     {conflicts.length>0 && <aside className="tl-warning tl-figure-conflicts" aria-label="Conflicting figures">
       <strong>Conflicting figures</strong>
@@ -196,14 +216,37 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
   const [status,setStatus] = useState('')
   const [error,setError] = useState('')
   const [busy,setBusy] = useState(false)
+  const [pendingPrice,setPendingPrice] = useState(null)
   const [openai,setOpenai] = useState(false)
   const [audit,setAudit] = useState(null)
   const [consent,setConsent] = useState(false)
   const [seed,setSeed] = useState(null)
   const active = useRef(null), readId = useRef(0), file = useRef(null), prompt = useRef(null), answer = useRef(null)
   const checkoutInput = useRef(null)
+  const restore = useRef(null)
+  useEffect(()=>{
+    const saved=analystTopic()
+    if(!saved)return
+    const controller=new AbortController()
+    restore.current=controller
+    api('/jobs/'+encodeURIComponent(saved.id),{signal:controller.signal}).then(job=>{
+      if(controller.signal.aborted)return
+      const result=job.result
+      const search=restoredPriceSearch(job,saved.id)
+      if(!search||!directions[result.direction]){
+        clearAnalystTopic()
+        return
+      }
+      setDirection(result.direction)
+      setTurns([{id:job.id,label:result.title||search.query,result:{...result,earlyPrice:search}}])
+    }).catch(e=>{
+      if(!controller.signal.aborted&&[403,404].includes(e.status))clearAnalystTopic()
+    })
+    return ()=>controller.abort()
+  },[])
   useEffect(()=>{
     if (turns.length && answer.current?.getClientRects().length) {
+      if (answer.current.contains(document.activeElement)) return
       answer.current.focus({preventScroll:true})
       answer.current.scrollIntoView({block:'start'})
     }
@@ -227,9 +270,11 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
     if(id==='cost')setCalcVisited(true)
   }
   function resetTopic() {
+    restore.current?.abort()
+    clearAnalystTopic()
     readId.current++
     setDraft('');setPageText('');setPhoto(null);setReading(false);setError('');setTurns([]);setSeed(null);setCalcVisited(false)
-    setConsent(false);setStatus('')
+    setConsent(false);setStatus('');setPendingPrice(null);setBudget('')
   }
   function changeDirection(next) {
     if (direction===next || busy) return
@@ -263,9 +308,10 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
     const budgetValue=quickBudget ?? budget
     if (budgetValue!=='' && !(Number.isFinite(Number(budgetValue)) && Number(budgetValue)>0)) {setError('Enter a budget greater than zero or leave it blank.');return}
     const work={job:null,cancelled:false}
+    restore.current?.abort()
     active.current=work
     const useOpenai=Boolean(openai && consent)
-    setConsent(false);setBusy(true);setError('');setStatus('Joining the research queue…')
+    setConsent(false);setBusy(true);setError('');setPendingPrice(null);setStatus('Joining the research queue…')
     try {
       const request={query,direction,allowExternalAi:useOpenai}
       if(photo)request.image=photo.data
@@ -274,11 +320,23 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
       const job=await api('/tradelane/research',{method:'POST', body:JSON.stringify(request)})
       work.job=job.id
       if (work.cancelled) {await cancelJob(job.id);return}
+      // A fresh acknowledgment may omit direction. Only reuse it as a
+      // fallback after the report arrives if its scope still matches.
+      const early=job.priceSearch?.query&&(!job.priceSearch.direction||job.priceSearch.direction===request.direction)
+        ? {budget:request.budget,...job.priceSearch,jobId:job.id} : null
+      work.hasPriceSearch=Boolean(early)
+      setPendingPrice(early)
       for (;;) {
         const state=await api('/jobs/'+encodeURIComponent(job.id))
         if(work.cancelled)return
         if(state.status==='done') {
-          setTurns(previous=>[...previous,{id:job.id,label:text || photo?.name || 'Pasted listing',result:state.result}])
+          const earlyPrice=!state.result?.report?.priceSearch?.query&&(!state.id||state.id===job.id)&&
+            (!state.result?.direction||state.result.direction===direction)?
+            turnPriceSearch(early,state.result?.report,direction,job.id):null
+          if(state.result?.report?.priceSearch?.query||earlyPrice)rememberTopic(job.id)
+          else clearAnalystTopic()
+          setTurns(previous=>[...previous,{id:job.id,label:text || photo?.name || 'Pasted listing',
+            result:{...state.result,planBudget:request.budget,earlyPrice}}])
           setDraft('');setPageText('');setPhoto(null);setStatus('')
           break
         }
@@ -288,13 +346,19 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
         await delay(850)
         if(work.cancelled)return
       }
-    } catch(e) {if(!work.cancelled){setError(e.message);setStatus('')}}
-    finally {if(active.current===work && !work.cancelled){active.current=null;setBusy(false)}}
+    } catch(e) {
+      if(!work.cancelled){
+        work.keepPrices=work.hasPriceSearch
+        setError(work.keepPrices ? 'The full report could not finish. The separate price search is shown below.' : e.message)
+        setStatus('')
+      }
+    }
+    finally {if(active.current===work && !work.cancelled){active.current=null;setBusy(false);if(!work.keepPrices)setPendingPrice(null)}}
   }
   async function stop() {
     const work=active.current
     if(!work)return
-    work.cancelled=true;active.current=null;setBusy(false);setStatus('Research stopped.')
+    work.cancelled=true;active.current=null;setBusy(false);setPendingPrice(null);setStatus('Research stopped.')
     if(work.job) {
       try {await cancelJob(work.job)} catch(e) {if(!active.current)setError('The server could not confirm cancellation. '+e.message)}
     }
@@ -355,7 +419,7 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
             <span>Use OpenAI for this question<small>Your input, relevant conversation context and any photo go to OpenAI. API and web search charges may apply to the configured account.</small></span></label> :
             <p className="tl-note">Free research uses public sources. OpenAI is off.</p>}
           <div className="tl-actions">
-            {latest && <button type="button" className="tl-button" disabled={busy} onClick={()=>{resetTopic();prompt.current?.focus()}}>New topic</button>}
+            {(latest || pendingPrice && !busy) && <button type="button" className="tl-button" disabled={busy} onClick={()=>{resetTopic();prompt.current?.focus()}}>New topic</button>}
             <span className="tl-note">20 questions per hour</span>
           </div>
         </form>
@@ -364,8 +428,8 @@ export default function TradeLaneAnalyst({initialDirection='CN_US'}) {
       </section>
       {turns.length>1 && <details className="tl-panel tl-history"><summary>Earlier questions ({turns.length-1})</summary>
         {turns.slice(0,-1).map(turn=><details key={turn.id}><summary>{turn.label}</summary><ResearchAnswer result={turn.result} onCalculate={sendToCalculator}/></details>)}</details>}
-      {latest && <section className="tl-panel tl-result" ref={answer} tabIndex={-1} aria-label="Latest research result"><ResearchAnswer
-        result={latest.result} onCalculate={sendToCalculator} onCheckoutEvidence={()=>{
+      {(pendingPrice || latest) && <section className="tl-panel tl-result" ref={answer} tabIndex={-1} aria-label="Latest research result"><ResearchAnswer key={pendingPrice?.jobId || latest?.id}
+        jobId={pendingPrice?.jobId || latest?.id} current={tab==='ask'} result={pendingPrice ? null : latest?.result} pendingPrice={pendingPrice} onCalculate={sendToCalculator} onCheckoutEvidence={()=>{
           const details = checkoutInput.current
           if (!details) return
           details.open = true

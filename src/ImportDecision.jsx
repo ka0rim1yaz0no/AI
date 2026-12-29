@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 import { ArrowRight, ChevronDown } from 'lucide-react'
 import { EvidencePanel } from './EvidencePanel'
+import { productMetricRows } from './productMetricSummary.js'
 import './importDecision.css'
 
 function ResaleScenario({direction, onScenario, busy}) {
@@ -38,7 +39,15 @@ export default function ImportDecision({report,onScenario,busy=false,standalone=
   const heading = useId()
   if (!decision?.headline || report.economics) return null
 
-  const {status,headline,nextStep,figures=[],checkpoints=[]} = decision
+  const recordedFigures = decision.figures || []
+  const rows = (report.sections || []).flatMap(section=>section.items || []).filter(Boolean)
+  const applicableRows = productMetricRows([...rows,...recordedFigures],report)
+  const figures = recordedFigures.filter(figure=>applicableRows.includes(figure))
+  const needsReview = figures.length !== recordedFigures.length
+  const status = needsReview ? 'pending' : decision.status
+  const headline = needsReview ? 'This import decision needs pricing for the selected product.' : decision.headline
+  const nextStep = needsReview ? 'Recheck sources for the selected product and delivery address.' : decision.nextStep
+  const checkpoints = needsReview ? [] : decision.checkpoints || []
   const Heading = standalone ? 'h2' : 'h3'
   return <section className="import-decision" data-status={status} aria-labelledby={heading}>
     <header className="import-decision-header">

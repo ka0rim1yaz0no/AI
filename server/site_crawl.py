@@ -99,7 +99,10 @@ def shop_scope(seed):
 
 def path_kind(url,label=""):
     path=unquote(urlsplit(url).path).lower()
-    if POLICY.search(path+" "+label):
+    # Wholesale is an adjective in catalog slugs, while a wholesale policy
+    # still belongs in the policy tab. Keep all other policy checks intact.
+    scope=re.sub(r"(/products?/)(?:wholesale-)(?=[a-z0-9])",r"\1",path)
+    if POLICY.search(scope+" "+label):
         return "policy"
     if PRODUCT.search(path) and not re.search(r"/(?:products?|items?)/?$",path):
         return "product"

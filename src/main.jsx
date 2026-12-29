@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import {SharingStatus} from './AliCheckout.jsx'
 import { flushSync } from 'react-dom'
 import { ArrowLeft, ArrowRight, BookOpen, Boxes, Calculator as CalculatorIcon, ChartNoAxesCombined, Check, ChevronDown, ChevronRight, CircleHelp, CircleX, Ellipsis, LoaderCircle, FolderClosed, Globe2, Layers3, Menu, MessageSquareText, Plus, Trash2, X } from 'lucide-react'
 import { gsap } from 'gsap'
@@ -284,4 +285,4 @@ function App(){
       </div></dialog>
   </div>
 }
-createRoot(document.getElementById('root')).render(<App/>)
+createRoot(document.getElementById('root')).render(<><App/><SharingStatus/></>)

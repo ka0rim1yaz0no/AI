@@ -9,11 +9,12 @@ import unicodedata
 from urllib.parse import urlsplit, urlunsplit
 
 from checkout_merchants import fetch_record
+from catalog_scope import option_conflict, storefront_product_path, storefront_variant, uncertain_new_condition
 from delivery_scope import allows_portland
 from domestic_checkout_records import oregon_tax_rule, verified_quote_rows
 from domestic_ucp import quote_discovered_variant
 from open_prices import sku_key
-from shop_catalog import GUIDE, PRODUCT_PATH, discover_sellers
+from shop_catalog import GUIDE, discover_sellers
 from site_crawl import Robots
 from sources import SourceError, SourceHTTPError, clipped, discover, now
 
@@ -80,13 +81,14 @@ def shortlist(leads, name):
     scored = []
     for order, lead in enumerate(leads):
         title = variant_label(lead["title"], *lead["optionLabels"])
-        if EXTRA_CONDITION.search(title) or package_count(title) is None:
+        if (EXTRA_CONDITION.search(title) or package_count(title) is None
+                or option_conflict(name, title, " ".join(lead["optionLabels"]))):
             continue
         covered = len(requested & name_words(title))
         if barcode or covered >= max(2, len(requested) - 2):
-            scored.append((-covered, order, lead))
+            scored.append((-covered, lead.get("catalogPriceCents", float("inf")), order, lead))
     by_seller = defaultdict(list)
-    for _, _, lead in sorted(scored, key=lambda value: value[:2]):
+    for _, _, _, lead in sorted(scored, key=lambda value: value[:3]):
         choices = by_seller[lead["merchantDomain"]]
         if not any(old["variantId"] == lead["variantId"] for old in choices):
             choices.append(lead)
@@ -115,6 +117,9 @@ def exact_variant(document, variant, lead, name):
     if brand and not name_words(brand) <= (name_words(title) | name_words(name)):
         brand = ""
     label = title if name_words(brand) <= name_words(title) else variant_label(brand, title)
+    if (option_conflict(name,label,variant.get("public_title") or variant.get("title"))
+            or uncertain_new_condition(label,lead.get("seller"),document.get("description"))):
+        return None
     if not title or EXTRA_CONDITION.search(title) or EXTRA_CONDITION.search(lead["title"]):
         return None
     wanted_barcode = sku_key(name)
@@ -123,6 +128,14 @@ def exact_variant(document, variant, lead, name):
             return None
     elif not name_words(name) <= name_words(f"{label} {sku}"):
         return None
+    else:
+        from product_prices import ACCESSORIES, main_object_matches, words
+
+        wanted = words(name)
+        main_title = re.split(r"\b(?:with|includes?|including)\b", title, maxsplit=1, flags=re.I)[0]
+        if (not main_object_matches(name, title, wanted)
+                or any(words(term) <= words(main_title) and not words(term) <= wanted for term in ACCESSORIES)):
+            return None
     if not wanted_barcode and set(ALTERNATE_EDITION.findall(normalized(title))) - set(ALTERNATE_EDITION.findall(normalized(name))):
         return None
     requested_pack, actual_pack = package_count(name), package_count(title)
@@ -154,8 +167,10 @@ def read_variant(lead, name, deadline):
             raise SourceError("The storefront did not return a recognizable public robots.txt.")
         matched = catalog_variant(json.loads(fetch_record(url, deadline, robots=Robots(rules))), lead, name)
     except (SourceError, ValueError, TypeError) as exc:
-        status = "blocked" if isinstance(exc, SourceHTTPError) and exc.status in {401, 403} else "unavailable"
-        return None, {**attempt, "status": status, "reason": clipped(exc, 180)}
+        code = exc.status if isinstance(exc, SourceHTTPError) else None
+        status = "blocked" if code in {401, 403, 429, 451} else "unavailable"
+        return None, {**attempt, "status": status, "reason": clipped(exc, 180),
+                      **({"httpStatus": code} if code else {})}
     if matched:
         matched["identityProof"] = {"label": "Exact retail variant", "value": matched["product"]["gtin"] or matched["product"]["mpn"],
                                     "status": "sourced", "sourceName": lead["seller"], "recordUrl": url, "checkedAt": now(),
@@ -211,10 +226,13 @@ def web_sellers(name):
         if not (listing := merchant_url(url, product_name=name)):
             continue
         parts = urlsplit(listing)
-        if parts.port not in (None, 443) or not PRODUCT_PATH.fullmatch(parts.path):
+        if parts.port not in (None, 443) or not storefront_product_path(parts.path):
             continue
-        rows.append({"title": "", "optionLabels": [], "origin": f"https://{parts.hostname}", "variantId": "",
-                     "listing": urlunsplit(("https", parts.hostname, parts.path.rstrip("/"), "", "")),
+        selector = storefront_variant(listing)
+        if parts.query and not selector:
+            continue
+        rows.append({"title": "", "optionLabels": [], "origin": f"https://{parts.hostname}", "variantId": selector or "",
+                     "listing": urlunsplit(("https", parts.hostname, parts.path.rstrip("/"), f"variant={selector}" if selector else "", "")),
                      "seller": parts.hostname.removeprefix("www.")})
         if len(rows) >= 5:
             break
@@ -241,17 +259,38 @@ def discover_checkout(name, deadline, *, reject_variant=None):
                 leads.extend(lead for lead in alternative.result() if lead["listing"].replace("://www.", "://") not in claimed)
             except (SourceError, ValueError) as exc:
                 attempts.append({"sourceName": "Independent seller search", "url": None, "checkedAt": now(), "status": "unavailable", "reason": clipped(exc, 180)})
-        verified = []
+        verified, unavailable = [], []
         if not leads or time.monotonic() >= deadline:
             return rows, attempts
-        for candidate, attempt in pool.map(lambda lead: read_variant(lead, name, deadline), leads):
+        results = pool.map(lambda lead: read_variant(lead, name, deadline), leads)
+        for lead, (candidate, attempt) in zip(leads, results):
             if candidate and reject_variant and reject_variant(candidate["product"]["variant"]):
                 attempts.append({**attempt, "status": "different product or edition",
-                                 "reason": "The catalog listing is a multi-book bundle. The request is for a single title."})
+                                 "reason": "The listing describes a different product, edition or bundle."})
                 continue
             attempts.append(attempt)
             if candidate:
                 verified.append(candidate)
+            elif attempt.get("status") in {"blocked", "unavailable"} and lead.get("catalogPriceCents"):
+                unavailable.append(lead)
+        if unavailable:
+            # A seller can block the VPS while Shop still publishes a dated
+            # USD amount. No checkout, shipping, stock or origin is inferred.
+            from product_prices import matches
+            from shop_import_catalog import _catalog_reference
+            seen = set()
+            for lead in sorted(unavailable, key=lambda entry: entry["catalogPriceCents"]):
+                if lead["origin"] in seen:
+                    continue
+                label = variant_label(lead["title"], *lead["optionLabels"])
+                option = {"url":lead["listing"], "selectedOption":" ".join(lead["optionLabels"])}
+                if not matches(name, label, option) or (reject_variant and reject_variant(label)):
+                    continue
+                if reference := _catalog_reference(lead, name, source["checkedAt"], {}):
+                    rows.append(reference)
+                    seen.add(lead["origin"])
+                    if len(rows) == 3:
+                        break
         tax, check = tax_check.result()
         attempts.append(check)
         remaining = MAX_QUOTES

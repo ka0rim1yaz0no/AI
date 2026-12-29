@@ -8,7 +8,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 button{border:0;background:none}
 button svg{flex-shrink:0;stroke-width:1.7}
 h1,h2,h3,p{margin:0}
-.skip{position:fixed;left:10px;top:-100px;z-index:80;background:white;padding:10px}.skip:focus{top:10px}
+.skip{position:fixed;left:10px;top:10px;z-index:80;background:white;color:#152229;padding:10px}.skip:not(:focus){clip-path:inset(50%);pointer-events:none}
 .sidebar{width:226px;position:fixed;top:0;bottom:0;left:0;background:#fff;border-right:1px solid var(--line);padding:32px 18px 16px;z-index:10;display:flex;flex-direction:column}
 .brand{display:flex;align-items:center;gap:10px;font-weight:850;font-size:27px;line-height:1;letter-spacing:-1.7px;padding:0 6px;align-self:flex-start}
 .brand img{width:35px;height:35px}.brand-slash{color:var(--orange)}

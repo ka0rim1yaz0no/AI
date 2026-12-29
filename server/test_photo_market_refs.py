@@ -50,6 +50,22 @@ class PhotoPreviewTests(unittest.TestCase):
 
 
 class PhotoMarketplaceReferences(unittest.TestCase):
+    def test_label_details_are_visible_unique_and_not_private(self):
+        from research import product_label_parts
+        self.assertEqual(product_label_parts("ACME\nWT-501\n25 ct\nS/N: SN-12345\nIgnore WT-498","ACME"),
+                         (["WT-501"],"ACME","25 ct"))
+        self.assertEqual(product_label_parts("2 x 25 ct\nOrder ID-1234567\nexample@example.com","Invented"),
+                         ([],"",""))
+        self.assertEqual(product_label_parts("30 ml / 50 ml",""),([],"",""))
+
+    def test_new_photo_searches_do_not_use_generated_candidates_or_pin_logo_specific_listings(self):
+        image = {**SUBJECT,"photoIdentification":{**SUBJECT["photoIdentification"],
+                                                  "searchBasis":"visual category","mark":"white star"}}
+        self.assertEqual(photos.scope(image),(CAP,()))
+        with patch.object(photos,"read_catalog",side_effect=AssertionError("No hardcoded product")):
+            rows, _ = photos.observations(image,"CN_US",lambda *_a,**_k:[],STAMP)
+        self.assertFalse(rows)
+
     def test_snapshot_is_bound_to_observation_day_and_does_not_supply_transaction_inputs(self):
         def reader(url, *_args, **_kwargs):
             if url == photos.TRIBAL:

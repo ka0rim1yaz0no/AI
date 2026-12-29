@@ -7,6 +7,14 @@ export function recordDate(value) {
   return new Intl.DateTimeFormat('en', {year:'numeric', month:'short', day:'numeric', timeZone:'UTC'}).format(time)
 }
 
+// Observation dates keep the publisher's calendar day. Check timestamps
+// represent instants and use the same local date as the research header.
+const localDay=new Intl.DateTimeFormat('en-US',{dateStyle:'medium'})
+export function checkedDate(value) {
+  if(!Number.isFinite(Date.parse(value)))return ''
+  return String(value).includes('T')?localDay.format(new Date(value)):recordDate(value)
+}
+
 export function RecordLink({url, children}) {
   try {
     const link = new URL(url)

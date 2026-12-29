@@ -47,6 +47,29 @@ def normalize_row(row, page, variant):
             "variant":row.get("variant") or variant, "siteField":True}
 
 
+def consolidate_page_records(records, url):
+    """Join a rating-only record to its one unambiguous product on the same page."""
+    structured=[p for p in records if p.get("evidenceKind")=="structured-product"]
+    primary=[p for p in structured if p.get("sku") or p.get("offers") or p.get("variants")]
+    if len(primary)!=1 or primary[0].get("variants"):
+        return records
+    anchor=primary[0]
+    def address(p):
+        # Some rating widgets use the document's #product anchor as their @id.
+        # Other fragments and query strings can identify distinct variants.
+        return (p.get("url") or p.get("canonicalUrl") or url).removesuffix("#product")
+    def supplemental(p):
+        return (p is not anchor and not p.get("sku") and not p.get("offers") and not p.get("variants")
+                and p.get("name") and p["name"].strip().casefold()==(anchor.get("name") or "").strip().casefold()
+                and address(p)==address(anchor)
+                and all(not p.get(key) or p[key]==anchor.get(key) for key in ("brand","mpn","gtin")))
+    extras=[p for p in structured if supplemental(p)]
+    if not extras:
+        return records
+    fields=[row for p in (anchor,*extras) for row in p.get("fields",[])]
+    return [{**anchor,"fields":fields} if p is anchor else p for p in records if p not in extras]
+
+
 def product_key(product):
     identifier = (str(product.get("sku") or "") + "|" + str(product.get("brand") or "")).casefold()
     if not product.get("sku"):
@@ -217,6 +240,19 @@ def priced_offers(product):
     return [o for o in product.get("offers",[]) if any(o.get(f) not in (None,"") for f in ("price","lowPrice","highPrice"))]
 
 
+def summary_offers(product):
+    """Skip redundant price-only page tags in prose. Keep both locators in evidence."""
+    offers = priced_offers(product)
+    def scope(o):
+        return (o.get("recordUrl"), o.get("observedAt"), price_text(o))
+    explicit = {scope(o) for o in offers if o.get("type") == "Offer" and o.get("recordUrl") and o.get("currency")
+                and o.get("price") is not None and o.get("availability") and not o.get("conditionalPrice")
+                and o.get("validityStatus") == "unknown"}
+    return [o for o in offers if not (
+        o.get("type") == "Page metadata" and not o.get("availability") and not o.get("conditionalPrice")
+        and o.get("validityStatus") == "unknown" and scope(o) in explicit)]
+
+
 def current_view(record, as_of):
     """Reading a saved chat again never renews the merchant's observation or the offer."""
     result=dict(record)
@@ -299,7 +335,7 @@ def describe(report, question, as_of=None):
     for product in focus:
         # Group repeated numbers without erasing contradictory offer terms or source locators.
         quotes={}
-        for offer in sorted(priced_offers(product),key=lambda o:not o.get("actionablePrice")):
+        for offer in sorted(summary_offers(product),key=lambda o:not o.get("actionablePrice")):
             quote=price_text(offer)
             if not quote:
                 quote=("币种未注明 " if zh else "unspecified currency ")+str(next(offer[k] for k in ("price","lowPrice","highPrice") if offer.get(k) not in (None,"")))
@@ -383,7 +419,7 @@ def assemble(payload, batch, prior=None):
         url = page["url"]
         if url in pages:
             continue
-        records = page.get("products") or []
+        records = consolidate_page_records(page.get("products") or [],url)
         structured=[p for p in records if p.get("evidenceKind")=="structured-product"]
         if len(structured)==1 and not structured[0].get("variants"):
             primary=structured[0]

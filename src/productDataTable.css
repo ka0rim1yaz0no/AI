@@ -19,12 +19,32 @@
   padding: .05rem 0 .5rem;
 }
 .product-data-key { width: 25%; }
+.ali-price-lead td {background:color-mix(in srgb,var(--tl-accent,#0b6e75) 5%,transparent)}
+.ali-price-line+.ali-price-line {border-top:1px solid color-mix(in srgb,currentColor 16%,transparent);margin-top:.6rem;padding-top:.6rem}
+.ali-price-line .product-data-value-line {gap:.25rem .72rem}
+.ali-price-line .product-data-value-line strong {font-size:1.15rem;line-height:1.3}
+.ali-price-line .product-data-value-line span {font-weight:600}
+.ali-price-line .product-data-value-line a {margin-left:auto;font-size:.8rem}
+.ali-price-line small {display:block;font-size:.76rem;margin-top:.17rem}
+.ali-promo-option {margin:.4rem 0}
+.ali-promo-option .product-data-value-line strong {font-size:1rem}
+.ali-promo-option .product-data-value-line a {margin-left:0}
+@media (max-width:600px) {
+  .ali-price-line .product-data-value-line {align-items:flex-start;flex-direction:column}
+  .ali-price-line .product-data-value-line a {margin-left:0}
+}
 .product-data th, .product-data td { padding: .58rem .78rem; text-align: left; vertical-align: top; }
 .product-data thead th { background: #eaf1ec; color: #385a4a; font-size: .74rem; font-weight: 750; }
 .product-data thead th:first-child { border-top-left-radius: 8px; }
 .product-data thead th:last-child { border-top-right-radius: 8px; }
 .product-data tbody tr + tr > * { border-top: 1px solid #e3eae6; }
 .product-data tbody th { font-weight: 725; }
+.product-data-offers { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.product-data-offers li + li { border-top: 1px solid var(--tl-line, #d3dfd9); padding-top: .4rem; }
+.product-data-offers a { overflow-wrap: anywhere; }
+.product-data-offer-terms {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.05rem .5rem;margin:.2rem 0;font-size:.76rem}
+.product-data-offer-terms dt {font-weight:650}
+.product-data-offer-terms dd {margin:0;font-variant-numeric:tabular-nums}
 .product-data-value-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .55rem; }
 .product-data-value-line strong, .product-data-pending strong { font-weight: 760; font-variant-numeric: tabular-nums; }
 .product-data-value-line .product-data-explanation { max-width: 58ch; font-weight: 620; }
@@ -174,3 +194,10 @@
   .offer-table th, .offer-table td { padding: 7px 5px; }
   .offer-table small { font-size: .7rem; }
 }
+.product-data-price-note {display:grid;gap:.6rem;max-width:35rem;margin:.5rem 0}
+.product-data-price-note label {display:grid;gap:.2rem;font-weight:600}
+.product-data-price-note input {width:100%;padding:.45rem .6rem;color:inherit;background:transparent;border:1px solid var(--tl-line,var(--line));border-radius:5px;font:inherit}
+.product-data-price-note .chat-action,.product-data-offers .chat-action {justify-self:start;margin-top:.25rem}
+.product-data .factory-floor{font-variant-numeric:tabular-nums;border-inline-start:1px solid var(--tl-line,var(--line));padding-inline-start:.55rem}
+.product-data .factory-checks{margin-top:.4rem}
+.product-data .factory-checks li>a{display:block;max-width:100%;overflow-wrap:anywhere;margin-top:.22rem}

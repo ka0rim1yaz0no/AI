@@ -1,0 +1,34 @@
+# Evaluation only. Original synthetic cases for product sourcing, December 14, 2026.
+# "other" hands off to live research or chat outside the trained selector.
+other	Find the cheapest AliExpress listings for travel irons
+other	Compare Shopify competitors for makeup remover pads
+other	Show me AliExpress and retail prices for silicone foldable lunch boxes
+other	Can you check the five lowest prices for brush kits on AliExpress?
+other	I want to see competitor prices for organizer inserts
+other	Check this product's lowest listed cost and price in the US
+other	帮我找速卖通上价格最低的储物袋
+other	搜一下便携式热封机的供应商报价
+other	请列出手机支架的在售价格和竞争卖家
+other	Shopify 上有多少卖家在卖这款杯子？
+other	查找速卖通上卸妆棉套装的价格
+other	Compare the actual offers for these headphones across US stores.
+supplier	Does a low price in the highest quantity tier mean that's the best factory to pick?
+supplier	How should I weigh a cheaper FOB offer against the other vendor's delivered price?
+supplier	起订量高但单价便宜的工厂一定更划算吗？
+supplier	如何判断贸易商的含运报价和制造商自提报价哪个合算？
+margin	Does the gap between a wholesale asking price and a storefront price count as profit?
+margin	How should I calculate the maximum cost I can absorb after the marketplace takes its cut?
+margin	批发价与竞品售价之间的价差等于单件利润吗？
+margin	如何把平台佣金和固定手续费算到盈亏平衡价里？
+comparable	When the whole kit and just its carrying box share a SKU in the title, can I compare those offers?
+comparable	Is it fair to compare a single refill listing to a multipack of the same refill?
+comparable	单片装与大包装应该如何比较每件的价格？
+comparable	只有包装盒的成交价能作为完整产品的参考吗？
+demand	If the catalog lists lots of competitors, how much does that tell me about market demand?
+demand	Can I infer order volume from the size of a sample of active listings?
+demand	一个平台抽样看到的成交记录能代表全网销量吗？
+demand	搜索排名靠前是否说明产品的实际销量一定高？
+validation	What would be a safe pilot for a product with only competitor asking prices and no paid orders?
+validation	Which results from a test batch should trigger a reorder?
+validation	在不确定实际售价时，如何通过试卖决定要不要补货？
+validation	怎样给一款新品设置小批验证的停止条件？

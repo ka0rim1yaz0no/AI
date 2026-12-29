@@ -1,0 +1,106 @@
+import {chromium,expect} from '@playwright/test'
+import {existsSync} from 'node:fs'
+import {mkdir} from 'node:fs/promises'
+import assert from 'node:assert/strict'
+
+const [base,query='packing cubes']=process.argv.slice(2)
+if(!base?.startsWith('https://'))throw Error('Supply the live HTTPS app')
+const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe'
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||(existsSync(chrome)?chrome:undefined)})
+const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n)
+try {
+  await mkdir('test-results',{recursive:true})
+  const page=await browser.newPage({viewport:{width:1360,height:950},reducedMotion:'reduce',colorScheme:'light'})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('request',r=>{
+    if(r.url().endsWith('/api/tradelane/research'))assert.equal(r.postDataJSON().allowExternalAi,false)
+    if(r.url().endsWith('/api/product-prices'))assert.equal(r.postDataJSON().query,query)
+  })
+  await page.goto(base+'/#product-analyst')
+  await page.getByLabel('Product or question',{exact:true}).fill(query)
+  const prices=page.waitForResponse(r=>r.url().endsWith('/api/product-prices') && r.ok(),{timeout:90000})
+  const job=page.waitForResponse(async r=>r.url().includes('/api/jobs/') && (await r.json().catch(()=>({}))).status==='done',{timeout:130000})
+  await page.getByRole('button',{name:'Analyze',exact:true}).click()
+  const result=await (await prices).json()
+  const {resaleEvidence:e,chinaStores:s}=result
+  assert.equal(result.translatedQuery,query)
+  assert.equal(s.postalCode,'97201')
+  console.log('US ZIP',s.postalCode,'search',result.checkedAt,query,'catalog',result.competitors[0]?.listings.length)
+  console.log('CN stores',s.listings.map(o=>[o.seller,o.price,o.shippingEstimate,o.salesTax,o.dutyTreatment,o.deliveredEstimate,o.shipsFromCountry]))
+  console.log('Sales',e.sales.map(r=>[r.sourceName,r.variant,r.amount,r.observationDate]),e.references.map(r=>[r.priceRole,r.amount,r.soldListings,r.observationDate]))
+  console.log('Checks',e.attempts.map(r=>[r.sourceName,r.status,r.reason?.slice(0,50)]))
+  const {result:jobResult}=await (await job).json()
+  assert.equal(jobResult.report.priceSearch.query,query)
+  const region=page.getByRole('region',{name:'Latest research result'})
+  const t=region.getByRole('table',{name:'Product data',exact:true}).first()
+  const panel=region.locator('.buying-plan')
+  await expect(t).toBeVisible()
+  const row=t.getByRole('row',{name:/Selected delivery/})
+  console.log('Top rows',(await t.innerText()).slice(0,1050))
+  console.log('Plan',(await panel.innerText()).slice(0,710))
+  if(query==='packing cubes' || s.dutyIncludedCount){
+    await expect(row).toBeVisible()
+    const url=await row.getByRole('link').first().getAttribute('href')
+    const offer=s.listings.find(o=>o.url===url)
+    assert.ok(offer && offer.dutyTreatment==='included')
+    assert.equal(Math.round(100*(offer.price+offer.shippingEstimate+offer.salesTax)),Math.round(100*offer.deliveredEstimate))
+    await expect(row).toContainText(money(offer.deliveredEstimate))
+    await expect(row).toContainText(money(offer.shippingEstimate))
+    await expect(panel.locator('.bp-leadline')).toContainText(money(offer.deliveredEstimate))
+    if(query==='packing cubes'){
+      assert.equal(offer.shipsFromCountry,'CN')
+      assert.ok(e.sales.length>0 || e.references.some(r=>r.priceRole==='category-sold-benchmark'))
+      const pair=e.byOffer[url]
+      if(pair?.screen)await expect(t).toContainText(money(pair.screen.breakEven))
+      if(!pair?.sale)await expect(panel.getByLabel('Resale per pack ($)')).toHaveValue('')
+      if(e.sales.length)await expect(t).toContainText(money(e.sales[0].amount))
+      if(e.references.some(r=>r.priceRole==='category-sold-benchmark'))await expect(t).toContainText('Sold market sample')
+      const limits=panel.getByRole('region',{name:'Buying limits'})
+      if(pair?.screen){
+        await expect(limits).toContainText(money(pair.screen.breakEven))
+        await region.locator('.tl-answer-section').first().evaluate(el=>el.scrollIntoView({block:'start'}))
+        await page.screenshot({path:'test-results/decision-live.png'})
+        console.log('Decision',await limits.innerText())
+        const weights=panel.getByLabel('USPS packed weight')
+        await expect(weights).toHaveValue('1')
+        for(const weight of [2,5]){
+          const alt=pair.screen.postage.alternatives.find(r=>r.weightLb===weight)
+          assert.equal(alt.checkedAt,pair.screen.postage.checkedAt)
+          await weights.selectOption(String(weight))
+          await expect(t.getByRole('row',{name:'Resale thresholds'})).toContainText(money(alt.amount))
+          await expect(panel.locator('.bp-insight')).toContainText(money(alt.amount))
+          await expect(limits).not.toContainText(money(pair.screen.breakEven))
+          console.log(weight+' lb',alt.amount, (await limits.innerText()).split('\n').slice(0,4))
+        }
+        await weights.selectOption('1')
+        await expect(limits).toContainText(money(pair.screen.breakEven))
+        await limits.getByRole('button',{name:/^Test/}).click()
+        await expect(t.getByRole('row',{name:/Resale scenario/})).toContainText('modeled per order')
+        const sale=panel.getByLabel('Resale per pack ($)')
+        await sale.fill('25')
+        await panel.getByLabel('Margin (%)').fill('30')
+        await panel.locator('.bp-expenses summary').click()
+        await panel.getByLabel('Selling fee (%)').fill('12')
+        await panel.getByLabel('Outbound shipping ($)').fill('4')
+        await expect(limits).toContainText('$10.50')
+        const net=money(25-offer.deliveredEstimate-3-4)
+        await expect(t.getByRole('row',{name:/Resale scenario/})).toContainText(net)
+        await expect(panel.locator('.bp-insight')).toContainText(net)
+        await panel.getByRole('button',{name:'Reset to original inputs'}).click()
+        await panel.locator('.bp-expenses summary').click()
+        await expect(sale).toHaveValue('')
+        await expect(limits).toContainText(money(pair.screen.breakEven))
+      }
+      await t.evaluate(el=>el.scrollIntoView({block:'start'}))
+      await page.screenshot({path:'test-results/delivered-live-desktop.png'})
+      await page.setViewportSize({width:390,height:1000})
+      await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+      await t.evaluate(el=>el.scrollIntoView({block:'start'}))
+      await page.screenshot({path:'test-results/delivered-live-mobile.png'})
+      if(pair?.screen)await panel.screenshot({path:'test-results/decision-live-mobile.png'})
+    }
+  }
+  assert.deepEqual(errors,[])
+  console.log('PASS',query)
+} finally {await browser.close()}

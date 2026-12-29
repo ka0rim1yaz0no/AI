@@ -1,6 +1,7 @@
 import {useId, useState} from 'react'
 import {ChevronDown, ExternalLink, Store} from 'lucide-react'
 import {EvidencePanel, EvidenceRecord, verifiedURL} from './EvidencePanel'
+import {useMarketplacePrices} from './marketplacePriceState.js'
 import './competitorAnalysis.css'
 
 const availabilityLabels = {'reported-available': 'In stock', 'in-stock': 'In stock', 'backorder': 'Back order', limited: 'Limited stock'}
@@ -133,6 +134,8 @@ function ComparisonGroup({group, showTax}) {
 export default function CompetitorAnalysis({analysis, product, attempts = [], expanded = false, inline = false, onRecheck, busy}) {
   const [filter, setFilter] = useState(null)
   const headingId = useId()
+  const market = useMarketplacePrices()
+  if (market.supplierOnly) return null
   if (!analysis && !product) return null
   const groups = analysis?.currencyGroups || []
   const conflicts = analysis?.conflicts || []
@@ -150,10 +153,14 @@ export default function CompetitorAnalysis({analysis, product, attempts = [], ex
     [{id:'alternate', label:'Other variants', groups:alternatives}] : [])]
   const active = filters.find(option=>option.id===filter) || filters[0]
   const checked = checkDate(analysis?.asOf)
-  const coverage = !analysis && !inline ? 'No comparison saved' : sellerCount ?
+  const currentListings=market.result?.analysis?.competitorOfferCount
+  const marketOnly = currentListings>0 && !offers.length
+  const coverage = marketOnly ? currentListings+' retail '+(currentListings===1?'listing':'listings') : !analysis && !inline ? 'No comparison saved' : sellerCount ?
     `${sellerCount} verified ${sellerCount === 1 ? 'seller' : 'sellers'} · ${offers.length} ${offers.length === 1 ? 'offer' : 'offers'}` :
     'No verified offers'
-  const summary = inline && offers.some(offer=>offer.deliveredPriceRank===1)
+  const summary = marketOnly
+    ? 'See the retail listings above for current asking prices and shipping estimates. A delivered comparison still needs the same variant, quantity, destination and tax treatment.'
+    : inline && offers.some(offer=>offer.deliveredPriceRank===1)
     ? 'Delivered-price rankings compare the same variant, quantity and destination.'
     : analysis?.summary || (inline
     ? 'No current seller offer matched this product. A delivered-price ranking needs quotes from two sellers for the same variant and destination.'

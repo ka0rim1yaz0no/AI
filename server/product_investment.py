@@ -121,8 +121,11 @@ PHOTO_LOOKUP = re.compile(
     r"(?:(?:the\s+)?(?:prices?|availability|shipping|sellers?|stock)\s+(?:for|of|on)\s+)?"
     r"(?:(?:the|this|that|my)\s+)?(?:product|item)(?:\s+(?:photo|image|picture)|\s+(?:in|from)\s+(?:this|that|the|my)\s+(?:photo|image|picture))\b"
     r"|^(?:请)?(?:分析|查询|研究)(?:一下)?(?:这张(?:照片|图片)(?:里|中)?|图中|照片里|图片中)(?:的)?(?:商品|产品|物品)", re.I)
-PHOTO_PRICE = re.compile(r"^(?:please\s+)?(?:how much (?:is|does|would)|what(?:'s| is) (?:the )?(?:price|cost) (?:of|for))\s+"
-                         r"(?:this|that|it)(?:\s+(?:cost|to import))?[.?! ]*$", re.I)
+PHOTO_PRICE = re.compile(r"^(?:please\s+)?(?:how much|prices?|find this|price check|how much to import|多少钱|"
+                         r"(?:how much (?:is|does|would)|what(?:'s| is) (?:the )?(?:price|cost) (?:of|for))\s+"
+                         r"(?:this|that|it)(?:\s+(?:cost|to import))?)[.?! ]*$", re.I)
+PHOTO_MARKET_SEARCH = re.compile(r"\b(?:ali[ -]?express|cheapest|lowest price|competitor(?:s| analysis)|compare (?:sellers|prices|suppliers|sources)|"
+                                 r"(?:similar|matching|same) (?:products?|items?|offers?|listings?))\b", re.I)
 PHOTO_UNCLEAR_TYPE = re.compile(
     r"^(?:(?:an?|the|possibly|maybe)\s+)*(?:(?:unknown|unidentified|unclear|unrecognizable|ambiguous|something|not sure|can(?:not|'t) tell)\b.*|"
     r"(?:(?:small|large|dark|light|black|white|colorful|rectangular|round|blurry)\s+)*(?:object|item|thing|shape|logo|mark)(?:\s.*)?|"
@@ -137,7 +140,13 @@ def product_photo_request(query):
     q=query.strip().replace("’", "'")
     if not q:
         return True
-    return bool(PHOTO_REQUEST.search(q) or PHOTO_LOOKUP.search(q) or PHOTO_PRICE.fullmatch(q) or photo_research_request(q))
+    # Resolve "find sources for this" against the new photo before any
+    # earlier product or supplier in the conversation.
+    from conversation import sourcing_plan
+    if sourcing_plan(q) == {"query":""}:
+        return True
+    return bool(PHOTO_REQUEST.search(q) or PHOTO_LOOKUP.search(q) or PHOTO_PRICE.fullmatch(q) or photo_research_request(q)
+                or PHOTO_MARKET_SEARCH.search(q) and not REQUEST_LESSON.search(q))
 
 
 def photo_research_request(query):
@@ -265,6 +274,31 @@ def decimal(raw):
     except (InvalidOperation,ValueError):return None
 
 
+def asking_price_answer(name, observations):
+    """Summarize one-unit retail asks without mixing in freight, ads or historical sales."""
+    amounts = [(amount, str(row.get("seller") or row.get("sourceName") or "")) for row in observations
+               if row.get("priceRole") == "merchant-retail-ask"
+               and row.get("status") == "sourced" and row.get("currency") == "USD"
+               and row.get("quantity") == 1 and not row.get("priceConflict")
+               and not row.get("comparisonOnly") and not row.get("disputed")
+               and (not row.get("displayOnly") or row.get("evidenceMode") == "live-merchant-cart-quote"
+                    and row.get("country") == "US" and row.get("recordLocator") and row.get("recordUrl"))
+               and not row.get("conditionalPrice") and not row.get("crossBorderOffer")
+               and not row.get("appliedDiscount") and not row.get("couponConditions")
+               and row.get("availabilityStatus") in ("reported-available", "reported-orderable")
+               and (amount := decimal(row.get("amount"))) and amount > 0]
+    if not amounts:
+        return None
+    low, seller = min(amounts)
+    high = max(amounts)[0]
+    merchant = f" from {seller}" if seller else ""
+    if low == high:
+        return f"The lowest retail asking price I found for {name} was USD {low:,.2f}{merchant}. Check shipping and tax for your destination."
+    return (f"Retail asking prices for {name} ranged from USD {low:,.2f} to USD {high:,.2f} "
+            "across the listed options." + (f" The lowest was from {seller}." if seller else "")
+            + " Shipping and tax depend on the seller and destination.")
+
+
 def candidate_rows(previous):
     previous=previous or {}
     context=previous.get("investmentContext") or {}
@@ -315,6 +349,8 @@ def suggested_products(query,answer):
 
 def field_matches(q):
     """Each accepted value keeps the exact user clause and its currency or unit."""
+    from shopping_intent import is_pack_size
+
     values={}
     ambiguous=set()
     def put(key,value,currency,clause):
@@ -340,6 +376,7 @@ def field_matches(q):
         market_sales=bool(MARKET_SALES.search(clause))
         qtys=() if market_sales else re.finditer(FIG+r"\s*(?:(sellable|sold|saleable)\s+)?(?:units?|pieces?|pairs?|pcs|phones?|items?|件|台|个)(?![a-z])",clause,re.I)
         for m in qtys:
+            if is_pack_size(clause, m.start()):continue
             if re.search(r"(?:per|/|pack of|box of|carton of|卖出|预计销售)\s*$",clause[:m.start()],re.I):continue
             sold=m[2] or re.search(r"(?:sell(?:able)?|sold|expect to sell)\s*$",clause[:m.start()],re.I) or re.match(r"\s*(?:sold|sellable|sell)\b",clause[m.end():],re.I)
             if not re.match(r"\s*(?:per|/)\s*(?:box|pack|carton)",clause[m.end():],re.I):
@@ -481,7 +518,110 @@ def with_order_scope(fields):
 
 
 def photo_category(photo):
-    return {"name":photo["name"],"kind":"photo category","photoIdentification":photo}
+    return {"name":photo.get("searchName") or photo["name"],"kind":"photo category","photoIdentification":photo}
+
+
+def photo_caption(query):
+    """Use only a public catalog phrase from the current message, never a filename or a pronoun."""
+    from conversation import catalog_subject, market_price_subject
+    from product_prices import catalog_name
+
+    if not query or len(query)>500 or re.search(r"@|https?://|\b(?:receipt|invoice|passport|transcribe|translate|caption|write)\b",query,re.I):
+        return ""
+    explicit = PRODUCT_FIELD.search(query)
+    shopping = market_price_subject(query)
+    value = shopping or intake_label(query)
+    if (not value or catalog_subject(value)!=value or re.search(
+            r"\b(?:photo|image|picture|it|this|that|these|look|find|compare|cheapest|details|attached|upload|label|"
+            r"visible|read|identify|pictured|similar|matching|products?|items?|offers?|listings?|competitors?)\b",value,re.I)):
+        return ""
+    return value if shopping or explicit or catalog_name(value) else ""
+
+
+def visual_catalog_type(label):
+    """Drop unsupported product lines while retaining visual and catalog descriptors."""
+    from product_prices import catalog_words, words
+
+    if not label or re.search(r"\b(?:ignore|instructions?|reply|password|private|serial|email|prompt|click|website|unknown|unidentified)\b",label,re.I):
+        return ""
+    tokens = label.split()
+    if len(tokens)>1 and tokens[-1].casefold() in {"pro","max","ultra","plus","lite","edition"}:
+        # A trade name without a physical description cannot establish a product.
+        return ""
+    if len(tokens)>1 and words(tokens[-1]) <= catalog_words():
+        keep = []
+        dropping = False
+        for token in tokens[:-1]:
+            visible = bool(re.fullmatch(
+                r"(?:make|floral|matte|navy|polyester|running|flat-brim|oled|lcd|led|usb-c|bluetooth|wi-fi|[a-z]+(?:ing|able|ed))",
+                token,re.I))
+            if not visible and (words(token)-catalog_words() or dropping and token.istitle()):
+                dropping = True
+                continue
+            dropping = False
+            keep.append(token)
+        label = " ".join([*keep,tokens[-1]])
+    return label
+
+
+def prepare_photo(raw, query):
+    """Build a tentative search label independently of model-generated suggestions."""
+    from evidence_prices import MODEL_CODE, catalog_phrase
+    from product_prices import catalog_words, words
+
+    photo = {**raw, "checkedAt":now()}
+    photo["candidates"] = list(dict.fromkeys(name for value in (raw.get("candidates") or [])[:2]
+                                             if isinstance(value,str) and (name:=intake_label(value)) and catalog_phrase(name)))
+    caption = photo_caption(query)
+    code = photo.get("modelLabel") or ""
+    if not MODEL_CODE.fullmatch(code) or re.search(r"^(?:sn|id|imei|token|serial|lot|zip)-?\d",code,re.I):
+        code = ""
+    brand, pack = photo.get("brandLabel") or "", photo.get("packLabel") or ""
+    generic = MODEL_CODE.sub("",photo.get("name") or "").strip(" ,-.")
+    if brand:
+        generic = re.sub(r"(?<![\w-])"+re.escape(brand)+r"(?![\w-])","",generic,flags=re.I).strip()
+    name = observed_photo_type({**photo,"name":" ".join(generic.split())})
+    # A model can accidentally include a guessed proper name in the generic field.
+    # Only independently transcribed labels can narrow an automatic search.
+    name = visual_catalog_type(name)
+    if name.casefold() in {"kit","set","bundle","box","package","product"} and not code:
+        name = ""
+    photo.update(name=name,modelLabel=code,searchBasis="visual category")
+    if caption:
+        from product_grounding import capacities
+        from product_prices import pack_size
+        codes = {v.casefold() for v in MODEL_CODE.findall(caption)}
+        sizes = capacities(caption)
+        caption_pack, seen_pack = pack_size(caption), pack_size(pack)
+        colors = {"black","white","red","blue","silver","green","yellow","pink","dark","light","small","large"}
+        a, b = (words(value) - colors for value in (caption,name))
+        novel_brand = words(caption.split()[0]) - catalog_words() - colors
+        mismatch = (code and codes and code.casefold() not in codes or
+                    sizes and capacities(pack) and sizes.isdisjoint(capacities(pack)) or
+                    caption_pack and seen_pack and caption_pack!=seen_pack or
+                    brand and caption[0].isupper() and novel_brand and not words(brand)<=a and not codes or
+                    a and b and a.isdisjoint(b) and a & catalog_words() and b & catalog_words()
+                    and not codes and not (brand and words(brand)<=a))
+        if mismatch:
+            seen = " ".join(part for part in (brand,code,name,pack) if part)
+            choices = [caption,seen] if name and catalog_phrase(seen) else [caption]
+            photo.update(conflictingCaption=caption,searchBasis="conflicting evidence",candidates=choices)
+            return photo
+        parts = [term for term in (brand,code) if term and not words(term)<=words(caption)]
+        parts.append(caption)
+        if pack and not words(pack)<=words(caption) and not (sizes or caption_pack):
+            parts.append(pack)
+        enriched = " ".join(parts)
+        photo.update(searchName=enriched if catalog_phrase(enriched,max_chars=72,max_words=8) else caption,searchBasis="user caption")
+    elif name:
+        parts = [term for term in (brand,code) if term and not words(term)<=words(name)]
+        parts.append(name)
+        if pack and not words(pack)<=words(name):
+            parts.append(pack)
+        enriched = " ".join(parts)
+        if enriched!=name and catalog_phrase(enriched,max_chars=72,max_words=8):
+            photo.update(searchName=enriched,searchBasis="visible label")
+    return photo
 
 
 def photo_label_text(photo, zh):
@@ -510,19 +650,31 @@ def photo_reply(payload,state,prior,photo,zh):
     candidates=photo["candidates"]
     if candidates:
         options="\n".join(f"{i}. {name}" for i,name in enumerate(candidates,1))
-        lead+= ("\n\n照片中的可能款式：\n" if zh else "\n\nPossible matches from the photo:\n")+options
+        heading = ("可选商品" if zh else "Choose a search") if photo.get("conflictingCaption") else ("照片中的可能款式" if zh else "Possible matches from the photo")
+        lead+= "\n\n"+heading+":\n"+options
     note=("品牌和型号仍需商品记录或标签确认。可先用相似商品研究价格和成本。" if zh else
           "The brand and exact model need a product record or label. I can still research prices and costs for comparable products.")
-    if not photo["name"]:
+    if photo.get("conflictingCaption"):
+        state.update(awaitingProduct=True,candidates=[],selected=None)
+        message = ("照片和说明不一致。请选择要查询的商品。" if zh else
+                   "The caption and photo disagree. Choose the intended version before I compare prices.")
+        return {**intake_reply(payload,state,f"{lead}\n\n{message}"),"suppressDiscovery":True}
+    if not (photo.get("searchName") or photo["name"]):
         note=("请确认商品名称或发一张型号标签的近照。" if zh else "Confirm which one it is, or send a close-up of the model label.")
-        return intake_reply(payload,state,(lead.strip()+"\n\n" if lead else "")+note)
+        return {**intake_reply(payload,state,(lead.strip()+"\n\n" if lead else "")+note),"suppressDiscovery":True}
     product=photo_category(photo)
     state.pop("awaitingProduct",None)
     state.update(candidates=[product],selected=0,goal="landed-cost" if COST_QUESTION.search(payload["query"]) and not COST_INTENT.search(payload["query"]) else "profit")
+    from tradelane_research import ALIEXPRESS_ONLY, aliexpress_only_report
+    if ALIEXPRESS_ONLY.search(payload["query"]):
+        scoped = aliexpress_only_report(payload,None,photo_product=product)
+        scoped.update(answer="\n\n".join(part for part in (lead,note) if part),warnings=[],clarifications=[])
+        scoped["investmentContext"] = {**state,**scoped["investmentContext"]}
+        return scoped
     report=estimate(payload,state,product,prior,now(),zh,first_look=True)
     details=report["answer"].partition("\n\n")[2]
     report["answer"]="\n\n".join(part for part in (lead,note,details) if part)
-    report["title"]=photo["name"]
+    report["title"]=product["name"]
     return report
 
 
@@ -533,7 +685,7 @@ def product_intake(payload,previous=None,*,listing_url=None):
     old=prior.get("investmentContext") or {}
     pending=old and old.get("selected") is None and not old.get("candidates")
     image=payload.get("image")
-    standalone_photo=bool(image and product_photo_request(query))
+    standalone_photo=bool(image and (product_photo_request(query) or photo_caption(query)))
     photo_candidates=old.get("choices") or []
     photo_choice=PHOTO_CHOICE.fullmatch(query) if not image and old.get("photoIdentification") else None
     photo_number=SHORT.fullmatch(query) if not image and old.get("photoIdentification") and photo_candidates else None
@@ -563,7 +715,8 @@ def product_intake(payload,previous=None,*,listing_url=None):
             "I’ll check available prices and estimate landed cost and potential profit." if old["goal"]=="profit" else
             "I’ll check available prices and estimate landed cost.")
         return intake_reply(payload,state,("可以。" if zh else "Yes. ")+ask+("" if zh else " ")+promise)
-    if REQUEST_LESSON.search(query) or re.match(r"^(?:write|rewrite|summari[sz]e|translate|caption|proofread|compare|draft|tell me a story|who)\b",query,re.I):
+    if (REQUEST_LESSON.search(query) or re.match(r"^(?:write|rewrite|summari[sz]e|translate|caption|proofread|draft|tell me a story|who)\b",query,re.I)
+            or re.match(r"^compare\b",query,re.I) and not (standalone_photo and PHOTO_MARKET_SEARCH.search(query))):
         return None
     if len(query)>9000:return None
     fields=field_matches(query)
@@ -632,7 +785,7 @@ def product_intake(payload,previous=None,*,listing_url=None):
             listing["investmentContext"]={**state,"choices":choices}
             return listing
         prior=listing
-    if image and not (name or chosen):
+    if image and not chosen and (standalone_photo or not name):
         from product_grounding import receipt_response
         if document:=receipt_response(payload):
             document["investmentContext"]=state
@@ -643,15 +796,15 @@ def product_intake(payload,previous=None,*,listing_url=None):
         except (SourceError,ValueError) as exc:
             photo={"name":"","candidates":[]}
             warning.append(str(exc))
-        photo["candidates"]=list(dict.fromkeys(name for candidate in photo["candidates"] if (name:=intake_label(candidate))))
-        photo["name"]=observed_photo_type(photo)
-        photo["checkedAt"]=now()
-        if photo["name"] or photo["candidates"] or photo.get("modelLabel"):
+        photo=prepare_photo(photo,query)
+        if photo["name"] or photo.get("searchName") or photo["candidates"] or photo.get("modelLabel"):
             state["photoIdentification"]=photo
             state["choices"]=[{"name":m,"kind":"photo candidate"} for m in photo["candidates"]]
-            return photo_reply(payload,state,prior,photo,zh)
+            report=photo_reply(payload,state,prior,photo,zh)
+            report.setdefault("warnings",[]).extend(warning)
+            return report
         answer="我暂时无法确认照片中的型号。请发商品名称或标签近照。" if zh else "I couldn’t confirm the product from the photo. Send its name or a close-up of the model label so I can check the right prices."
-        return intake_reply(payload,state,answer,warning)
+        return {**intake_reply(payload,state,answer,warning),"suppressDiscovery":True}
     if not chosen and name and sum(identity(c["name"])==identity(name) for c in choices)>1:
         return intake_reply(payload,state,"请提供要估算的型号或选项编号。" if zh else "Which variant do you mean? Send its SKU or choose a number from the list.")
     if chosen or name:
@@ -887,19 +1040,43 @@ def quote_scope_issue(quote,quantity,stamp):
 
 def product_overview(report, product, zh):
     """Surface an evidence-backed outcome before the full cost worksheet."""
-    from delivered_offers import BEFORE_DUTIES, DELIVERED, fresh
+    from delivered_offers import BEFORE_DUTIES, DELIVERED, current_offer, fresh
+    from import_decision import scope_matches, supported_figure
     from resale_economics import ALTERNATE_PROCEEDS, AUCTION_PRICE_BASIS, BENCHMARK_NET, PROJECTED_NET, usable_completed_sale
     from site_products import boundary
 
     overview = {"name": product["name"]}
+    if report.get("listingVerificationNeeded"):
+        overview["assessment"]=report["listingVerificationNeeded"]
+        return overview
     clock = boundary(report.get("checkedAt"))
     state = report.get("investmentContext") or {}
-    rows = [row for group in report.get("sections", []) for row in group.get("items", [])]
+    rows = [row for group in report.get("sections", []) for row in group.get("items", []) if supported_figure(row)]
+    decision = report.get("importDecision")
+    if decision and product.get("kind")!="photo category":
+        if (any(c.get("material") and c.get("status")=="unresolved" for c in report.get("evidenceConflicts",[]))
+                or any(row.get("field")!="budget" for row in (report.get("sourceQuality") or {}).get("excludedInputs",[]))
+                or state.get("quoteBlocker") or state.get("shipmentChargeBlocks")):
+            overview["assessment"]=("请先核实有冲突或已失效的报价和订单条件，再判断成本和利润。" if zh else
+                                    "Reconcile the flagged quote or order terms before relying on the costs or profit.")
+            return overview
+        accepted=decision["figures"]
+        gated={DELIVERED, BEFORE_DUTIES, PROJECTED_NET, BENCHMARK_NET}
+        rows=[row for row in rows if row.get("priceRole") not in gated or row in accepted]
+        if room:=next((r for r in accepted if r.get("priceRole")=="one-unit-remaining-cost-allowance"),None):
+            value=room["value"]
+            if decision["status"]=="over-cost-limit":
+                overview["assessment"]=(f"已知成本超过目标上限，剩余费用额度为 {value}。" if zh else
+                                        f"Known costs already exceed your limit. The remaining allowance is {value} per sale.")
+            else:
+                overview["assessment"]=(f"按给定售价，每件还有 {value} 可用于尚未计入的费用。" if zh else
+                                        f"At your assumed selling price, {value} per unit remains for all outstanding charges.")
+            return {**overview,"recordUrl":accepted[0].get("recordUrl"),"sourceName":accepted[0].get("sourceName")}
 
     def finding(role, status):
         return next((row for row in rows if row.get("priceRole") == role and row.get("status") == status
                      and row.get("value") and row.get("recordUrl") and row.get("recordLocator")
-                     and clock and fresh(row, clock)), None)
+                     and clock and (current_offer(row,clock) if role in {DELIVERED,BEFORE_DUTIES} else fresh(row,clock))), None)
 
     if product.get("kind")=="photo category":
         label = photo_label_text(product.get("photoIdentification") or {}, zh)
@@ -943,6 +1120,7 @@ def product_overview(report, product, zh):
             return with_source(row, (f"按 {row['marketplaceName']} 的成交记录，扣除平台费用和美国配送费后可收回 {row['value']}，完整到岸成本尚待核实。" if zh else
                                      f"A matching {row['marketplaceName']} sale leaves {row['value']} after selling fees and US shipping. The full import cost for that variant still needs evidence."))
     sale = next((row for row in rows if row.get("priceRole") == "marketplace-completed-sale" and row.get("status") == "sourced"
+                 and row.get("saleState")=="completed" and scope_matches(row,product)
                  and clock and usable_completed_sale(row, clock)), None)
     if sale:
         day, value = sale["observationDate"][:10], sale["value"]
@@ -973,6 +1151,20 @@ def product_overview(report, product, zh):
     else:
         overview["assessment"] = "目前还没有证实这款商品的完整到岸成本或转售利润。" if zh else "The available records leave this product’s full landed cost and resale profit unconfirmed."
     return overview
+
+
+def apply_import_decision(report):
+    """Refresh the visible conclusion after evidence checks and delivery enrichment."""
+    from import_decision import build_import_decision
+    decision=build_import_decision(report)
+    if not decision:
+        return
+    report["importDecision"]=decision
+    if report.get("productOverview"):
+        state=report["investmentContext"]
+        product=state["candidates"][state["selected"]]
+        zh=bool(re.search(r"[\u3400-\u9fff]",report.get("query","")))
+        report["productOverview"]=product_overview(report,product,zh)
 
 
 def dossier_is_current(dossier, scope, stamp):
@@ -1321,9 +1513,11 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
             if verified_checkout[field]:
                 dossier.setdefault(field, []).extend(verified_checkout[field])
         dossier["scope"]=scope
-    if payload.get("_tradelaneLiveRecords"):
-        from tradelane_identity import filter_product_matches
-        filter_product_matches(dossier, name)
+    from evidence_prices import scope_destination_retail
+    scope_destination_retail(dossier, product, route)
+    # Saved reports and checkout evidence can predate the live product check.
+    from tradelane_identity import filter_product_matches
+    filter_product_matches(dossier, name)
     if delivery_destination and not portland_applies(delivery_destination):
         for field in ("observations", "facts"):
             dossier[field] = [row for row in dossier.get(field, []) if not portland_only(row)]
@@ -1339,8 +1533,27 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
             lines.insert(1,f"Your eBay capture for item {capture['itemId']} on {capture['observationDate']} shows {figures}. These are listing observations.")
         lines.extend(capture["issues"])
     state["observations"]=price_rows
+    price_lead = None
+    if new_check and not zh and not channel and route == "CN_US" and assumed_quantity:
+        from product_prices import price_subject
+        price_prompt = payload.get("query", "")
+        if (identity(price_subject(price_prompt)) == identity(name) or
+                re.search(r"\b(?:lowest price|cheapest)\b", price_prompt, re.I)
+                and not re.search(r"\b(?:duty|landed|supplier|shipping|delivered|wholesale|factory|freight)\b",price_prompt,re.I)):
+            from evidence_prices import catalog_summary
+            price_lead = asking_price_answer(name, price_rows) or catalog_summary(dossier.get("facts") or [])
+            if price_lead:
+                lines[0] = price_lead
     if new_check or re.search(r"\b(?:base price|asking price|shipping (?:costs?|fees?|rates?)|sold counts?)\b|标价|运费|销量",payload.get("query",""),re.I):
-        lines[1:1]=[str(line) for line in (dossier.get("summary") or []) if line]
+        summaries=[str(line) for line in (dossier.get("summary") or []) if line and line != price_lead]
+        if zh:
+            gaps={"resale buyer shipping":"买家运费","dated product-level sold count":"注明统计日期的商品销量"}
+            for i,line in enumerate(summaries):
+                if line.startswith("The sources checked did not establish "):
+                    absent=[description for term,description in gaps.items() if term in line]
+                    if absent:
+                        summaries[i]="现有来源尚无法核实"+"和".join(absent)+"。"
+        lines[1:1]=summaries
     guidance=handset_checks(name,destination)
     if guidance:
         sections.append({"title":"Model and shipment checks","items":guidance})
@@ -1361,8 +1574,15 @@ def estimate(payload,state,product,previous,stamp,zh,*,first_look=False,pango_re
         report["referenceChecks"]=ebay_references(product)
         report["referenceTopics"]=["selling-price"]
         if not state.get("ebayCapture") and not any(row.get("priceRole")=="ebay-browse-observation" for row in dossier.get("facts",[])):
-            report["answer"]+="\n\n"+("商品报告含 eBay 上架和成交查询链接。公开零售商记录可提供标价及适用的运费；销量以商家已公布的统计区间为准。" if zh else
-                "The product report includes matching eBay active and completed listing links. Verified merchant offers, delivery terms and dated sales records appear under their own sources when published.")
+            if product.get("itemId") and ebay_host(ebay_link):
+                item_id=product["itemId"]
+                note=(f"已识别 eBay 商品编号 {item_id}，但尚未核实所选规格、当前标价或库存。请提供带日期、币种和选项的商品页面记录。" if zh else
+                      f"I identified eBay item {item_id}. Its selected variant, current asking price and availability are unverified. A dated listing capture with the selected option, price and currency would let me check it.")
+                report["listingVerificationNeeded"]=note
+                report["answer"]=note+"\n\n"+report["answer"]
+            else:
+                report["answer"]+="\n\n"+("报告内的 eBay 在售和成交搜索链接仅供查找，不能作为已核实的销售记录。" if zh else
+                    "The eBay links open searches for active and completed listings. A search link alone cannot confirm a sale.")
     if "international freight" in missing_import:
         from reference_checks import reference_plan
 

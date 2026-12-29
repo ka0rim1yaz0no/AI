@@ -8,6 +8,7 @@ import time
 from datetime import date, datetime, timezone
 from urllib.parse import unquote, urlencode, urlsplit
 
+from catalog_scope import phone_case_search
 from cn_market_charts import ChartPage
 from product_query_scope import COMPLETED_ROLE, completed_sale_day, completed_sale_window, filter_completed_sales
 from site_products import amount_key, boundary
@@ -901,6 +902,54 @@ def us_source_offers(records,markets=None):
     return result
 
 
+def scope_destination_retail(dossier, subject, direction):
+    """Keep US retail comparisons distinct from a China acquisition and its costs."""
+    if direction != "CN_US":
+        return
+    from domestic_checkout_records import CHECKOUT_DELIVERED, LIVE_MODE, PRODUCTS, checkout_product
+    from open_prices import sku_key
+
+    name = subject_name(subject)
+    selected = subject if isinstance(subject, dict) else {}
+    known = PRODUCTS.get(checkout_product(subject), {})
+    wanted_gtin = sku_key(selected.get("gtin") or known.get("gtin") or name)
+    wanted_model = identity(selected.get("mpn") or known.get("mpn"))
+    wanted_brand = identity(selected.get("brand") or known.get("brand"))
+    retail_modes = {LIVE_MODE, "reviewed-us-retail-quote", "public-us-product-catalog"}
+    roles = {"merchant-retail-ask", "merchant-comparable-ask", "merchant-buyer-shipping", CHECKOUT_DELIVERED}
+    selected_link = product_url(selected.get("productUrl") or name)
+    variants = {identity(row.get("variant")) for row in dossier.get("observations", [])
+                if row.get("priceRole") == "merchant-retail-ask" and row.get("variant") and not row.get("crossBorderOffer")}
+    for field in ("observations", "facts"):
+        for row in dossier.get(field, []):
+            if (row.get("priceRole") not in roles or row.get("crossBorderOffer")
+                    or row.get("shipsFromCountry") == "CN" or row.get("currency") != "USD"):
+                continue
+            country = str(row.get("country") or "").upper()
+            if country and country not in {"US", "USA", "UNITED STATES"}:
+                continue
+            domestic = country or row.get("evidenceMode") in retail_modes
+            row["evidenceScope"] = "destination-retail" if domestic else "retail-market-unconfirmed"
+            variant = str(row.get("variant") or "")
+            same_id = (wanted_gtin and wanted_gtin == sku_key(row.get("gtin")) or
+                       wanted_brand and wanted_model and (wanted_brand, wanted_model) ==
+                       (identity(row.get("brand")), identity(row.get("mpn"))))
+            if not same_id and selected_link:
+                same_id = selected_link == product_url(row.get("offerRecordUrl") or row.get("recordUrl"))
+            branded = identity(row.get("brand"))
+            match = bool(variant and acceptable_model(
+                name, variant, published_brand=branded, published_codes=[str(row.get("mpn") or "")]
+            ))
+            brand_named = bool(branded and set(branded.split()) <= set(identity(name).split()))
+            if ((row.get("evidenceMode") in retail_modes or len(variants) > 1) and not (brand_named or MODEL_CODE.search(name))
+                    or branded and not brand_named and identity(name) == identity(variant)):
+                # A storefront may publish just the category as its product title.
+                # Neither its private GTIN nor the store's name selects a brand for the user.
+                match = False
+            row["comparisonOnly"] = bool(row.get("comparisonOnly") or row.get("priceRole") == "merchant-comparable-ask"
+                                         or not (same_id or match))
+
+
 def destination_observations(records,direction):
     if direction!="US_CN":
         return records
@@ -1213,15 +1262,21 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if phone and size_set(name)<={"12GB","512GB"}:
         tasks.append(("XTECHZ+ Singapore",XTECHZ,"observations",lambda:read_xtechz(name,deadline)))
     market_tasks = []
+    case_search = phone_case_search(name) if direction == "CN_US" and not photo else None
+    retail_name, retail_term = name, term
+    if case_search:
+        retail_name, note = case_search
+        retail_term = retail_name
+        dossier["summary"].append(note)
     if prefer_aliexpress:
         search_url = dossier["aliexpress"]["searchUrl"]
         market_tasks.append(("AliExpress",search_url,"aliexpress",lambda:(
             aliexpress_offers.lookup(subject,direction,as_of=stamp,order_text=order_text,refresh=refresh),[])))
-        if direction == "CN_US" and term and not photo:
+        if direction == "CN_US" and retail_term and not photo:
             import shop_import_catalog
 
             market_tasks.append(("Shop catalog · China sellers",shop_import_catalog.GUIDE,"merchant",
-                                 lambda:shop_import_catalog.lookup(name,term,request_deadline)))
+                                 lambda:shop_import_catalog.lookup(retail_name,retail_term,request_deadline)))
     if live_transactions_only and direction == "CN_US" and not photo:
         from china_wholesale import ORIGIN as CHINA_WHOLESALE, makeup_wipes, request_count
 
@@ -1450,11 +1505,12 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     request_deadline=deadline+PRODUCT_LOOKUP_GRACE_SECONDS
     from domestic_delivery_lookup import discover_checkout, supported_name as delivery_name
 
-    if not photo and (delivery_subject := delivery_name(subject, direction, quantity, order_text)):
-        delivery_options = {}
-        if live_transactions_only:
-            from tradelane_identity import book_bundle_mismatch
-            delivery_options["reject_variant"] = lambda variant: book_bundle_mismatch(name, variant)
+    delivery_product = subject
+    if case_search:
+        delivery_product = {**subject, "name":retail_name} if isinstance(subject, dict) else retail_name
+    if not photo and (delivery_subject := delivery_name(delivery_product, direction, quantity, order_text)):
+        from tradelane_identity import different_item
+        delivery_options = {"reject_variant": lambda variant: different_item(retail_name, variant)}
         tasks.insert(0, ("Live delivered seller comparison", None, "merchant",
                         lambda:discover_checkout(delivery_subject, request_deadline, **delivery_options)))
     # Start the separate source and destination markets even if a specialist source is slow.
@@ -1486,9 +1542,9 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             dossier["observations" if row["priceRole"] == "merchant-retail-ask" else "facts"].append(row)
         dossier["attempts"].extend(exact_attempts)
     dossier["facts"] = distinct_auction_facts(dossier["facts"])
-    if live_transactions_only:
-        from tradelane_identity import filter_product_matches
-        filter_product_matches(dossier, name)
+    from tradelane_identity import filter_product_matches
+    filter_product_matches(dossier, name)
+    merge_catalog_references(dossier)
     if sale_window := completed_sale_window(order_text, direction, marketplace, clock):
         dossier["facts"] = filter_completed_sales(dossier["facts"], sale_window)
         dossier["facts"] = [row for row in dossier["facts"] if row["priceRole"] != COMPARABLE_BADGE
@@ -1505,9 +1561,20 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if any(r["priceRole"]=="merchant-availability" for r in dossier["facts"]):
         dossier["summary"].append("Giztop currently marks its Mate 60 Pro handset listing out of stock.")
     if dossier["observations"]:
-        for row in dossier["observations"][:2]:
-            dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} displayed a retail asking price of {row['value']} for {row['variant']}.")
-    elif any(r["priceRole"]=="merchant-product-identity" for r in dossier["facts"]):
+        observed = sorted(dossier["observations"], key=lambda row: amount_key(row.get("amount")) or float("inf"))
+        for row in observed[:2]:
+            host = urlsplit(row["recordUrl"]).hostname
+            if row.get("appliedDiscount"):
+                dossier["summary"].append(f"{host} 的 {row['variant']} 自动优惠后价格为 {row['value']}。" if case_search else
+                                          f"{host} quoted {row['value']} for {row['variant']} after an automatic discount.")
+            else:
+                dossier["summary"].append(f"{host} 的 {row['variant']} 零售标价为 {row['value']}。" if case_search else
+                                          f"{host} displayed a retail asking price of {row['value']} for {row['variant']}.")
+    if not marketplace and (note := catalog_summary(dossier["facts"], zh=bool(case_search))):
+        dossier["catalogSummary"] = note
+        dossier["summary"].append(note)
+    elif (not dossier["observations"] and any(r["priceRole"]=="merchant-product-identity" for r in dossier["facts"])
+          and not any(r["priceRole"] in {"us-source-retail-ask","china-seller-ask"} for r in dossier["facts"])):
         row=next(r for r in dossier["facts"] if r["priceRole"]=="merchant-product-identity")
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} identifies {row['variant']} with {row['label'].split(' · ')[-1]} {row['value']}. A matching, available offer with a confirmed price is still needed.")
     for row in [r for r in dossier["facts"] if r["priceRole"]=="merchant-comparable-ask"][:2]:
@@ -1523,7 +1590,8 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
             dossier["summary"].append(f"At {prior_offer['checkedAt']}, XTECHZ+ displayed {prior_offer['value']} for {prior_offer['variant']}. The latest check could not reconfirm that offer or stock.")
     for row in [r for r in dossier["facts"] if r["priceRole"]=="us-source-retail-ask"][:2]:
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} lists {row['variant']} at {row['value']} in the US retail market. This is a sourcing reference for the USA → China route.")
-    for row in [r for r in dossier["facts"] if r["priceRole"] == "marketplace-completed-sale"][:2]:
+    transactions = [r for r in dossier["facts"] if r["priceRole"] == "marketplace-completed-sale"]
+    for row in transactions[:2]:
         dossier["summary"].append(f"{row['sourceName']} recorded a completed sale of {row['variant']} for {row['value']} on {row['observationDate']}.")
     for row in [r for r in dossier["facts"] if r["priceRole"] in (DELIVERED, BEFORE_DUTIES)][:2]:
         dossier["summary"].append(f"{row['label']} is {row['value']} for one {row['variant']}. {row['conditions']}")
@@ -1541,8 +1609,15 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     delivery=[row for row in dossier["facts"] if row["priceRole"]=="merchant-buyer-shipping" and row["status"]=="sourced"]
     sold=[row for row in dossier["facts"] if row["priceRole"]=="merchant-reported-sold-units" and row["status"]=="sourced"]
     for row in delivery[:2]:
-        place=" ".join(str(row[key]) for key in ("country","destinationRegion","postalCode") if row.get(key))
-        dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} publishes buyer delivery of {row['value']} for {row['variant']} to {place}. See the rate’s quantity and service terms in the evidence.")
+        region = str(row.get("destinationRegion") or "")
+        postal = str(row.get("postalCode") or "")
+        place = " ".join(filter(None,(region,postal if postal not in region.split() else "",row.get("country"))))
+        merchant = row.get("seller") or urlsplit(row["recordUrl"]).hostname
+        if row.get("evidenceMode")=="live-merchant-cart-quote":
+            total = matching_cart_total(row, dossier["facts"])
+            dossier["summary"].append(cart_summary(row, merchant, place, total, zh=bool(case_search)))
+        else:
+            dossier["summary"].append(f"{merchant} publishes buyer delivery of {row['value']} for {row['variant']} to {place}. See the rate’s quantity and service terms in the evidence.")
     for row in sold[:2]:
         dossier["summary"].append(f"{urlsplit(row['recordUrl']).hostname} reports {row['value']} units sold for {row['variant']} from {row['periodStart']} through {row['periodEnd']}.")
     fleet_sales=[row for row in dossier["facts"] if row["priceRole"]=="municipal-completed-sale" and row["status"]=="sourced"]
@@ -1575,6 +1650,102 @@ def product_evidence(previous,subject,direction,quantity=None,as_of=None,marketp
     if dossier["attempts"]:
         gaps=[]
         if not delivery and not any(row["label"].startswith("Buyer shipping") for row in browse):gaps.append("resale buyer shipping")
-        if not sold and not county_sales and not fleet_count:gaps.append("dated product-level sold count")
+        if not sold and not county_sales and not fleet_count:
+            if transactions:
+                dossier["summary"].append("The individual sale records are a sample. Total units sold over the period remain unverified.")
+            else:
+                gaps.append("dated product-level sold count")
         if gaps:dossier["summary"].append("The sources checked did not establish "+" or ".join(gaps)+".")
     return dossier
+
+
+def merge_catalog_references(dossier):
+    """The same variant can appear in both national catalogs and a direct quote."""
+    from catalog_scope import storefront_variant
+    def key(url):
+        # Locale and tracking parameters may differ for the same seller option.
+        variant = storefront_variant(url)
+        return (urlsplit(url).hostname, variant) if variant else url
+    direct = {key(r.get("recordUrl")) for r in dossier["observations"] if r.get("priceRole") == "merchant-retail-ask"}
+    records, refs = [], {}
+    for row in dossier["facts"]:
+        if row.get("priceRole") != "shop-catalog-price-reference":
+            records.append(row)
+            continue
+        url = key(row.get("recordUrl"))
+        if not url or url in direct:
+            continue
+        prior = refs.get(url)
+        if not prior:
+            refs[url] = row
+        elif prior.get("amount") != row.get("amount") or row.get("priceConflict"):
+            refs[url] = {**prior, "priceConflict":True, "comparisonOnly":True,
+                         "conditions":"The catalog and seller records could not establish a consistent price for this option."}
+    dossier["facts"] = [*records, *sorted(refs.values(), key=lambda r: amount_key(r.get("amount")) or float("inf"))]
+
+
+def catalog_summary(facts, *, zh=False):
+    """Never present catalog-only references as current seller confirmations."""
+    entries = []
+    by_amount = {}
+    for row in facts:
+        if (row.get("priceRole") != "shop-catalog-price-reference" or row.get("status") != "sourced"
+                or row.get("priceConflict") or row.get("currency") != "USD" or not row.get("displayOnly")
+                or row.get("disputed") or not row.get("seller") or not row.get("value") or not row.get("variant")
+                or not (amount := amount_key(row.get("amount")))):
+            continue
+        entries.append((amount, row["seller"], row["variant"]))
+        by_amount.setdefault(amount, {})[row["seller"]] = row["value"]
+    if not entries:
+        return None
+    entries.sort()
+    low, seller, variant = entries[0]
+    if len(entries) > 2:
+        low, high = min(by_amount), max(by_amount)
+        span = f"USD {low:,.2f}"
+        if high > low:
+            span += (" 至 " if zh else " to ") + f"USD {high:,.2f}"
+        common = max(by_amount, key=lambda price: len(by_amount[price]))
+        sellers = list(by_amount[common])
+        shared = ""
+        if len(sellers) > 1 and high > low:
+            shared = (f"{sellers[0]} 和 {sellers[1]} 均标价 USD {common:,.2f}。" if zh else
+                      f" {sellers[0]} and {sellers[1]} each list USD {common:,.2f} in the catalog.")
+        if zh:
+            return f"Shop 目录中 {len(entries)} 条相关商品的参考标价为 {span}，最低标价来自 {seller}。{shared}尚未向卖家核实当前价格、库存或运费。"
+        return (f"The {len(entries)} matching Shop catalog listings in this report show {span}. "
+                f"{seller} has the lowest catalog price in this sample.{shared}"
+                " Current seller prices, stock and shipping remain unverified.")
+    extra = ""
+    if len(entries) == 2:
+        price, other, _ = entries[1]
+        extra = f"{other} 的标价为 USD {price:,.2f}。" if zh else f" {other} lists USD {price:,.2f}."
+    if zh:
+        return f"Shop 目录中的最低参考标价为 USD {low:,.2f}，来自 {seller}（{variant}）。{extra}尚未向卖家核实当前价格、库存或运费。"
+    return (f"The lowest Shop catalog price in this report was USD {low:,.2f} from {seller} for {variant}.{extra}"
+            " Current seller prices, stock and shipping remain unverified.")
+
+
+def matching_cart_total(shipping, facts):
+    """Only quote a total tied to the exact same seller cart and item."""
+    fields = ("recordUrl", "offerRecordUrl", "variant", "checkedAt", "postalCode", "currency", "quantity")
+    if any(not shipping.get(key) for key in fields):
+        return None
+    totals = {r.get("value") for r in facts if r.get("priceRole") == "merchant-checkout-delivered-price"
+              and r.get("status") == "calculated" and r.get("evidenceMode") == "live-merchant-cart-quote"
+              and all(r.get(key) == shipping[key] for key in fields)}
+    return next(iter(totals)) if len(totals) == 1 else None
+
+
+def cart_summary(row, merchant, place, total, *, zh=False):
+    """Keep the discounted price and the shipping quote together in the answer."""
+    item, discount = row.get("cartItemPrice"), row.get("cartDiscount")
+    if zh:
+        line = f"{merchant} 预估将一件 {row['variant']} 配送至 {place} 的运费为 {row['value']}。"
+        if item:
+            line += f"自动减免 {discount} 后商品价格为 {item}。" if discount else f"商品价格为 {item}。"
+        return line + (f"该零售订单的预计总额为 {total}。" if total else "")
+    line = f"{merchant} quoted buyer shipping of {row['value']} for one {row['variant']} to {place}."
+    if item:
+        line += f" The item costs {item}" + (f" after a {discount} automatic discount." if discount else ".")
+    return line + (f" The estimated retail order total is {total}." if total else " This is a retail delivery estimate.")

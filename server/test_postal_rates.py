@@ -43,6 +43,8 @@ class USDomesticPostageTests(unittest.TestCase):
     def setUp(self):
         postal_rates._domestic_notice.cache_clear()
         self.addCleanup(postal_rates._domestic_notice.cache_clear)
+        postal_rates._local_options.cache_clear()
+        self.addCleanup(postal_rates._local_options.cache_clear)
 
     def test_zone_and_weight_use_same_verified_notice_snapshot(self):
         columns = "".join(f"<th>{value}</th>" for value in range(1, 10))
@@ -59,6 +61,11 @@ class USDomesticPostageTests(unittest.TestCase):
             zone_1 = postal_rates.us_domestic_postage(Decimal("0.9"))
             zone_8 = postal_rates.us_domestic_postage(Decimal("0.9"), zone=8)
             heavier = postal_rates.us_domestic_postage(Decimal("1.1"), zone=8)
+            local = postal_rates.local_postage_options()
+            self.assertEqual(local["amount"],zone_1["amount"])
+            self.assertEqual([(r["weightLb"],r["amount"],r["zone"]) for r in local["alternatives"]],[(2,"11.30",1)])
+            local["alternatives"].clear()
+            self.assertEqual(postal_rates.local_postage_options()["alternatives"][0]["checkedAt"],zone_1["checkedAt"])
             self.assertEqual(read.call_count, 1)
             clock.now.return_value = datetime(2026, 12, 8, 21, 0, tzinfo=timezone.utc)
             refreshed = postal_rates.us_domestic_postage(zone=8)

@@ -4,6 +4,8 @@ import unittest
 from unittest.mock import patch
 
 import shop_import_catalog as sourcing
+from catalog_scope import (bind_storefront_variant, merchant_check, storefront_currency_html,
+                           storefront_variant)
 from sources import SourceHTTPError
 
 
@@ -22,6 +24,114 @@ def record(**updates):
 
 
 class ShopImportCatalogTests(unittest.TestCase):
+    def test_percent_encoded_product_and_strict_numeric_selector(self):
+        product = "https://glovoyage.com/products/glovoyage%E2%84%A2-6-piece-cube-set"
+        selected = product+"?variant=46238460084395"
+        self.assertEqual(storefront_variant(selected),"46238460084395")
+        self.assertEqual(bind_storefront_variant(product,46238460084395),selected)
+        self.assertEqual(bind_storefront_variant(selected,"46238460084395"),selected)
+        self.assertEqual(bind_storefront_variant(product+"?source=shop","46238460084395"),
+                         product+"?source=shop&variant=46238460084395")
+        for bad in ("?variant=", "?variant=9", "?variant=7&variant=", "?variant=7&Variant=7",
+                    "?variant[]=9", "?variant=7#cart", "%20", "%2Fcheckout", "%252F", "%5C", "%EF", "%00"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(bind_storefront_variant(product+bad,7))
+        for bad in ("https://example.com/cart","https://other@example.com/products/handle",
+                    "http://example.com/products/handle","https://example.com/products/../orders"):
+            self.assertIsNone(bind_storefront_variant(bad,7))
+
+    def test_currency_conflicts_do_not_hide_an_unavailable_variant(self):
+        checked = merchant_check(record(currency="EUR",price=2500,available=False), "123456789", 6400)
+        self.assertEqual((checked["issue"], checked["orderabilityIssue"]), ("unavailable","out-of-stock"))
+        self.assertEqual((checked["sellerCurrency"], checked["sellerAmount"]), ("EUR",25))
+        self.assertEqual(checked["reasonCode"], "currency-differs")
+        self.assertFalse(checked["priceConflict"])
+        for bad in [dict(record(currency="CAD"), currency="USD"), dict(record(),currency="unknown")]:
+            check = merchant_check(bad, "123456789",6400)
+            self.assertTrue(check["priceConflict"])
+            self.assertEqual(check["reasonCode"], "currency-conflict")
+            self.assertIsNone(check["sellerCurrency"])
+        self.assertEqual(merchant_check(record(quantity_rule={"min":10}),"123456789",6400)["issue"],"unavailable")
+
+    def test_read_only_currency_distinguishes_storefront_market_and_changed_usd(self):
+        for currency, expected in [("EUR","shop-catalog-price-reference"), ("USD","merchant-retail-ask"),
+                                   (None,"shop-catalog-price-reference")]:
+            def fetch(url, *_args, **_kw):
+                if url.endswith("robots.txt"):
+                    return "User-agent: *\nAllow: /"
+                if url.endswith("/cart.js"):
+                    return json.dumps({"currency":currency, "token":"not-a-price"})
+                if url.endswith(".js"):
+                    return json.dumps(record(price=5900))
+                return "<html></html>"
+            with self.subTest(currency=currency), \
+                    patch.object(sourcing,"discover_sellers",return_value=([lead("alpha")], [])), \
+                    patch.object(sourcing,"fetch_record",side_effect=fetch):
+                rows,checks = sourcing.lookup("Example 25mm F2 Fuji X","Example 25mm F2 Fuji X",time.monotonic()+6)
+                row, = rows
+                self.assertEqual(row["priceRole"],expected)
+                self.assertFalse(row["useForCost"] or row["actionablePrice"])
+                self.assertEqual(row["sellerCurrency"],currency)
+                self.assertNotIn("not-a-price",str((rows,checks)))
+                if currency == "USD":
+                    self.assertEqual((row["value"],row["catalogPrice"]),("USD 59.00",64))
+                    self.assertEqual(row["calculationInputs"][1]["recordUrl"],"https://alpha.example/cart.js")
+                else:
+                    self.assertEqual(row["value"],"USD 64.00")
+                    self.assertEqual(row["priceConflict"],currency is None)
+
+    def test_same_number_needs_currency_for_merchant_confirmation(self):
+        for currency, expected in (("USD", "merchant-retail-ask"), ("EUR", "shop-catalog-price-reference"),
+                                   ("", "shop-catalog-price-reference")):
+            def fetch(url, *_args, **_kw):
+                if url.endswith("robots.txt"):
+                    return "User-agent: *\nAllow: /"
+                if url.endswith("/25mm.js"):
+                    return json.dumps(record())
+                return '<script>Shopify.currency = {"active":"'+currency+'"};</script>'
+            with self.subTest(currency=currency), \
+                    patch.object(sourcing,"discover_sellers",return_value=([lead("alpha")], [])), \
+                    patch.object(sourcing,"fetch_record",side_effect=fetch):
+                rows,_ = sourcing.lookup("Example 25mm F2 Fuji X","Example 25mm F2 Fuji X",time.monotonic()+6)
+                row, = rows
+                self.assertEqual(row["priceRole"],expected)
+                self.assertEqual(row["sellerCurrency"],currency or None)
+                self.assertFalse(row.get("priceConflict"))
+
+    def test_seller_declared_local_offer_requires_same_sku_and_currency(self):
+        for sku, currency, actual in [("A-25","USD",True), ("A-25B","USD",False), ("A-25","GBP",False)]:
+            def fetch(url, *_args, **_kw):
+                if url.endswith("robots.txt"):
+                    return "User-agent: *\nDisallow: /cart"
+                self.assertNotIn("/cart",url)
+                local = "/en-us/" in url
+                if url.endswith(".js"):
+                    return json.dumps(record(price=6300 if local else 5900,sku=sku if local else "A-25"))
+                market = currency if local else "EUR"
+                return ('<script>Shopify.currency = {"active":"'+market+'","rate":"1.0"};</script>'
+                        '<link rel="alternate" hreflang="en-US" href="/en-us/products/25mm">')
+            with self.subTest(sku=sku, currency=currency), patch.object(sourcing,"fetch_record",side_effect=fetch):
+                row, check = sourcing._verify(lead("alpha"),"Example 25mm F2 Fuji X",time.monotonic()+6)
+                if actual:
+                    self.assertEqual(row["value"],"USD 63.00")
+                    self.assertEqual(row["recordUrl"],"https://alpha.example/en-us/products/25mm?variant=123456789")
+                    self.assertEqual(check["originalSellerCurrency"],"EUR")
+                else:
+                    self.assertIsNone(row)
+                    self.assertEqual(check["reasonCode"],"currency-differs")
+        self.assertIsNone(storefront_currency_html('Shopify.currency = {"active":"EUR"}'))
+        self.assertIsNone(storefront_currency_html(
+            '<script>Shopify.currency={"active":"EUR"};Shopify.currency={"active":"USD"};</script>'))
+
+    def test_lowest_matching_catalog_variant_is_checked_before_cap(self):
+        group = [dict(lead(str(i)), catalogPriceCents=8000-i*100) for i in range(8)]
+        group.append(dict(lead("0"), catalogPriceCents=5000,variantId="123456700",
+                          listing="https://0.example/products/25mm?variant=123456700"))
+        with patch.object(sourcing,"discover_sellers",return_value=(group,[])), \
+                patch.object(sourcing,"fetch_record",side_effect=SourceHTTPError(429)):
+            rows,_ = sourcing.lookup("Example 25mm F2 Fuji X","Example 25mm F2 Fuji X",time.monotonic()+6)
+        self.assertEqual([r["amount"] for r in rows],["50.00","73.00","74.00","75.00","76.00"])
+
     def test_only_original_available_variant_with_agreeing_price(self):
         seller = lead("alpha")
         name = "Example 25mm F2 Fuji X"
@@ -42,7 +152,7 @@ class ShopImportCatalogTests(unittest.TestCase):
         def fetch(url, *_args, **_kwargs):
             if "alpha" in url:
                 raise SourceHTTPError(403)
-            return "User-agent: *\nAllow: /" if url.endswith("robots.txt") else json.dumps(record())
+            return "User-agent: *\nAllow: /" if url.endswith("robots.txt") else json.dumps(dict(record(), currency="USD"))
 
         with patch.object(sourcing, "discover_sellers", return_value=([lead("alpha"), lead("beta")], [])) as discover, \
                 patch.object(sourcing, "fetch_record", side_effect=fetch):

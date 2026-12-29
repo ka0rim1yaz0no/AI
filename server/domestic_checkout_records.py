@@ -114,6 +114,32 @@ def identity(value):
     return " ".join(re.findall(r"[a-z0-9]+", str(value or "").casefold()))
 
 
+def catalog_label(name, listing, title):
+    """Allow a model omitted from a title only for a previously bound seller variant."""
+    if not listing or not isinstance(listing, str):
+        return name
+    try:
+        url = urlsplit(listing)
+        variants = parse_qs(url.query, keep_blank_values=True, max_num_fields=40).get("variant")
+        if url.scheme != "https" or not variants or len(variants) != 1:
+            return name
+    except ValueError:
+        return name
+    for key, product in PRODUCTS.items():
+        code = re.compile(r"(?<!\w)" + re.escape(product["mpn"]) + r"(?!\w)", re.I)
+        if not code.search(name):
+            continue
+        label = code.sub(" ", name).strip()
+        aliases = {identity(alias) for alias in product["aliases"]}
+        if identity(label) not in aliases or identity(title) not in aliases:
+            continue
+        for _, link, variant in LIVE_STORES[key]:
+            known = urlsplit(link)
+            if variants == [variant] and (url.netloc, url.path) == (known.netloc, known.path):
+                return label
+    return name
+
+
 def checkout_product(subject):
     if isinstance(subject, dict) and subject.get("kind") == "photo category":
         return None
@@ -149,13 +175,17 @@ def quote_rows(product, quote, *, include_delivery):
              **({"shipsFromCountry": "US"} if quote.get("usDispatchConfirmed") else {})}
     item = {**scope, "priceRole": "merchant-retail-ask", "label": f"{seller} one-unit retail price",
             "recordUrl": listing, "recordLocator": quote["priceLocator"], "amount": str(price), "value": cash("USD", price),
-            "unit": "USD per retail kit", "conditions": quote["itemTerms"]}
+            "unit": "USD per retail package", "conditions": quote["itemTerms"]}
     if not include_delivery:
         return [item]
     delivery = {**scope, "priceRole": "merchant-buyer-shipping", "label": f"{seller} shipping to {PORTLAND}",
                 "recordUrl": shipping_url, "recordLocator": quote["shippingLocator"], "amount": str(freight), "value": cash("USD", freight),
                 "offerRecordUrl": listing, "offerRecordLocator": item["recordLocator"], "postalCode": PORTLAND_ZIP,
                 "destinationRegion": PORTLAND, "unit": "USD per one-unit order", "conditions": quote["shippingTerms"]}
+    if quote.get("mode") == LIVE_MODE:
+        delivery["cartItemPrice"] = item["value"]
+        if quote.get("appliedDiscount") and (discount := amount_key(quote.get("discount"))):
+            delivery["cartDiscount"] = cash("USD", discount)
     tax = Decimal(quote.get("tax", "0.00"))
     sales_tax = {"label": "Oregon general sales tax", "status": "sourced", "value": cash("USD", tax), "amount": str(tax),
                  "currency": "USD", "country": "US", "quantity": 1, "unit": "USD per one-unit order", "variant": name,

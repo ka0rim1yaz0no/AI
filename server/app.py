@@ -82,6 +82,8 @@ def initialize():
             signing = bytes.fromhex(db.execute("SELECT value FROM config WHERE key='signing'").fetchone()[0])
             recovered = chat_history.recover(db)
         if PUBLIC and os.getenv("AISSISTLY_OFFLINE", "").lower() not in ("1", "true", "yes"):
+            import ali_reference_prices
+            ali_reference_prices.enable_public_cache(DB)
             trend_roundup.enable_public_cache(DB)
             county_sales_cache.enable_public_cache(DB)
         for turn in recovered:
@@ -199,6 +201,8 @@ def claim_lane_question(owner):
 
 def submit(owner, data, *, tradelane=False):
     payload = check_research(data)
+    from product_prices import initial_search
+    price_search = initial_search(payload) if tradelane or payload["mode"] == "chat" else None
     with GUARD:
         current = time.monotonic()
         for key, job in list(JOBS.items()):
@@ -234,7 +238,7 @@ def submit(owner, data, *, tradelane=False):
             with closing(connect()) as db, db:
                 ack, added = chat_history.create_turn(db, owner, data, payload, capacity)
             if not added:
-                return {**ack, "ahead": 0}
+                return {**ack, "ahead": 0, **({"priceSearch":price_search} if price_search else {})}
             payload = None
         else:
             capacity()
@@ -244,6 +248,8 @@ def submit(owner, data, *, tradelane=False):
             if finished:
                 del JOBS[finished]
         key = ack["id"]
+        if price_search:
+            ack["priceSearch"] = price_search
         JOBS[key] = {**ack, "owner": owner, "time": current, "createdAt": chat_history.stamp()}
         PENDING.put_nowait((key, payload))
         return {**ack, "ahead": max(0,len(busy) - WORKER_COUNT + 1)}
@@ -309,8 +315,12 @@ def worker():
                 job.update(status="running", phase="research", startedAt=chat_history.stamp())
             if job.get("tradelane"):
                 from tradelane_research import analyze
-                result = analyze(payload, payload.pop("previous", None), phase=lambda p: update_phase(job, p),
+                from product_prices import attach_search
+                prior_job = payload.pop("previous", None)
+                result = analyze(payload, prior_job, phase=lambda p: update_phase(job, p),
                                  cancelled=lambda: bool(job.get("stopRequested")), cache_owner=job["owner"])
+                if isinstance(result.get("report"), dict):
+                    attach_search(result["report"], payload["query"], (prior_job or {}).get("report"))
                 finish_job(job, result)
                 continue
             previous = None
@@ -329,6 +339,8 @@ def worker():
                 result["externalAIStatus"]=external["status"]
                 result["modelProvider"]="openai" if external["status"]=="used" else "local-fallback"
             for report in (*result.get("productReports", ()), result):
+                from product_prices import attach_search
+                attach_search(report, payload["query"], previous)
                 if report.get("kind") == "general":
                     continue
                 sourcing = (payload["mode"] == "chat" and report.get("productOverview")
@@ -355,10 +367,8 @@ def worker():
                                       row.get("quality", {}).get("status") not in excluded]
                     report["answer"] = focus["summary"] if focus["items"] else focus["empty"]
                 elif report.get("productOverview"):
-                    from import_decision import build_import_decision
-
-                    if decision := build_import_decision(report):
-                        report["importDecision"] = decision
+                    from product_investment import apply_import_decision
+                    apply_import_decision(report)
             finish_job(job, result)
         except Exception:
             logging.exception("Research worker interrupted")
@@ -442,6 +452,28 @@ def limit_report_saves(owner):
 
 
 def api(method, path, owner, env):
+    if method == "POST" and path in ("/api/product-prices", "/api/manufacturer-alternatives"):
+        from product_prices import order_quantity, search_prices
+        data = json_body(env, limit=2048)
+        if any(type(data[field]) is not bool for field in ("refresh", "supplierOnly") if field in data):
+            raise Problem(400, "Choose valid price search options.")
+        direction = data.get("direction", "CN_US")
+        quantity = order_quantity(data.get("orderQuantity"))
+        if not isinstance(direction, str) or direction not in ROUTES or ("orderQuantity" in data and quantity is None):
+            raise Problem(400, "Choose a trade direction and a whole order quantity from 1 to 1,000,000.")
+        destination = data.get("deliveryDestination")
+        if destination is not None and (not isinstance(destination, str) or len(destination) > 80 or not destination.isprintable()):
+            raise Problem(400, "Use a U.S. ZIP code or a short destination name for delivery.")
+        if path == "/api/manufacturer-alternatives":
+            from product_prices import factory_alternatives
+            if direction != "CN_US" or data.get("supplierOnly"):
+                raise Problem(400, "Manufacturer comparisons require a China to USA search across suppliers.")
+            return 200, factory_alternatives(data.get("query"), quantity=quantity, destination=destination,
+                                             refresh=data.get("refresh", False))
+        return 200, search_prices(data.get("query"), refresh=data.get("refresh", False),
+                                  supplier_only=data.get("supplierOnly", False), direction=direction,
+                                  quantity=quantity, destination=destination,
+                                  **({"automatic":True} if env.get("HTTP_X_PRICE_REFRESH")=="scheduled" else {}))
     if path == "/api/tradelane/config" and method == "GET":
         from tradelane_index import source_counts, source_audit
         from tradelane_research import enabled

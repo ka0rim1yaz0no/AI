@@ -13,6 +13,33 @@ class CostChecks(unittest.TestCase):
                 "investmentContext":{"goal":"profit","destination":destination}, "economicInputs":{"quantity":quantity},
                 "productEvidence":{"facts":list(records)}}
 
+    def test_category_checkout_is_retail_evidence_without_a_profit_or_cost_ceiling(self):
+        from evidence_prices import scope_destination_retail
+        from resale_economics import public_resale_basis
+        from site_products import boundary
+
+        offer = {"priceRole":"merchant-retail-ask", "status":"sourced", "country":"US", "currency":"USD",
+                 "checkedAt":"2026-12-08T10:00:00Z", "observationDate":"2026-12-08", "unit":"one retail pack",
+                 "value":"USD 6.99", "amount":"6.99", "brand":"Acme", "variant":"Acme Makeup Wipes, 30 count",
+                 "recordUrl":"https://retailer.example/products/wipes", "recordLocator":"variant 12",
+                 "evidenceMode":"live-merchant-cart-quote"}
+        shipping = {**offer, "priceRole":"merchant-buyer-shipping"}
+        total = {**offer, "priceRole":"merchant-checkout-delivered-price"}
+        imported = {**offer, "crossBorderOffer":True, "shipsFromCountry":"CN"}
+        anonymous = {**offer, "brand":"", "variant":"makeup wipes"}
+        exact = dict(offer)
+        report = self.market_report(offer, shipping, total, imported, anonymous)
+        scope_destination_retail(report["productEvidence"], {"name":"makeup wipes"}, "CN_US")
+        self.assertTrue(all(row["comparisonOnly"] and row["evidenceScope"] == "destination-retail"
+                            for row in (offer, shipping, total, anonymous)))
+        self.assertNotIn("evidenceScope", imported)
+        self.assertNotIn("sections", checks.add_market_break_even(report))
+        self.assertIsNone(public_resale_basis([offer, shipping, total], {}, boundary(report["checkedAt"])))
+
+        scope_destination_retail({"facts":[exact]}, {"name":offer["variant"]}, "CN_US")
+        self.assertFalse(exact["comparisonOnly"])
+        self.assertEqual(checks.add_market_break_even(self.market_report(exact))["sections"][0]["items"][0]["value"], "USD 6.99")
+
     def test_named_item_uses_a_single_merchant_htsus_code_as_a_base_rate_lead(self):
         report = self.market_report()
         report["direction"] = "CN_US"

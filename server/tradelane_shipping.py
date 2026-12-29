@@ -1,11 +1,13 @@
 """Read one exact, physical OpenELAB variant and its published China-to-Oregon delivery terms."""
 import json
+import os
 import re
 import time
 from threading import Lock
 from datetime import datetime, timedelta
 from decimal import Decimal
 from html import unescape
+from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from checkout_merchants import USER_AGENT, _page_text, _retry_delay, fetch_record
@@ -133,16 +135,87 @@ def _variant(html, expected):
     raise SourceError("The product did not identify one priced physical SKU and package.")
 
 
+class _ItemLabels(HTMLParser):
+    """Read the seller's visible labels across inline markup, outside shared page furniture."""
+    _ignore = {"head", "header", "footer", "nav", "aside", "dialog", "script", "style", "noscript",
+               "template", "svg", "cart-drawer", "product-recommendations"}
+    _void = {"area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"}
+    _block = {"article","br","dd","div","dl","dt","h1","h2","h3","hr","li","main","p","section","tr"}
+
+    def __init__(self):
+        super().__init__()
+        self.ignored = []
+        self.lines = []
+        self.parts = []
+
+    def flush(self):
+        line = " ".join(" ".join(self.parts).split())
+        self.parts.clear()
+        if line:
+            self.lines.append(line)
+
+    def handle_starttag(self, tag, attrs):
+        if not self.ignored and tag in self._block:
+            self.flush()
+        if tag in self._void:
+            return
+        if self.ignored:
+            if tag == self.ignored[-1]:
+                self.ignored.append(tag)
+            return
+        attr = dict(attrs)
+        role = " ".join(str(attr.get(k) or "") for k in ("id","class","role"))
+        if (tag in self._ignore or "hidden" in attr or attr.get("aria-hidden") == "true"
+                or re.search(r"(?:display:\s*none|visibility:\s*hidden)",attr.get("style") or "",re.I)
+                or re.search(r"\b(?:cart-drawer|cart-modal|popup|dialog|modal|footer|recommendations|related-products)\b",role,re.I)):
+            self.ignored.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.ignored:
+            if tag == self.ignored[-1]:
+                self.ignored.pop()
+        elif tag in self._block:
+            self.flush()
+
+    def handle_data(self, data):
+        if not self.ignored:
+            self.parts.append(data)
+
+
+def _confirm_dispatch(html, sku):
+    doc = _ItemLabels()
+    doc.feed(html)
+    doc.close()
+    doc.flush()
+    lines = doc.lines
+    # This merchant publishes the fields together following the selected SKU.
+    # Older single-product templates only render the SKU in structured data.
+    labels = [(i, m[1]) for i, line in enumerate(lines) if (m := re.fullmatch(r"SKU\s*:\s*(.+)",line,re.I))]
+    if labels:
+        if len(labels) != 1 or labels[0][1] != sku:
+            raise SourceError("The visible seller SKU does not identify this one variant.")
+        lines = lines[labels[0][0]+1:labels[0][0]+9]
+    locations = []
+    fees = []
+    for i,line in enumerate(lines):
+        if match := re.fullmatch(r"(?:📦\s*)?Location of the warehouse\s*[:：]\s*(.*)",line,re.I):
+            value = match[1] or next(iter(lines[i+1:i+2]),"")
+            locations.append((i,value.casefold()))
+        if re.search(r"\bDuties\s*(?:&|and)\s*Customs Fees\b",line,re.I):
+            if not re.fullmatch(r"Duties\s*(?:&|and)\s*Customs Fees Included[.]?",line,re.I):
+                raise SourceError("The listing has ambiguous duty terms.")
+            fees.append(i)
+    if not locations or any(place!="china" for _,place in locations):
+        raise SourceError("The product page did not assign the selected item solely to its China warehouse.")
+    if not fees or not all(any(abs(i-j)<=3 for j in fees) for i,_ in locations):
+        raise SourceError("The individual listing did not confirm the seller's included customs charges.")
+
+
 def _priced_item(html, page, expected, variant):
     handle,title,brand = expected
     base = STORE + "/products/" + handle
     canonical = base + "?variant=" + str(variant["id"])
-    # Use the product-level warehouse field, never a global footer or cart modal.
-    locations = re.findall(r"Location of the warehouse:\s*</strong>\s*([^<]+?)\s*</p>",html,re.I)
-    if {s.strip().casefold() for s in locations} != {"china"}:
-        raise SourceError("The product page did not assign the selected item solely to its China warehouse.")
-    if not re.search(r"<strong[^>]*>\s*Duties\s*(?:&amp;|&)\s*Customs Fees Included\b",html,re.I):
-        raise SourceError("The individual listing did not confirm the seller's included customs charges.")
+    _confirm_dispatch(html,variant["sku"])
     matching = []
     for item in products(page.structured):
         offer = item.get("offers")
@@ -215,14 +288,17 @@ def _search(query,robot,deadline):
     return json.loads(read_public(url,guard=guard,json_data=True,limit=200_000,until=deadline,user_agent=USER_AGENT)[1])
 
 
-def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP, product_url=""):
+def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP, product_url="", deadline=None):
     result = {"rows":[],"attempts":[],"reason":""}
     if (direction != "CN_US" or postal_code != PORTLAND_ZIP or isinstance(quantity,bool) or quantity != 1
             or not isinstance(subject,str) or not catalog_phrase(subject) or not MODEL.search(subject)
             or not (PUBLISHER.search(subject) or ELECTRONICS.search(subject))):
         return result
     stamp = now()
-    deadline = time.monotonic()+12
+    stop_at = time.monotonic() + 12
+    deadline = stop_at if deadline is None else min(deadline, stop_at)
+    if deadline <= time.monotonic():
+        return result
     url = STORE
 
     def mark(status, reason):
@@ -347,6 +423,51 @@ def openelab_lookup(subject, direction, *, quantity=1, postal_code=PORTLAND_ZIP,
         result["reason"]=reason
         mark(status,reason)
     return result
+
+
+def lookup_openelab(name, postal_code, quantity, deadline):
+    """Return the reseller's exact public offer without promoting it to factory sourcing."""
+    if os.getenv('AISSISTLY_OFFLINE', '').lower() in {'1', 'true', 'yes'}:
+        return []
+    records = openelab_lookup(name, 'CN_US', quantity=quantity, postal_code=postal_code, deadline=deadline)['rows']
+    offers = [record for record in records if record.get('priceRole') == 'merchant-retail-ask']
+    if len(offers) != 1:
+        return []
+    goods = offers[0]
+    price = amount_key(goods.get('amount'))
+    if price is None or price <= 0:
+        return []
+
+    def matched(role):
+        rows = [row for row in records if row.get('priceRole') == role and
+                all(row.get(key) and row[key] == goods.get(key) for key in
+                    ('orderCostId', 'variantId', 'quantity', 'postalCode', 'route', 'currency', 'seller'))]
+        return rows[0] if len(rows) == 1 else {}
+
+    def evidence(row):
+        return {'url': row['recordUrl'], 'locator': row['recordLocator'], 'checkedAt': row['checkedAt']}
+
+    output = {'title': goods['variant'], 'supplier': goods['seller'], 'url': goods['recordUrl'],
+              'checkedAt': goods['checkedAt'], 'currency': goods['currency'], 'goodsAmount': float(price),
+              'manufacturerStatus': 'reseller-declared', 'unit': 'one listed package',
+              'variantId': goods['variantId'], 'orderQuantity': goods['quantity'], 'postalCode': goods['postalCode'],
+              'shipsFromCountry': goods['shipsFromCountry'], 'route': goods['route'],
+              'expiresAt': goods['expiresAt'], 'goodsEvidence': evidence(goods)}
+    shipping = matched(FREIGHT)
+    duties = matched(PREPAID)
+    taxes = matched('merchant-purchase-local-tax')
+    delivered = matched(DELIVERED)
+    freight, tax, total = (amount_key(row.get('amount')) for row in (shipping, taxes, delivered))
+    if freight is not None and freight >= 0:
+        output.update(shippingAmount=float(freight), shippingName='YunExpress', freightEvidence=evidence(shipping))
+    if duties:
+        output.update(importEvidence=evidence(duties), importTreatment='Included in the item price')
+    if tax is not None and tax >= 0:
+        output.update(purchaseTaxAmount=float(tax), taxEvidence=evidence(taxes))
+    if duties and freight is not None and freight >= 0 and tax is not None and tax >= 0 and total == price + freight + tax:
+        output.update(totalAmount=float(total), totalEvidence=evidence(delivered), conditional=delivered['conditional'],
+                      conditions=delivered['conditions'])
+    return [output]
 
 
 def portland_ddp_inputs(receipt, subject, checked):

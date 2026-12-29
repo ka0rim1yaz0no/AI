@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import WebsiteEvidence from './WebsiteEvidence'
 import SourceQuality from './SourceQuality'
 import ProductDataTable from './ProductDataTable'
+import MarketplacePrices, {MarketplacePriceLookup} from './MarketplacePrices'
 import ImportDecision from './ImportDecision'
 import {legacyCategoryPlaceholder, ProductComparison, ProductShortlist, ProductSourceLink, selectedProductOverview} from './Conversation'
 import OfferComparison from './OfferComparison'
@@ -197,7 +198,10 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
       <div className="ec-actions">{onSave && <button className="ec-primary" onClick={()=>onSave(report)}><Save size={16}/>Save report</button>}
         {onRefresh && <button disabled={busy} onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}</div>
     </header>
+    <MarketplacePriceLookup search={report.priceSearch} report={report}>
+    <MarketplacePrices/>
     <ProductDataTable report={report}/>
+    </MarketplacePriceLookup>
     <CompetitorAnalysis analysis={report.competitorAnalysis} product={overview.name} expanded={report.competitorAnalysis?.sellerCount > 0}
       attempts={report.productEvidence?.attempts}/>
     {report.productQueryScope.metric === 'completed' && <ReferenceChecks report={report} onChange={onChange}/>}
@@ -225,8 +229,11 @@ export default function Report({report,direction='CN_US',onChange,onSave,onRefre
     <header className="ec-head"><div><div className="ec-imprint">AI/SSISTLY <span>Product report</span></div><h1>{overview?.name || report.title || 'Product report'}</h1>{overview ? <>{overview.assessment && <p>{overview.assessment}</p>}<ProductSourceLink overview={overview}/></> : <p>{report.description || 'Trade research and order economics'}</p>}</div>
       <div className="ec-actions">{onSave && <button className="ec-primary" onClick={()=>onSave(report)}><Save size={16}/>Save report</button>}{onRefresh && <button onClick={()=>onRefresh(report)}><RefreshCw size={15}/>Refresh research</button>}<button aria-label="Download report JSON" title="Download report JSON" onClick={()=>exportReport(report,decision)}><Download size={16}/></button></div></header>
     <div className="ec-report-meta"><span>{direction==='US_CN'?'USA → China':'China → USA'}</span>{report.checkedAt && <span>Research checked {stamp(report.checkedAt)}</span>}{econ.testData && <strong>Test data</strong>}{(report.savedDecision?.verdict || report.savedVerdict) && <span>Saved verdict {report.savedDecision?.verdict || report.savedVerdict}{report.savedAt?` on ${stamp(report.savedAt)}`:''}</span>}</div>
+    <MarketplacePriceLookup search={report.priceSearch} report={report}>
+    <MarketplacePrices/>
     {hasImportDecision && <ImportDecision report={report} standalone/>}
     {overview && <ProductDataTable report={report}/>}
+    </MarketplacePriceLookup>
     <CompetitorAnalysis analysis={report.competitorAnalysis} product={overview?.name} expanded={report.competitorRequested || report.competitorAnalysis?.sellerCount > 0}
       attempts={report.productEvidence?.attempts} busy={busy}/>
     {report.websiteScan && <section className="ec-panel"><h2>{report.websiteScan.language==='zh'?'网站商品分析':'Website findings'}</h2><p style={{whiteSpace:'pre-line'}}>{report.answer}</p><WebsiteEvidence report={report} coverageOnly/></section>}

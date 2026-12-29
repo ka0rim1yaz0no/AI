@@ -1,3 +1,5 @@
+import {uncertainRetailCondition} from './retailSample.js'
+
 const exactSources = new Set(['Verified record', 'Calculated', 'Conditional calculation', 'User-provided'])
 const fullCostRole = 'merchant-delivered-landed-cost'
 const completedSaleRoles = new Set(['marketplace-completed-sale', 'municipal-completed-sale', 'open-prices-receipt'])
@@ -112,6 +114,69 @@ function sourceMarket(row, direction) {
   if (row.shipsFromCountry) return row.shipsFromCountry === (direction === 'US_CN' ? 'US' : 'CN')
   return direction === 'US_CN' ? row.priceRole === 'us-source-retail-ask' && row.country === 'US'
     : ['china-seller-ask','china-wholesale-listing'].includes(row.priceRole) && row.country === 'CN'
+}
+
+// Retail comparisons may include several products that match a broad search. Only
+// the selected variant's retail evidence belongs in its product metrics.
+const retailReferenceRoles = new Set(['merchant-retail-ask','shop-catalog-price-reference',
+  'merchant-buyer-shipping','merchant-checkout-delivered-price','alternate-domestic-delivered-price',
+  'merchant-photo-candidate-ask','merchant-photo-candidate-shipping','merchant-comparable-ask'])
+const domesticRetailModes = new Set(['live-merchant-cart-quote','reviewed-us-retail-quote','public-us-product-catalog'])
+
+function destinationRetailReference(row, direction) {
+  if (!retailReferenceRoles.has(row.priceRole) || row.crossBorderOffer || sourceMarket(row,direction)) return false
+  if (['destination-retail','retail-market-unconfirmed'].includes(row.evidenceScope)) return true
+  if (row.country) return destinationMarkets[direction]?.has(naming(row.country)) === true
+  return ['merchant-retail-ask','shop-catalog-price-reference'].includes(row.priceRole) ||
+    domesticRetailModes.has(row.evidenceMode) && direction === 'CN_US'
+}
+
+const citationKey = (url, locator) => url && locator ? JSON.stringify([url,locator]) : null
+
+function sameRetailSelection(row, scope) {
+  const productUrl = scope.selected.productUrl || scope.selected.url
+  if (productUrl && [source(row),row.offerRecordUrl].includes(productUrl)) return true
+  if (identityFields.some(field=>scope.selected[field] && row[field] && identifier(scope.selected[field]) === identifier(row[field]))) {
+    return matchesVariant(row,scope)
+  }
+  // A brand can list its product under the bare category name. A catalog match
+  // to the shopper's search words alone does not select that brand.
+  const query = naming(scope.name).split(' ')
+  const namedCode = identityFields.some(field=>row[field] && query.includes(naming(row[field])))
+  if (row.brand && !naming(row.brand).split(' ').every(word=>query.includes(word)) && !namedCode) return false
+  if (!row.brand && !namedCode && domesticRetailModes.has(row.evidenceMode)) return false
+  return matchesVariant({...row,matchedSubject:null},scope)
+}
+
+export function productMetricRows(rows, report) {
+  const scope = selectedScope(report,null,new Map())
+  if (!scope.name || report.productQueryScope) return rows
+  const excluded = new Set()
+  const citations = new Set()
+  for (const row of rows) {
+    if (row.status === 'calculated' && /asking price/i.test(row.marketBasis || '') && !matchesVariant(row,scope)) {
+      excluded.add(row)
+      continue
+    }
+    if (!destinationRetailReference(row,report.direction)) continue
+    const confirmed = ['destination-retail','retail-market-unconfirmed'].includes(row.evidenceScope) && row.comparisonOnly === false
+    const uncertain=uncertainRetailCondition(row)
+    if (!uncertain && !row.comparisonOnly && (confirmed || sameRetailSelection(row,scope))) continue
+    // Keep matched, display-only catalog prices in the table. Always exclude
+    // any saved totals or projections that used those references as inputs.
+    const catalogOnly = !uncertain && row.priceRole === 'shop-catalog-price-reference' && row.status === 'sourced' &&
+      row.comparisonOnly && row.displayOnly && row.useForCost === false && row.actionablePrice === false &&
+      !row.disputed && !row.priceConflict && marketMatches(row,report.direction) && relatedProduct(row,scope)
+    if (!catalogOnly) excluded.add(row)
+    const key = citationKey(source(row),row.recordLocator)
+    if (key) citations.add(key)
+  }
+  if (!excluded.size && !citations.size) return rows
+  // Older saved reports can contain modeled fees and profits calculated from a
+  // category listing. Keep the independent fee schedule and completed sales.
+  return rows.filter(row=>!excluded.has(row) && !citations.has(citationKey(row.offerRecordUrl,row.offerRecordLocator)) &&
+    !(row.status === 'calculated' && (row.calculationInputs || []).some(input=>
+      citations.has(citationKey(source(input),input.recordLocator)))))
 }
 
 function sameTransaction(row, sale) {
@@ -235,6 +300,12 @@ function relatedProduct(row, scope) {
     comparableSaleCount].includes(row.priceRole)) return true
   const query = naming(scope.name)
   if (query === naming(row.matchedProduct) && query) return true
+  // The catalog matches a Chinese case request to its handset size. The phone's
+  // storage capacity is unrelated to the fit. Keep Pro and Pro Max distinct.
+  if (row.priceRole === 'shop-catalog-price-reference') {
+    const phone = query.match(/^(?:苹果\s*)?(iphone)\s*(\d{1,2})(?:\s+(pro max|pro|plus|mini))?(?:\s+\d{1,4}\s*(?:gb|tb))?\s*(?:手机壳|保护壳)$/)
+    if (phone && [phone[1],phone[2],phone[3],'case'].filter(Boolean).join(' ')===naming(row.matchedProduct)) return true
+  }
   const nameTokens = query.split(' ')
   return nameTokens.length > 1 && nameTokens.every(word=>naming(row.variant).split(' ').includes(word))
 }

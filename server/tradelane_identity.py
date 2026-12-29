@@ -1,4 +1,4 @@
-"""Keep related merchandise out of the new tab's product and cost comparison."""
+"""Keep related merchandise and unrelated editions out of product comparisons."""
 import re
 
 from pango_sales import isbn13, key
@@ -6,6 +6,7 @@ from pango_sales import isbn13, key
 
 # Words describing the item being offered, not accessories included with it.
 MERCH = re.compile(r"\b(?:enamel pin|lapel pin|bookmark|book sleeve|dust jacket|key[ -]?chain|keyring|"
+                  r"book[ -]?nook|necklace|locket|bookend|reading journal|"
                   r"sticker|decal|poster|wall print|t[ -]?shirt|sweatshirt|replacement part|replacement lid|"
                   r"screen protector|carrying case|protective case|phone case|storage case|tip only|stand only)s?\b", re.I)
 BOOK_COUNT = r"(?:[2-9]|[1-9]\d|two|three|four|five|six|seven|eight|nine|ten)"
@@ -43,22 +44,25 @@ def book_bundle_mismatch(name, variant):
     return key(name) in (key(first_title), key(title_before_series))
 
 
+def different_item(name, variant):
+    return bool(merchandise_type(variant) - merchandise_type(name) or book_bundle_mismatch(name, variant))
+
+
 def filter_product_matches(dossier, name):
     records = [*dossier.get("observations", []), *dossier.get("facts", [])]
     book_codes = {r["isbn"] for r in records if r.get("marketplace") == "pangobooks-us" and
                   r.get("standardCopyConfirmed") and isbn13(r.get("isbn"))}
-    requested_type = merchandise_type(name)
 
     def mismatch(row):
         variant = row.get("variant") or row.get("productTitle")
         if not variant:
             return False
         role = row.get("priceRole", "")
-        if merchandise_type(variant) - requested_type or book_bundle_mismatch(name, variant):
+        if different_item(name, variant):
             return True
         # Once the publisher has identified a physical book, title words alone
         # cannot turn merchandise or a different publisher's edition into that copy.
-        if book_codes and not requests_book_bundle(name) and (role.startswith(("merchant-", "china-seller-", "alternate-domestic-")) or row.get("crossBorderOffer")):
+        if book_codes and not requests_book_bundle(name) and (role.startswith(("merchant-", "china-seller-", "alternate-domestic-", "shop-catalog-")) or row.get("crossBorderOffer")):
             return (row.get("isbn") or row.get("gtin")) not in book_codes
         return False
 
@@ -67,9 +71,9 @@ def filter_product_matches(dossier, name):
         return
     seen = set()
     for row in rejected:
-        locator = (row.get("variant"), row.get("recordUrl"))
+        locator = (row.get("variant") or row.get("productTitle"), row.get("recordUrl"))
         if locator not in seen:
-            dossier["attempts"].append({"sourceName": row.get("sourceName", "Merchant"), "url": locator[1],
+            dossier.setdefault("attempts", []).append({"sourceName": row.get("sourceName", "Merchant"), "url": locator[1],
                 "status": "different product or edition", "checkedAt": row.get("checkedAt"),
                 "reason": f"Excluded {locator[0]}. The item type or edition differs from the requested product."})
             seen.add(locator)

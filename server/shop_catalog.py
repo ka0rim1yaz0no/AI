@@ -4,9 +4,11 @@ import json
 import re
 import time
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from catalog_scope import (bind_storefront_variant, deal_listing, restricted_catalog_price,
+                           storefront_variant, uncertain_new_condition)
 from sources import SourceError, SourceHTTPError, clipped
 
 
@@ -15,7 +17,6 @@ GUIDE = "https://shop.dev/docs/quickstart"
 VERSION = "2026-07-28"
 VARIANT_ID = re.compile(r"gid://shopify/ProductVariant/([1-9]\d{6,19})")
 SHOP_DOMAIN = re.compile(r"[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com")
-PRODUCT_PATH = re.compile(r"/(?:collections/[\w-]+/)?products/[\w-]+/?", re.ASCII)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -38,22 +39,38 @@ def candidates(document):
                 continue
             vendor = seller.get("domain") or ""
             if (not isinstance(vendor, str) or not SHOP_DOMAIN.fullmatch(vendor) or stock.get("available") is not True
-                    or price.get("currency") != "USD" or type(price.get("amount")) is not int or price["amount"] <= 0):
+                    or price.get("currency") != "USD" or type(price.get("amount")) is not int or not 0 < price["amount"] <= 10**11):
                 continue
             encoded_id, url = variant.get("id"), variant.get("url")
             if not isinstance(encoded_id, str) or not isinstance(url, str) or len(url) > 2000:
                 continue
             try:
                 gid = VARIANT_ID.fullmatch(encoded_id)
-                parts = urlsplit(url)
-                selector = parse_qs(parts.query, max_num_fields=20).get("variant", [])
-                if (not gid or selector != [gid[1]] or parts.scheme != "https" or not parts.hostname or parts.username is not None
-                        or parts.password is not None or parts.port not in (None, 443) or not PRODUCT_PATH.fullmatch(parts.path)):
+                if not gid or not bind_storefront_variant(url, gid[1]):
                     continue
+                parts = urlsplit(url)
+                # An unselected URL is only usable if this seller independently
+                # identifies that storefront and the exact variant supplied it.
+                origin = seller.get("url")
+                if origin or not storefront_variant(url):
+                    allowed = {vendor}
+                    if isinstance(origin, str) and origin.startswith("https://"):
+                        store = urlsplit(origin)
+                        if store.hostname and store.username is None and store.port in (None, 443):
+                            allowed.add(store.hostname.removeprefix("www."))
+                    if parts.hostname.removeprefix("www.") not in allowed:
+                        continue
             except ValueError:
                 continue
             options = variant.get("options")
             labels = [clipped(option.get("label"), 80) for option in options[:12] if isinstance(option, dict)] if isinstance(options, list) else []
+            description = variant.get("description")
+            if (deal_listing(parts.hostname) or restricted_catalog_price(product["title"],description) or
+                    parts.hostname.partition(".")[0] in {"beta","staging","sandbox","demo","test"} or
+                    variant.get("condition",["new"]) not in (["new"],"new") or
+                    uncertain_new_condition(" · ".join([product["title"],*labels]),seller.get("name"),
+                                            description.get("plain") if isinstance(description,dict) else description)):
+                continue
             rows.append({"title": clipped(product["title"], 220), "optionLabels": labels, "origin": f"https://{parts.hostname}",
                          "listing": urlunsplit(("https", parts.hostname, parts.path.rstrip("/"), f"variant={gid[1]}", "")),
                          "merchantDomain": vendor, "variantId": gid[1], "seller": clipped(seller.get("name"), 100) or parts.hostname,

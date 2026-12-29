@@ -18,7 +18,9 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/aissistly
 MemoryMax=512M
-TasksMax=96
+# Includes persistent catalog readers and short-lived research and HTTP threads.
+# Three concurrent reports can exceed 96 even while well under the memory cap.
+TasksMax=192
 
 [Install]
 WantedBy=multi-user.target

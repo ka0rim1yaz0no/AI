@@ -230,7 +230,11 @@ def focus_product_report(report, query, metric, *, checked_at=None):
     what = {"sales":"dated sales count", "completed":"completed transaction price"}.get(metric, "current asking price")
     subject = report.get("description") or (report.get("productEvidence") or {}).get("subject")
     scope_text = f"{subject} in {scope}" if subject else scope
-    empty = f"The sources checked did not establish a {what} for {scope_text} in this period."
+    timeframe = f" ({window})" if period else ""
+    empty = f"The sources checked did not establish a {what} for {scope_text}{timeframe}."
+    if metric == "sales" and channel:
+        empty += (f" Total units sold remain unverified. A sales export from {channel} with dates, model, "
+                  "quantities and returns would let me check the count.")
     available = {"sales":"sales figures", "completed":"completed sale prices"}.get(metric, "asking prices")
     answer = f"The table shows the published {available} for the requested scope. Each figure covers its named source." if rows else empty
     if rows and all(row.get("priceRole") == DOCUMENTED_SALES for row in rows):

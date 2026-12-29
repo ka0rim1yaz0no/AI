@@ -9,6 +9,8 @@ from wsgiref.simple_server import make_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import app
+import affiliate_price_search
+import competitor_price_search
 import conversation
 import china_trends
 import county_sales
@@ -19,6 +21,7 @@ import ebay_bestsellers
 import evidence_prices
 import duty_paid_merchants
 import investment_checks
+import product_prices
 import research
 import site_crawl
 from test_site_crawl import Publisher
@@ -28,6 +31,16 @@ from sources import SourceError
 
 def unavailable(*_args, **_kwargs):
     raise SourceError("Test provider unavailable.")
+
+
+def fixture_marketplace(*_args, **_kwargs):
+    return {"status": "no match", "reason": "No fixture listing matched.", "rows": []}
+
+
+affiliate_price_search.search_aliexpress = fixture_marketplace
+competitor_price_search.search_competitor = fixture_marketplace
+product_prices.fallback_links = lambda *_args: []
+product_prices.local_json = unavailable
 
 
 def listing(_url, _subject):

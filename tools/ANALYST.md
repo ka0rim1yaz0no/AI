@@ -27,6 +27,47 @@ On December 8, 2026, the prior selector and the trained candidate each passed 23
 
 The separate 14-case release replay initially scored 12/14. Two corrections restored the original product name in missing-price replies and recognized a replacement component in a Chinese completed-sale comparison. The final release replay passed 14/14 cases and 45/45 criteria. The focused replay passed 13/13 cases and 34/34 criteria. Across the three final controlled runs, all 51 cases and 150 criteria passed with zero predefined harmful claims. Each suite used its own temporary database and localhost process.
 
+## December 14 sourcing evaluation
+
+Version `2026-12-14.1` adds 100 original bilingual examples to the 440 training prompts. The selector learns when a request needs fresh marketplace data and when it calls for a calculation or comparison method. It also retains Chinese phrases that start with numerals. No model weights came from merchant pages or private conversations.
+
+Run `py -3 tools/evaluate-analyst-sourcing.py` after fitting a candidate. Pass `--model .aissistly/analyst-candidate.json` to check a separate candidate. The command rejects overlap with either training or calibration. It uses the current tokenizer, so reproducing a historical comparison also requires that version's tokenizer.
+
+On December 14, the previous selector and tokenizer passed 24 of 32 synthetic sourcing prompts. The new one passed 30 of 32, including all 12 research handoffs. It deferred one quantity-tier question and one question about a pilot with only asking prices. Calibration stayed separate and improved from 62 to 64 correct out of 66. Both model versions made zero incorrect affirmative selections on calibration.
+
+The controlled HTTP suites passed 51 of 51 cases and 150 of 150 checks after the routing changes. These offline checks cover the specific prompts and expected outcomes only. Live inventory, price changes, shipping availability and launch dates require independent checks.
+
+## December 28 reasoning and routing checks
+
+Version `2026-12-28.1` adds 87 original English and Chinese training examples, bringing the selector to 627 prompts. Its minimum score stays at 0.52 and the minimum lead over the second choice stays at 0.20. The local chat model is unchanged.
+
+| Evaluation | Previous selector | Bundled selector |
+| --- | ---: | ---: |
+| Synthetic sourcing prompts | 30/32 | 32/32 |
+| Research requests handed to research | 12/12 | 12/12 |
+| Calibration prompts routed as expected | 64/66 | 65/66 |
+
+The 12 research requests are part of the 32 sourcing prompts. On calibration the selector chose 38 methods correctly and correctly handed off 27 other questions. It deferred one Chinese question about whether category searches establish sales of one product. The app now answers that type of question directly in either language. A search or click can show interest. Counting sales requires paid units for the same variant, channel, market and period, adjusted for cancellations and returns.
+
+### Follow a calculation across turns
+
+Ask “I bought 100 units at $5 each. I sell at $12. What is my profit?” The analyst asks how many units sold. Reply “80 units” and then “Why?” The explanation should reproduce the calculation from the saved inputs.
+
+| Measure | Calculation | Expected result |
+| --- | --- | ---: |
+| Sales receipts | 80 × $12 | $960 |
+| Contribution on sold units | 80 × ($12 − $5) | $560 |
+| Cost of remaining stock | 20 × $5 | $100 |
+| Cash after paying for the full order | $960 − 100 × $5 | $460 |
+
+This example assumes all receipts were collected and the full purchase was paid. Freight, fees, returns and overhead would change the result. The analyst keeps requested revisions within the same scenario. It asks for clarification when currencies, package sizes, quantities or cost bases do not match.
+
+Chat and TradeLane share the calculation and product request handlers. Direct answers bypass supplier discovery. The product overview refreshes after evidence checks so a disputed input cannot justify a profit recommendation. A comparison price can still appear with its scope labeled.
+
+When a user attaches a photo to a product form, labeled specifications such as material and country of manufacture remain user-supplied evidence. If local image identification fails, the chat asks for clarification and keeps those fields editable. The isolated browser suite covers this path, revisions to a saved report, freight calculations and evidence disputes. Run it with `node tests/economics-ui.mjs --isolated`.
+
+The three controlled HTTP suites passed 51 cases and 150 checks. With local Gemma 3 4B enabled, the model suite passed 8 cases and 24 checks. Five cases appear in both runs. These results describe saved prompts with external research disabled. They do not verify live prices, stock or delivery. Run `py -3 -m unittest discover -s server -p test_analyst_reasoning.py` to exercise the calculation, saved chat, evidence and routing regressions.
+
 ## Live product-name checks
 
 On December 8, 2026, between 07:19 and 07:22 Manila time, the branch was served locally and submitted product names through its ordinary chat, job and saved-chat HTTP endpoints. Independent browser-cookie sessions used a temporary database, free public publisher access and local-only cost settings. No merchant had authorized a WooCommerce store for these checks. The WooCommerce adapter remained disabled.

@@ -113,6 +113,21 @@ def _ebay_records():
                                 "have separate terms. Confirm the actual seller account and order to apply these rates."}
 
 
+def standard_scenario(as_of):
+    """Only the US most-categories row and per-order fee were rechecked.
+
+    Other categories, plans and old observations keep their own dates.
+    This row is for explicitly labeled fee scenarios only.
+    """
+    reviewed = "2026-12-14T23:58:00+00:00"
+    if not _current(as_of, reviewed):
+        return None
+    row = next(row for row in _ebay_records() if row.get("generalReference") and row.get("rateTiers"))
+    return {**row, "checkedAt": reviewed, "observationDate": reviewed[:10],
+            "recordUrl": "https://www.ebay.com/help/selling/fees-credit-invoices/selling-fees?id=4822",
+            "recordLocator": "Final value fees · order fee and Basic fees for most categories · Most categories"}
+
+
 def _ebay_athletic_shoes_records():
     reviewed = EBAY_SNEAKERS_REVIEWED_AT
     terms = _record("eBay", EBAY_STANDARD, "Final value fees > fee basis and exceptions for shipping", "Final value fee basis",

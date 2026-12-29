@@ -76,6 +76,16 @@ def sale(item, observed, amount, variant, brand, mpn, seller_location, category,
 
 
 REVIEWED = (
+    # Historical transaction, never a current supplier price. The item
+    # specifics give the seller's MPN. The manufacturer has since used
+    # a different code, so a title-only match cannot establish equivalence.
+    {**sale("206548908994", "2026-11-11", "34.99",
+            "Quince Eco Compression Packing Cubes, Blue, 6-pack", "Quince", "9059/3",
+            "York, Pennsylvania", "Travel",
+            ("Quince blue eco compression packing cubes 6 pack",),
+            checked_at="2026-12-14T23:57:00+00:00",
+            context="Sold banner Wed Nov 11, 8:46 PM, new blue six-piece set. The international delivery preview is unrelated to the sale."),
+     "packQuantity": 6, "color":"Blue", "unit":"USD per six-piece set"},
     {**sale("206094248361", "2026-09-25", "72.00", "Adidas Samba OG B75806, men's US 6.5, new with box",
             "Adidas", "B75806", "Los Angeles, California", "Men's Athletic Shoes",
             ("Adidas Samba", "Adidas Samba OG", "Adidas Samba OG B75806", "Adidas Samba B75806",

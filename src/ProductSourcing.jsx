@@ -1,15 +1,20 @@
 import ProductDataTable from './ProductDataTable.jsx'
 import {RecordLink, recordDate} from './RecordLink.jsx'
+import {useMarketplacePrices} from './marketplacePriceState.js'
 import './productSourcing.css'
 
 export default function ProductSourcing({report,onCheckoutEvidence}) {
+  const {result}=useMarketplacePrices()
   const dossier = report.productEvidence || report.investmentContext?.dossier
   const sourcing = dossier?.aliexpress
   if (!sourcing) return null
   const capture = report.aliexpressCapture
   const only = sourcing.storefrontOnly || report.sourceScope==='aliexpress-only'
-  const links = sourcing.candidates || []
   const direct = sourcing.directChecks || []
+  const isDead = row=>row.status==='dead' || [404,410].includes(row.httpStatus)
+  const links = (sourcing.candidates || []).filter(row=>
+    !['dead','invalid'].includes(result?.supplier?.linkChecks?.[row.recordUrl]?.linkStatus)
+    && !direct.some(item=>item.url===row.recordUrl && isDead(item)))
   const suppliers = only ? [] : dossier.supplierLinks || []
   const supplierSearch = only ? null : report.marketplaceResearch?.supplierSearchUrl
   const destination = report.investmentContext?.deliveryDestination
@@ -19,7 +24,7 @@ export default function ProductSourcing({report,onCheckoutEvidence}) {
     {direct.length>0 && <details className="tl-evidence tl-ali-source-checks">
       <summary>Direct AliExpress source checks ({direct.length})</summary>
       <ul>{direct.map(item=><li key={item.url}>
-        <RecordLink url={item.url}>{item.sourceName}</RecordLink>
+        {isDead(item)?item.sourceName:<RecordLink url={item.url}>{item.sourceName}</RecordLink>}
         <span>{item.httpStatus ? `HTTP ${item.httpStatus} · ` : ''}{item.status} · {recordDate(item.checkedAt)}</span>
         <p>{item.reason}</p>
       </li>)}</ul>

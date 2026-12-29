@@ -2,12 +2,15 @@ import { ArrowUpRight, ChevronDown, FileText, Globe2, LoaderCircle, RefreshCw } 
 import WebsiteEvidence from './WebsiteEvidence'
 import { EvidencePanel, chinaCheckTime, verifiedURL } from './EvidencePanel'
 import SourceQuality from './SourceQuality'
-import ProductDataTable from './ProductDataTable'
+import ProductDataTable, {PricePreview} from './ProductDataTable'
 import ImportDecision from './ImportDecision'
 import OfferComparison from './OfferComparison'
 import CompetitorAnalysis from './CompetitorAnalysis'
 import PlatformCoverage from './PlatformCoverage'
 import ProductSourcing from './ProductSourcing'
+import MarketplacePrices, {MarketplacePriceLookup} from './MarketplacePrices'
+import {turnPriceSearch, useMarketplacePrices} from './marketplacePriceState.js'
+import {marketAnswer} from './retailSample.js'
 
 function Inline({text}) {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part,i)=>{
@@ -66,7 +69,10 @@ export function ProductComparison({reports}) {
       return <details key={report.title} className="product-shortlist-alternatives" open>
         <summary>{overview?.name || report.title}<ChevronDown size={15} aria-hidden="true"/></summary>
         {overview?.assessment && <p>{overview.assessment}</p>}
+        <MarketplacePriceLookup search={report.priceSearch} report={report}>
+        <MarketplacePrices/>
         <ProductDataTable report={report}/>
+        </MarketplacePriceLookup>
         <CompetitorAnalysis analysis={report.competitorAnalysis} product={overview?.name || report.title}
           expanded={report.competitorAnalysis?.sellerCount > 0} attempts={report.productEvidence?.attempts}/>
       </details>
@@ -269,6 +275,7 @@ function unbackedMarketClaim(report){
     /(?:appears to be|currently available for sale|is (?:the|a) |\.\s*as of|i.ve just checked|the listing was created)/i.test(report.answer||'')
 }
 function SavedAnswer({report}) {
+  const {result,display}=useMarketplacePrices()
   const rank=report.chinaTrend
   if(unbackedMarketClaim(report)){
     return <div className="chat-answer"><strong>Pending verification</strong><p>This saved market claim has no dated source record. Recheck the original question to look for current evidence.</p></div>
@@ -284,7 +291,7 @@ function SavedAnswer({report}) {
   const day=market?.currentDay || rank?.periodEnd || (report.launchResearch?.todayOnly?report.launchResearch.to:null)
   const zone=market?.marketTimeZone || report.launchResearch?.timezone || 'Asia/Shanghai'
   const archived=day&&day!==new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(new Date())
-  return <>{archived&&<p><strong>Saved observation for {day}.</strong> Recheck sources for a current result.</p>}<Answer value={report.answer || report.decision?.reason}/></>
+  return <>{archived&&<p><strong>Saved observation for {day}.</strong> Recheck sources for a current result.</p>}<Answer value={marketAnswer(report,result,display) || report.decision?.reason}/></>
 }
 function EbayCategoryAnswer({report,onEstimate,onCategory,busy}) {
   const {categoryRanking:scan,highlights=[],language}=report.marketplace
@@ -410,6 +417,7 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
       const overview = turn.result && selectedProductOverview(turn.result)
       const legacyCategory = turn.result && legacyCategoryPlaceholder(turn.result)
       const showProductData = Boolean(overview)
+      const search = turnPriceSearch(turn.priceSearch,turn.result,turn.direction,turn.jobId)
       const focused = Boolean(turn.result?.productQueryScope)
       const showComparisonFirst = !focused && (turn.result?.competitorRequested ||
         turn.result?.competitorAnalysis?.currencyGroups?.some(group=>group.offers.some(offer=>offer.landedRecord)))
@@ -419,7 +427,12 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
       return <article key={turn.id} className="chat-turn" aria-label="Conversation turn">
       <div className="user-message">{turn.attachment&&<div className="chat-file">{turn.attachment.data?<img alt={turn.attachment.name||'Uploaded photo'} src={turn.attachment.data}/>:<><FileText size={16}/>{turn.attachment.name}</>}</div>}{turn.query&&<p>{turn.query}</p>}</div>
       <div className="assistant-message"><img className="chat-avatar" src="/AISSISTLY.svg" alt=""/><div className="answer-body"><strong className="speaker">AI/SSISTLY</strong>
-        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>{turn.result.productReports?<ProductComparison reports={turn.result.productReports}/>:turn.result.categoryShortlist?<ProductShortlist report={turn.result} busy={busy} onEstimate={onEstimate && (number=>onEstimate(turn,number))}/>:showProductData?<>
+        <MarketplacePriceLookup search={search} report={turn.result}
+          eager={!turn.error && (turn===turns[turns.length-1] || Boolean(turn.priceSearch && !turn.result))}>
+        <MarketplacePrices/>
+        {search&&!showProductData&&<PricePreview search={search}/>}
+        {turn.error?<div role="alert"><p>{turn.error}</p><button className="chat-action" onClick={()=>onRetry(turn)}><RefreshCw size={14}/>Retry message</button></div>:turn.result?<>
+          {turn.result.productReports?<ProductComparison reports={turn.result.productReports}/>:turn.result.categoryShortlist?<ProductShortlist report={turn.result} busy={busy} onEstimate={onEstimate && (number=>onEstimate(turn,number))}/>:showProductData?<>
           {focused ? <header className="chat-product-overview"><h2>{overview.name}</h2></header> :
             <ProductIntro overview={overview} direction={turn.result.direction || turn.direction}/>}
           {showComparisonFirst && comparison}
@@ -441,6 +454,7 @@ export default function Conversation({turns,queue,onReport,onRetry,onEvidence,on
           {turn.result.websiteScan && <WebsiteEvidence report={turn.result} coverageOnly={turn.result.websiteScan.rankOnly} busy={busy} onContinue={()=>onScanMore(turn)}/>}
           {turn.result.chinaTrend?.measurementStatus==='today' && turn.result.sections?.[0]?.items?.[0] && <EvidencePanel item={turn.result.sections[0].items[0]}/>}
           {!showProductData&&<SourceQuality report={turn.result}/>}<ResearchActions turn={turn} onReport={onReport} onEvidence={onEvidence} onRecheck={onRecheck} busy={busy}/></>:<p className="thinking job-status" role="status"><LoaderCircle size={15} className="spin"/>{queue||'Analyzing…'}</p>}
+        </MarketplacePriceLookup>
       </div></div>
     </article>})}
   </section>

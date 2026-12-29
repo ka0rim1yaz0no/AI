@@ -110,6 +110,7 @@
   border:1px solid var(--tl-line);border-radius:5px;padding:9px 11px;font-size:15px;line-height:1.45;
 }
 .trade-lane input[type="number"] { font-family:var(--tl-mono)!important;font-variant-numeric:tabular-nums; }
+.trade-lane .ali-item-picker .ali-picker-control select { padding-inline-end:2.55rem; }
 .trade-lane input[type="checkbox"] { width:16px;height:16px;accent-color:var(--tl-accent);flex-shrink:0; }
 .trade-lane textarea { resize:vertical;display:block; }
 .trade-lane input::placeholder,.trade-lane textarea::placeholder { color:var(--tl-muted);opacity:.9; }

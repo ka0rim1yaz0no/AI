@@ -62,7 +62,7 @@ def fit(data):
         m=.9*m+.1*grad
         v=.999*v+.001*grad**2
         w-=.065*(m/(1-.9**step))/(np.sqrt(v/(1-.999**step))+1e-9)
-    return {"version":"2026-12-08.1","architecture":"TF-IDF word and character features, multinomial logistic regression",
+    return {"version":"2026-12-28.1","architecture":"TF-IDF word and character features, multinomial logistic regression",
             "labels":LABELS,"threshold":.60,"minLead":.20,"bias":np.round(w[0],5).tolist(),
             "features":{k:[round(float(idf[i]),5),*np.round(w[i+1],5).tolist()] for i,k in enumerate(keys)}}
 

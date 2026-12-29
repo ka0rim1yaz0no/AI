@@ -70,7 +70,7 @@ function searchGroups(english, chinese, direction) {
   return [
     [intoUS ? 'Buy in China' : 'Sell in China', [
       ['AliExpress', (intoUS?'https://www.aliexpress.us':'https://www.aliexpress.com')+(e?'/w/wholesale-'+encodeURIComponent(english.trim().replace(/\s+/g,'-'))+'.html':'/')],
-      ['Alibaba', 'https://www.alibaba.com/trade/search?SearchText='+e],
+      ['Alibaba.com', 'https://www.alibaba.com/trade/search?SearchText='+e],
       ['Made-in-China', 'https://www.made-in-china.com/productdirectory.do?word='+e],
       ['1688', 'https://s.1688.com/selloffer/offer_search.htm?keywords='+z+'&charset=utf8'],
       ['Taobao', 'https://s.taobao.com/search?q='+z],

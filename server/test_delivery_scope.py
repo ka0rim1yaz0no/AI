@@ -2,12 +2,23 @@ import unittest
 from unittest.mock import patch
 
 import product_investment
-from delivery_scope import allows_portland, requested_delivery
+from delivery_scope import allows_portland, requested_delivery, named_delivery_prompt
 from domestic_delivery_lookup import supported_name
 from resale_economics import add_public_resale_scenario
 
 
 class DeliveryScopeTests(unittest.TestCase):
+    def test_delivery_cap_is_kept_out_of_zip_and_product(self):
+        from product_prices import initial_search
+        for text in ("packing cubes under $10.50 delivered to Portland 97201",
+                     "packing cubes to Portland 97201 under $10.50 delivered",
+                     "Find a cheaper China manufacturer for packing cubes under $10.50 delivered to Portland 97201. AliExpress first."):
+            with self.subTest(text=text):
+                self.assertEqual(named_delivery_prompt(text,"CN_US")[1],"Portland 97201")
+                self.assertEqual(initial_search({"query":text,"direction":"CN_US"}),
+                                 {"query":"packing cubes","supplierOnly":False,"deliveryDestination":"Portland 97201",
+                                  "deliveredLimit":10.5})
+
     def test_default_and_exact_portland_are_allowed(self):
         for query in ("OXO Good Grips Swivel Peeler", "Import this to USA", "Ship to the United States for resale",
                       "Deliver to Portland, Oregon", "Shipping to 97201", "ZIP code: 97201",

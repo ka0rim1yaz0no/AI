@@ -95,6 +95,10 @@ export default function useChats(onError) {
           const old = previous.turns.find(prior => prior.id === t.id)
           if(!old) return t
           const row={...t}
+          // A completed turn can omit the initial price search. A retry
+          // reuses the turn ID but starts a different job.
+          if(!t.priceSearch&&old.priceSearch&&t.jobId&&t.jobId===old.jobId&&
+            t.direction===old.direction&&t.query===old.query)row.priceSearch=old.priceSearch
           if(old.editedResult){row.result=old.editedResult;row.editedResult=old.editedResult}
           if(old.snapshot)row.snapshot=old.snapshot
           if(pending(t) && !pending(old) && !old.transportError)Object.assign(row,{result:old.result,status:old.status,error:old.error})
@@ -174,7 +178,8 @@ export default function useChats(onError) {
           await pause(1000*Math.max(error.retryAfter,2**attempt))
         }
       }
-      updateTurn(id,turnId,{jobId:job.id,status:job.status,ahead:job.ahead,queueWait:false})
+      const priceSearch=job.priceSearch?.query?{...job.priceSearch,jobId:job.id}:null
+      updateTurn(id,turnId,{jobId:job.id,status:job.status,ahead:job.ahead,priceSearch,queueWait:false})
       await watch(id,turnId,job.id)
     } catch(e) {
       if(e.status===410){forget(id);errorHandler.current(e.message);return}

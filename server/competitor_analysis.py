@@ -170,7 +170,8 @@ def normalized_offer(row, checked):
             "couponConditions":row.get("couponConditions"), "appliedDiscount":row.get("appliedDiscount"),
             "sku":row.get("sku"), "variantId":row.get("variantId"),
             "alternativeBundle":alternate, "shippingTerms":row.get("shippingTerms"),
-            "evidenceMode":row.get("evidenceMode"),
+            "evidenceMode":row.get("evidenceMode"), "evidenceScope":row.get("evidenceScope"),
+            "comparisonOnly":row.get("comparisonOnly"),
             "variantQualifiers":{field:key(str(row[field])) for field in VARIANT_FIELDS if row.get(field) is not None},
             "orderQuantity":pack_of(row["quantity"]) if row.get("quantity") is not None else 1,
             "itemPriceRank":None, "deliveredPriceRank":None}

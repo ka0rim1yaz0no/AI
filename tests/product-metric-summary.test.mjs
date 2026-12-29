@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {compactProductFigures} from '../src/productMetricSummary.js'
+import {compactProductFigures, productMetricRows} from '../src/productMetricSummary.js'
 
 const checkedAt = '2026-12-09T14:00:00Z'
 const url = 'https://market.example/item'
@@ -14,6 +14,53 @@ const record = (role, price, overrides = {}) => {
 const report = (name, selected = {}) => ({checkedAt,direction:'CN_US',title:name,
   investmentContext:{selected:0,candidates:[{name,...selected}]},economicInputs:{quantity:1}})
 const compact = (groups, r, seed) => compactProductFigures(new Map(Object.entries(groups)),r,seed)
+
+test('shop references survive saved table filtering while calculations based on them stay excluded', () => {
+  const r = report('Moondrop Chu II')
+  const ref = record('shop-catalog-price-reference',22.99,{variant:'Moondrop Chu II 10mm Dynamic Driver',
+    country:'US', status:'sourced', displayOnly:true, comparisonOnly:true, actionablePrice:false, useForCost:false,
+    seller:'Example', recordUrl:'https://example.com/products/chu-ii?variant=1234'})
+  ref.status='Catalog reference'
+  const fee = {status:'calculated',priceRole:'benchmark-marketplace-fee',calculationInputs:[ref.row]}
+  const cost = {status:'calculated',offerRecordUrl:ref.row.recordUrl,offerRecordLocator:ref.row.recordLocator}
+  assert.deepEqual(productMetricRows([ref.row,fee,cost],r),[ref.row])
+  const group=compact({price:[ref]},r).get('price')
+  assert.equal(group.main,undefined)
+  assert.equal(group.visible[0].status,'Catalogue asking price')
+  for(const change of [{variant:'Moondrop Aria'},{useForCost:true},{displayOnly:false},{priceConflict:true},{disputed:true}]){
+    assert.deepEqual(productMetricRows([{...ref.row,...change}],r),[])
+  }
+})
+
+test('saved category searches keep domestic checkout and unrelated modeled figures out of product metrics', () => {
+  const r = report('makeup wipes')
+  const variant = 'Grove makeup wipes, 25 count'
+  const item = {priceRole:'merchant-retail-ask', country:'US', variant, recordUrl:'https://shop.example/item',recordLocator:'Variant 9'}
+  const categoryTitle = {...item, variant:'Makeup Wipes', matchedSubject:'makeup wipes',brand:'Other brand', recordLocator:'Second pack'}
+  const categoryCart = {...categoryTitle,brand:'',gtin:'0689304455324',evidenceMode:'live-merchant-cart-quote',recordLocator:'Third pack'}
+  const delivery = {...item, priceRole:'merchant-buyer-shipping',recordUrl:'https://shop.example/cart',recordLocator:'97201 rate'}
+  const total = {...delivery, priceRole:'merchant-checkout-delivered-price',status:'calculated',
+    calculationInputs:[item,delivery,{label:'Oregon general sales tax'}],recordLocator:'Cart total'}
+  const fee = {priceRole:'benchmark-marketplace-fee',status:'calculated',calculationInputs:[item],variant}
+  const postage = {priceRole:'benchmark-domestic-fulfillment',status:'calculated',marketBasis:'asking price',variant}
+  const schedule = {priceRole:'marketplace-fee-schedule',country:'US'}
+  const sale = {priceRole:'marketplace-completed-sale',country:'US'}
+  const imported = {...item,crossBorderOffer:true,shipsFromCountry:'CN',recordUrl:'https://supplier.example/item'}
+  const rows = [item,categoryTitle,categoryCart,delivery,total,fee,postage,schedule,sale,imported]
+  assert.deepEqual(productMetricRows(rows,r),[schedule,sale,imported])
+  assert.deepEqual(productMetricRows(rows,{...r,productQueryScope:{metric:'price'}}),rows)
+})
+
+test('retains a model-specific destination checkout and source offers in either direction', () => {
+  for (const [direction,destination,origin] of [['CN_US','US','CN'],['US_CN','CN','US']]) {
+    const r = {...report('Acme MR20'),direction}
+    const exact = {priceRole:'merchant-checkout-delivered-price',country:destination,variant:'Acme MR20'}
+    const other = {...exact,variant:'Acme travel kit',evidenceScope:'destination-retail',comparisonOnly:true}
+    const identified = {...other,comparisonOnly:false}
+    const sourceOffer = {priceRole:'merchant-retail-ask',country:origin,shipsFromCountry:origin,variant:'Acme MR20 kit'}
+    assert.deepEqual(productMetricRows([exact,other,identified,sourceOffer],r),[exact,identified,sourceOffer])
+  }
+})
 
 test('selects the newest completed transaction and folds other transactions at the same price under evidence', () => {
   const variant = 'Nykthos THS #223 · Simplified Chinese · Non-foil'

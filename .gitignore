@@ -1,5 +1,6 @@
 node_modules/
 dist/
+/public/checkout-reader-7/
 __pycache__/
 *.pyc
 *.sqlite*

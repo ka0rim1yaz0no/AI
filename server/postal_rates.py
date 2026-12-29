@@ -259,6 +259,29 @@ def us_domestic_postage(weight_lb=None, *, zone=1):
     return _domestic_publication(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H"), pounds, zone)
 
 
+@lru_cache(maxsize=2)
+def _local_options(hour):
+    """Use the same dated notice and postal zone for every what-if weight."""
+    entries = []
+    for pounds in (1, 2, 5):
+        row = _domestic_publication(hour, pounds, 1)
+        if not row:
+            if pounds == 1:
+                return None
+            continue
+        if not entries or all(row[key] == entries[0][key] for key in ("checkedAt", "effectiveDate", "recordUrl")):
+            entries.append({**row, "weightLb": pounds, "zone": 1})
+    return {**entries[0], "alternatives": entries[1:]}
+
+
+def local_postage_options():
+    """Published retail postage scenarios for one local sale, never a label purchase."""
+    if os.getenv("AISSISTLY_OFFLINE", "").lower() in ("1", "true", "yes"):
+        return None
+    from copy import deepcopy
+    return deepcopy(_local_options(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")))
+
+
 def domestic_letter_price(html, checked):
     """Read the one-ounce stamped table and its nonmachinable surcharge."""
     notice = plain(html)

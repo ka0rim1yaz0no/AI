@@ -1,5 +1,6 @@
 import concurrent.futures
 import socket
+import ssl
 import threading
 import time
 import unittest
@@ -9,6 +10,32 @@ import sources
 
 
 class SourceDeadlines(unittest.TestCase):
+    def test_timeout_interrupts_transport_without_mutating_tls_handshake(self):
+        deadlines=sources.SOCKET_DEADLINES
+        interrupted=threading.Event()
+        with socket.socket() as raw, ssl.create_default_context().wrap_socket(
+                raw,server_hostname="merchant.example") as secure, \
+             patch.object(secure,"shutdown") as tls_shutdown, \
+             patch.object(socket.socket,"shutdown",side_effect=lambda *_:interrupted.set()) as stop:
+            deadlines.register(secure,time.monotonic()+.05)
+            self.assertTrue(interrupted.wait(2))
+            stop.assert_called_once_with(secure,socket.SHUT_RDWR)
+            tls_shutdown.assert_not_called()
+
+    def test_late_handshake_fails_only_the_public_source_before_writing(self):
+        address=(socket.AF_INET,socket.SOCK_STREAM,0,"",("93.184.216.34",443))
+        with patch.object(sources,"public_addresses",return_value=[address]), \
+             patch.object(sources.socket,"socket"),patch.object(sources.ssl,"create_default_context") as context, \
+             patch.object(sources.http.client,"HTTPConnection") as conn:
+            sock=context.return_value.wrap_socket.return_value
+            interrupted=threading.Event()
+            sock.shutdown.side_effect=lambda _:interrupted.set()
+            sock.connect.side_effect=lambda _:self.assertTrue(interrupted.wait(2))
+            with self.assertRaisesRegex(sources.SourceError,"connection took too long"):
+                sources.read_public("https://merchant.example/terms",until=time.monotonic()+.1)
+            conn.return_value.request.assert_not_called()
+            sock.close.assert_called_once()
+
     def test_shared_watchdog_cancels_completed_requests_and_interrupts_the_earliest_deadline(self):
         deadlines = sources.SOCKET_DEADLINES
         finished = MagicMock()

@@ -1,0 +1,142 @@
+[
+  {
+    "seller": "Keydous",
+    "country": "CN",
+    "recordUrl": "https://keydous.store/policies/contact-information",
+    "recordLocator": "Keydous Store · Physical address listed as 中国 (China). The shipping policy identifies a central warehouse in China.",
+    "addressText": "Physical address: 中国",
+    "checkedAt": "2026-12-14T17:56:00Z",
+    "shippingPolicy": "https://keydous.store/policies/shipping-policy",
+    "policyNote": "US standard service · The selected shipping rate explicitly includes taxes and duty. Keydous ships from its China warehouse.",
+    "coverage": "service"
+  },
+  {
+    "seller": "Travel Inspira",
+    "country": "CN",
+    "recordUrl": "https://travelinspira.com/pages/privacy-rights-australia-new-zealand",
+    "recordLocator": "Privacy contact · Zhongshan, Guangdong, China 528400.",
+    "addressText": "中山市东区起湾北道56号C区3层C306-C卡, 528400 中山市 Guangdong, China",
+    "checkedAt": "2026-12-15T11:58:00Z",
+    "shippingPolicy": "https://travelinspira.com/policies/shipping-policy",
+    "policyText": "Import duties and taxes are covered by Travel Inspira.",
+    "policyNote": "Shipping policy §4 · The merchant covers import duties and taxes on US and Canadian orders.",
+    "coverage": "included",
+    "categoryEvidence": {
+      "recordUrl": "https://travelinspira.com/blogs/inspira-journal/european-summer-packing-list",
+      "checkedAt": "2026-12-14T17:58:00Z",
+      "recordLocator": "Section 5 · The brand describes its 22 L bag with a 4500 Pa pump and shoulder strap as a vacuum packing cube.",
+      "category": "Vacuum packing cube 22L with pump",
+      "title": "Vacuum Compression Bag with Pump",
+      "attributes": ["22L", "4500Pa", "shoulder strap"]
+    }
+  },
+  {
+    "seller": "LEVEL8",
+    "country": "CN",
+    "recordUrl": "https://www.level8cases.com/pages/terms-of-service",
+    "recordLocator": "LEVEL8 Group · Terms §18 lists 408 Hu Bin Dong Lu, Siming, Xiamen, Fujian. The Chinese corporate site links this English store and identifies the Xiamen company.",
+    "companyUrl": "https://www.level8.com.cn/",
+    "officeNote": "Xiamen brand with US customer service and domestic stock. This price does not establish direct China dispatch.",
+    "addressText": "408 Hu Bin Dong Lu,Siming,Xiamen,China",
+    "checkedAt": "2026-12-14T17:58:00Z",
+    "shippingPolicy": "https://www.level8cases.com/pages/shipping",
+    "policyCheckedAt": "2026-12-15T11:58:00Z",
+    "policyText": "If you live in the United States, you will not be charged import duties.",
+    "policyNote": "Shipping FAQ 6 · US customers are not charged import duty. The seller uses its nearest warehouse.",
+    "coverage": "included"
+  },
+  {
+    "seller": "ARKTCAT",
+    "country": "CN",
+    "recordUrl": "https://arktcat.com/policies/contact-information",
+    "recordLocator": "Physical address · Longhua District, Shenzhen City, Guangdong Province, China.",
+    "checkedAt": "2026-12-14T17:56:00Z"
+  },
+  {
+    "seller": "OpenELAB Inc.",
+    "country": "CN",
+    "recordUrl": "https://openelab.com/pages/contact",
+    "recordLocator": "Shenzhen office · Fuchun Oriental Building, Futian District, Shenzhen, China. The seller also has US offices.",
+    "officeNote": "Shenzhen and US offices. Actual dispatch warehouse may vary.",
+    "addressText": "Shenzhen Office: 1511, Fuchun Oriental Building, Futian District, Shenzhen, China",
+    "checkedAt": "2026-12-14T17:40:00Z",
+    "shippingPolicy": "https://openelab.com/pages/shipping-order",
+    "policyCheckedAt": "2026-12-15T22:36:13Z",
+    "policyText": "Import duties and customs clearance fees are included in the price.",
+    "policyNote": "Shipping & Order, section 4 · Product prices include import duties and customs clearance from either warehouse.",
+    "coverage": "included"
+  },
+  {
+    "seller": "FNIRSI",
+    "country": "CN",
+    "recordUrl": "https://www.fnirsi.com/policies/contact-information",
+    "recordLocator": "Physical address · Shenzhen FNIRSI Technology Co., Ltd., Weihuada Industrial Park, Shenzhen, Guangdong, China",
+    "checkedAt": "2026-12-14T17:32:00Z",
+    "shippingPolicy": "https://www.fnirsi.com/policies/shipping-policy",
+    "policyNote": "The US service is described as local. International shipments can incur buyer-paid duty.",
+    "coverage": "domestic-conditional",
+    "stockUrl": "https://www.fnirsi.com/collections/in-stock-at-us-warehouse",
+    "stockPaths": ["/products/hs-02", "/products/hs-02-storage-case"],
+    "stockVariant": "HS-02A (Blue)"
+  },
+  {
+    "seller": "Zornher",
+    "country": "CN",
+    "recordUrl": "https://zornher.com/pages/terms-of-service",
+    "recordLocator": "Contact · Guangzhou Shengxing Electronics Co., Ltd., Tianhe District, Guangzhou, Guangdong, China",
+    "addressText": "Business address: Room 201, No. 3 Lingshan East Road, Tianhe District, Guangzhou, Guangdong 510000, China",
+    "checkedAt": "2026-12-14T17:32:00Z",
+    "shippingPolicy": "https://zornher.com/pages/shipping-delivery",
+    "policyText": "All applicable import duties and taxes for delivery to every supported destination are included in the total shown and paid at checkout.",
+    "policyNote": "Import Duties and Taxes · The seller includes duties and taxes in the checkout total for all supported destinations. The catalog does not show a final checkout amount.",
+    "coverage": "checkout"
+  },
+  {
+    "seller": "HolyLuck",
+    "country": "CN",
+    "recordUrl": "https://holyluckbrand.com/pages/contact-us",
+    "recordLocator": "Contact · Hangkong Trade Plaza, Gaoqi North Road, Xiamen, China",
+    "addressText": "HANGKONG TRADE PLAZA,NO.420 GAOQI NORTH ROAD,XIAMEN P.R.CHINA",
+    "checkedAt": "2026-12-14T17:32:00Z"
+  },
+  {
+    "seller": "Bee Nesting",
+    "country": "CN",
+    "recordUrl": "https://beenesting.com/pages/contact",
+    "recordLocator": "Contact · Commercial No. 6, Changle Road, Chuzhou, Anhui, China",
+    "checkedAt": "2026-12-14T17:32:00Z"
+  },
+  {
+    "seller": "dallaswind",
+    "country": "CN",
+    "recordUrl": "https://dallaswind.com/pages/contact-us",
+    "recordLocator": "Company address · Hengyang Feiyan Trading Co., Ltd., Zhengxiang District, Hengyang, Hunan, China",
+    "addressText": "Jiuli Qingchuan, No. 311 Jiefang West Road, Daiyingling Town, Zhengxiang District, Hengyang City, Hunan Province, China",
+    "checkedAt": "2026-12-14T17:32:00Z",
+    "shippingPolicy": "https://dallaswind.com/pages/shipping-policy",
+    "policyNote": "International delivery · The buyer may owe additional taxes and duties."
+  },
+  {
+    "seller": "M5Stack-Store",
+    "country": "CN",
+    "recordUrl": "https://shop.m5stack.com/pages/contact-us",
+    "recordLocator": "Shenzhen headquarters · Sunmax Technology Plaza, Nanshan District, Shenzhen, Guangdong, China",
+    "checkedAt": "2026-12-14T17:03:00Z",
+    "shippingPolicy": "https://shop.m5stack.com/policies/shipping-policy",
+    "policyNote": "The general shipping policy assigns import duties and customs fees to the buyer. A service label alone cannot settle conflicting terms."
+  },
+  {
+    "seller": "SHENZHENAUDIO",
+    "country": "CN",
+    "recordUrl": "https://shenzhenaudio.com/policies/contact-information",
+    "recordLocator": "Physical store · Hongshan 6979, Longhua District, Shenzhen, Guangdong, China",
+    "checkedAt": "2026-12-14T17:00:35Z"
+  },
+  {
+    "seller": "uni",
+    "country": "CN",
+    "recordUrl": "https://uniaccessories.com/pages/uni-story-timeline",
+    "recordLocator": "Company profile · The merchant states its team is based in Shenzhen, China.",
+    "checkedAt": "2026-12-14T17:03:00Z"
+  }
+]

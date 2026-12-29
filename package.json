@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "prebuild": "node scripts/build-checkout-extension.mjs && node scripts/bundle-checkout-ocr.mjs",
     "build": "vite build",
     "start": "node scripts/start.mjs",
     "test:ui": "node tests/interface.mjs"
@@ -28,6 +29,8 @@
     "vite": "^7.3.8"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2"
+    "@playwright/test": "^1.65.2",
+    "@tesseract.js-data/eng": "1.0.0",
+    "tesseract.js": "7.0.0"
   }
 }

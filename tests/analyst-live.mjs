@@ -29,10 +29,12 @@ async function scenario(label,exercise){
     const {id,chatId}=await reply.json()
     chats.add(chatId)
     const view=page.locator('.chat-turn').nth(index)
-    await expect(view.locator('.answer-actions')).toBeVisible({timeout:180000})
+    // A completed general answer may have no buttons, leaving a zero-height action row.
+    await expect(view.locator('.answer-actions')).toBeAttached({timeout:180000})
     const job=await (await context.request.get(site+'/api/jobs/'+id)).json()
     assert.equal(job.status,'done')
     const result=job.result
+    if(result.kind==='general' && result.answer)await expect(view.locator('.chat-answer').first()).toBeVisible()
     const rows=result.trendRoundup?.records||result.marketplace?.categoryRanking?.records||[]
     summary.turns.push({query,seconds:Number(((performance.now()-now)/1000).toFixed(2)),
                         title:result.title,answer:result.answer||result.trendRoundup?.summary,
@@ -63,21 +65,67 @@ async function scenario(label,exercise){
 }
 
 const checks=[
+  ['Lowest advertised item price, seller link and mobile layout',async (turn,page)=>{
+    const priceSearch=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/product-prices'
+      && response.request().method()==='POST' && response.status()===200,{timeout:100000})
+    const {view,result}=await turn('What is the lowest price for Logitech M185 wireless mouse?')
+    const lookup=await (await priceSearch).json()
+    const sourceRows=lookup.competitors.flatMap(s=>[...s.listings,...(s.catalogReferences||[])])
+    assert.ok(sourceRows.length,'No public advertised price returned')
+    const low=Math.min(...sourceRows.map(row=>row.price))
+    assert.equal(lookup.analysis.lowestAdvertised.price,low)
+    const block=view.locator('.market-prices .mp-lowest')
+    const row=block.locator('.mp-lowest-row').first()
+    await expect(row).toBeVisible({timeout:20000})
+    const label=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(low)
+    await expect(row.locator('strong')).toHaveText(label)
+    const href=await row.getByRole('link').first().getAttribute('href')
+    const match=sourceRows.find(entry=>entry.price===low && entry.url===href)
+    assert.ok(match,'Lowest price must link to the source that published it')
+    if(match.comparisonOnly)await expect(row).toContainText('Unconfirmed')
+    if(result.productEvidence?.catalogSummary){
+      await expect(view.locator('.product-data-details .chat-answer')).toContainText('lowest advertised item price in this search is USD '+low.toFixed(2))
+    }
+    await page.setViewportSize({width:390,height:844})
+    await expect(row.locator('strong')).toBeVisible()
+    const box=await row.boundingBox()
+    assert.ok(box && box.x>=0 && box.x+box.width<=391,'Price must fit within the mobile viewport')
+    await page.reload()
+    await expect(page.locator('.mp-lowest-row').first()).toBeVisible({timeout:90000})
+  }],
   ['Live prices in the default chat and saved turn',async (turn,page)=>{
     const {result,view,chatId}=await turn('Moondrop Chu II')
     assert.equal(result.title,'Moondrop Chu II')
     assert.equal(result.productEvidence?.aliexpress?.marketplace,'AliExpress')
-    const prices=view.getByRole('table',{name:'Product data'})
-    await expect(prices).toBeVisible()
-    for(const seller of ['Linsoul','SHENZHENAUDIO']){
-      const offer=result.productEvidence.observations.find(row=>row.seller?.toLowerCase().includes(seller.toLowerCase()))
-      assert.ok(offer?.value && offer.merchantLocation?.country==='CN',seller)
-      const row=prices.locator('.product-data-figure').filter({hasText:seller})
-      await expect(row.getByText(offer.value,{exact:true})).toBeVisible()
-      await expect(row.getByRole('link',{name:'Seller based in Shenzhen, China'})).toHaveAttribute('href',offer.merchantLocation.recordUrl)
+    async function verifyPrices(container){
+      const prices=container.getByRole('table',{name:'Product data'})
+      await expect(prices).toBeVisible()
+      for(const [seller,domain] of [['Linsoul','linsoul.com'],['SHENZHENAUDIO','shenzhenaudio.com']]){
+        const matches=row=>row.seller?.toLowerCase().includes(seller.toLowerCase())
+        const direct=result.productEvidence.observations.find(matches)
+        const offer=direct||result.productEvidence.facts.find(row=>matches(row)&&row.priceRole==='shop-catalog-price-reference')
+        assert.ok(offer?.value,seller)
+        assert.match(offer.variant,/chu (ii|2)\b/i)
+        assert.doesNotMatch(offer.variant,/\bdsp\b/i)
+        const row=prices.locator('.product-data-figure').filter({hasText:seller})
+        await expect(row.getByText(offer.value,{exact:true})).toBeVisible()
+        if(direct){
+          assert.equal(offer.merchantLocation?.country,'CN',seller)
+          await expect(row.getByRole('link',{name:'Seller based in Shenzhen, China'})).toHaveAttribute('href',offer.merchantLocation.recordUrl)
+        }else{
+          const record=new URL(offer.recordUrl)
+          assert.equal(record.hostname.replace(/^www\./,''),domain)
+          assert.equal(record.searchParams.get('variant'),String(offer.variantId))
+          assert.ok(offer.comparisonOnly && offer.displayOnly && offer.useForCost===false && offer.actionablePrice===false)
+          await expect(row).toContainText(/Catalog reference|Catalogue asking price/)
+          await expect(row).toContainText(offer.priceConflict?'Seller amount differs':'Seller page unconfirmed')
+          await expect(row.getByRole('link',{name:/Seller based in/})).toHaveCount(0)
+        }
+      }
     }
+    await verifyPrices(view)
     await page.reload()
-    await expect(page.getByRole('table',{name:'Product data'}).getByText('USD 19.54',{exact:true}).first()).toBeVisible()
+    await verifyPrices(page)
     assert.ok(chatId)
   }],
   ['Live landed fallback in the default chat',async turn=>{
@@ -98,7 +146,11 @@ const checks=[
     await expect(page.locator('.chat-answer')).toHaveCount(1)
     const named=await turn('Glazed stoneware coasters')
     assert.equal(named.result.productCandidates[0].name,'Glazed stoneware coasters')
-    assert.match(named.result.answer,/How many units/)
+    if(named.result.investmentContext?.quantityAssumed){
+      assert.equal(named.result.economicInputs.quantity,1)
+      assert.match(named.result.answer,/assumes an order quantity of 1 unit/)
+      assert.equal(named.result.economicInputs.unitPrice,undefined)
+    }else assert.match(named.result.answer,/How many units/)
     const amounts=await turn('Quantity: 60\nSupplier unit price: USD 3.20\nFreight: USD 30\nTotal import charges: USD 18\nSelling price: USD 7.50 per unit\nSelling fee: 8%\nFlat selling fee: USD 0.40 per unit\nAll other costs are zero. All 60 units sell.')
     for(const money of ['240.00','450.00','60.00','150.00','4.78'])assert.ok(amounts.result.answer.includes('USD '+money))
     const short=await turn('So how much would I make?')

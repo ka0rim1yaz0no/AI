@@ -26,11 +26,11 @@ COMMERCIAL=re.compile(
     r"rfq|exw|fob|cif|ddp|dap|moq|wholesale|units?|per.item|per.pack|margin|markup|profit|break.even|revenue|"
     r"commission|freight|quotation|quot(?:e|es|ed)|bids?|inventory|stockouts?|demand|market(?:place)?|listings?|"
     r"comparable|conversion|willingness to pay|product.market fit|pilot|product launch|prototype|minimum buy|"
-    r"transaction|basket|cash|working capital|throughput|coupon|retail|customer|turnover|gross|sell.through|"
+    r"transactions?|basket|cash|working capital|throughput|coupon|retail|customers?|turnover|gross|sell.through|"
     r"manufacturer|reseller|trading company|bank account|product idea|go[ /-]+no[ /-]+go|go or no go|trial batch|"
-    r"reorder|test launch|trial launch|stocking|first run|funding production|seasonal product|bestseller|sku|"
+    r"reorder|test launch|trial launch|product trial|(?:re)?stocking|first (?:production )?run|funding production|seasonal product|bestseller|sku|"
     r"shopper[s]?|same model|comp set|budget)\b"
-    r"|成本|售价|价格|单价|毛利|加价|利润|销售|销量|成交|可售|保本|回本|盈亏|支出|费用|运费|佣金|供应|工厂|报价|起订|供货|货款|收款|付款|汇款|受益人|采购|交货|库存|市场|需求|试销|试卖|试单|试产|测款|补货|卖家|买家|顾客|买单|新品|购买|转化|比价|同款|款式|配件|优惠券|标价|每件|零售|出厂价|订金|厂家|登记|进货|小单|新产品|进口金额|订单|相似商品|整机|营业收入|这款商品|热搜",re.I)
+    r"|成本|售价|价格|单价|毛利|加价|利润|销售|销量|成交|可售|保本|回本|盈亏|支出|费用|平台费|运费|佣金|供应|工厂|报价|起订|供货|货款|收款|付款|汇款|受益人|采购|交货|库存|市场|需求|试销|试卖|试单|试产|测款|补货|卖家|买家|顾客|买单|新品|购买|转化|比价|同款|款式|配件|优惠券|标价|每件|零售|出厂价|订金|厂家|登记|进货|小单|新产品|进口金额|订单|相似商品|整机|营业收入|这款商品|类目排名|热搜",re.I)
 OFFER_TAG=re.compile(r"\b(?:supplier|vendor|quote|offer)\s+[A-B]\b|(?:供应商|工厂|报价)[甲乙AB]",re.I)
 OPERATIONS=re.compile(r"^\s*(?:what if (?:i |we )?(?:only )?(?:ordered?|buy)|recalculate|use the saved|save the report|open my|redo (?:my|the)|换成\d|改成\d|再算一次)",re.I)
 RECORD_REQUIRED=re.compile(
@@ -48,7 +48,8 @@ def features(prompt):
     counts=Counter()
     words=[]
     for term in parts:
-        if term[0].isnumeric():
+        # A Chinese phrase can begin with 一 or 两. Only skip standalone decimal tokens.
+        if term[0].isdecimal():
             continue
         if '\u3400'<=term[0]<='\u9fff':
             words=[]
@@ -124,6 +125,122 @@ def supplied_calculation(payload,previous=None):
         if reply and any(row.get("status")=="calculated" for group in reply["sections"] for row in group["items"]):
             reply["analysisMethod"]={"name":method,"inputBasis":"stated figures"}
             return reply
+    return None
+
+
+# The model selects methods, never operands. A narrow deterministic route also
+# handles short revisions whose language alone has no meaningful class label.
+MARGIN_TASK = re.compile(
+    r"\b(?:margins?|mark[- ]?up|break[- ]?even|profit(?:s|ability)?|contribution|"
+    r"maximum (?:unit |landed )?cost|(?:what|how much) (?:do|will|would) (?:i|we) (?:keep|make|earn))\b"
+    r"|利润|毛利|加价率|保本|盈亏|成本上限|赚多少",re.I)
+METHOD_QUESTION = re.compile(
+    r"\b(?:how (?:to|do|would|can|should|could)|what (?:does|would|evidence|checks|is the difference)|"
+    r"pilot|validate|trial batch|quantity tiers?|volume discounts?|price breaks?|before (?:paying|wiring)|"
+    r"margin (?:vs\.?|versus|and) markup|prove|willingness to pay|same (?:model|variant|product))\b"
+    r"|如何|怎么|区别|试销|试卖|测款|阶梯价|付款前|判断|证明",re.I)
+LOOKUP = re.compile(
+    r"^(?:(?:please|can you|could you) )?(?:find|research|look up|search for|source|recommend)\b|"
+    r"\b(?:find (?:me |a |an |the )?|look up |show me |search |get (?:me )?|source (?:a |an )?)"
+    r"(?:.{0,32}\b(?:suppliers?|factories|sellers?|offers?|listings?|deals?|prices?|products?)\b)"
+    r"|\b(?:current|cheapest|lowest priced|best[- ]selling|trending|in stock|competitor analysis|"
+    r"ali[ -]?express|alibaba|taobao|temu|amazon|walmart|etsy|jd\.com|table for)\b"
+    r"|最低价|查询|找(?:几家|供应商|厂家)|现货|淘宝|京东|亚马逊",re.I)
+ASK_WHY = re.compile(
+    r"(?:why|why is that|how (?:did you (?:get|calculate|work out) (?:that|this|it)|does that work)|"
+    r"(?:show|explain) (?:me )?(?:your |the )?(?:math|calculation|formula|numbers|breakdown)|怎么算的|为什么|解释一下)[ .?!。？！]*",re.I)
+
+
+def direct_analysis(payload, previous=None):
+    """Shared first pass before inferring a product name or requesting external research."""
+    if payload.get("image") or payload.get("marketFocus") or payload.get("_routed"):
+        return None
+    raw=payload.get("query","")
+    if not isinstance(raw,str) or not 2<=len(raw)<=2400:
+        return None
+    q=unicodedata.normalize("NFKC",raw).strip()
+    if (NON_ANALYSIS.search(q) or LIVE.search(q) or RECORD_REQUIRED.search(q) or LOOKUP.search(q)
+            or re.search(r"\d{13,}|(?:^|[\n.!?]\s*)(?:please\s+)?(?:write|draft|translate|rewrite|proofread|summari[sz]e|翻译|改写|写一|润色)\b"
+                         r"|(?:^|\n)\s*(?:product|name|quantity|budget|sku|品名|产品名称)\s*[:=]|\.(?:csv|tsv|xlsx?|json)\b",q,re.I)):
+        return None
+    from analyst_advice import answer_for, carry_basis, interest_question, margin_question, figures, single_fee, FEES_EXCLUDED
+    from analyst_scenarios import sold_answer
+    from sources import now
+    direction=payload.get("direction")
+    if payload.get("previousDirection") not in (None,"",direction) and not payload.get("contextTurnId"):
+        previous=None
+    # A compact explanation uses exactly the rows from this calculation, never
+    # numbers extracted from a previous assistant's prose.
+    if (previous and previous.get("analystMethod")=="margin" and ASK_WHY.fullmatch(q)
+            and carry_basis(previous,"same scenario",direction) and not previous.get("clarifications")):
+        rows=[row for section in previous.get("sections",[]) for row in section.get("items",[])
+              if row.get("status")=="calculated" and row.get("conditions") and row.get("value")]
+        if rows:
+            zh=bool(re.search(r"[\u3400-\u9fff]",q))
+            intro=("以下是上次计算使用的数值和公式。毛利率的分母是售价，加价率的分母是成本。" if zh else
+                   "These are the figures from your last calculation. Margin uses the selling price as its denominator. Markup uses cost.")
+            lines=[f"{row['label']} · {row['conditions']} = {row['value']}" for row in rows]
+            return {**previous,"query":raw,"checkedAt":now(),"answer":intro+"\n\n"+"\n".join(lines)}
+    prior=carry_basis(previous,q,direction)
+    if re.fullmatch(r"(?:(?:please )?(?:what (?:is|does)|explain|define) (?:an? )?(?:MOQ|minimum order quantity)"
+                    r"(?: mean| stand for| and why does it matter)?|(?:什么是|解释一下)?(?:起订量|MOQ)(?:是什么意思|是什么)?)[.!?。？！ ]*",q,re.I):
+        zh=bool(re.search(r"[\u3400-\u9fff]",q))
+        answer=("起订量（MOQ）是供应商接受的最小订单数量。请确认按型号、颜色还是整单计算。起订量乘以该档单价是最低货款，另计未含的费用。" if zh else
+                "MOQ means minimum order quantity, the smallest order a supplier will accept. Check whether it applies per model, color or whole order. "
+                "Multiply the minimum by the eligible unit price to see how much cash the goods require, then add uncovered charges.")
+        return {"kind":"general","query":raw,"direction":direction,"title":"MOQ","answer":answer,
+                "analystMethod":"supplier","suppressDiscovery":True,"checkedAt":now(),"warnings":[],"clarifications":[],"sources":[]}
+    numeric=bool(re.search(r"\d",q))
+    if numeric and single_fee(q):
+        return answer_for("margin",payload)
+    if numeric and MARGIN_TASK.search(q):
+        from shopping_intent import parse_plan
+        if parse_plan(q): return None
+    count_reply=sold_answer(q,prior) is not None
+    revision=(FEES_EXCLUDED.search(q) or MARGIN_TASK.search(q) or count_reply or
+              numeric and (figures(q) or re.search(r"\b(?:buy|bought|ordered|sell|sold|fee|commission|price|cost)\b|%|售价|成本|卖出|买了",q,re.I)))
+    if prior and revision:
+        if reply:=answer_for("margin",payload,previous):
+            if reply.get("analystMarginBasis"):
+                reply["analysisMethod"]={"name":"margin","inputBasis":"revised scenario"}
+                return reply
+        if count_reply or not prior.get("awaiting") or MARGIN_TASK.search(q) or figures(q):
+            return margin_question(payload,previous)
+    if numeric:
+        # Keep structured orders, files, and the existing product/order revision
+        # workflow intact. A price target alone is not a standalone scenario.
+        if (previous and (previous.get("investmentContext") or previous.get("economicInputs"))
+                and not re.search(r"\b(?:unit cost|landed cost|cost per unit|supplier [AB])\b|单件成本|单位成本",q,re.I)):
+            return None
+        if ("\n" in q and len(OFFER_TAG.findall(q))!=2):
+            return None
+        if (MARGIN_TASK.search(q) and (figures(q) or re.search(r"[$€£¥]|\b(?:unit cost|selling price)\b|售价|成本",q,re.I))
+                and not re.search(r"\b(?:MOQ|supplier [AB]|compare|versus|vs|quote|budget|sellable units?|orders? at)\b|报价|预算|可售|比较",q,re.I)):
+            if reply:=answer_for("margin",payload):
+                reply["analysisMethod"]={"name":"margin","inputBasis":"stated figures"}
+                return reply
+            if re.search(r"\b(?:costs?|selling price|sale price|sell (?:it )?(?:at|for)|buy (?:at|for)|COGS|(?:buy|bought|sell|sold) \d+ units?)\b|成本|售价|进价",q,re.I):
+                return margin_question(payload)
+        if re.search(r"conversion(?: rate)?|转化率|\b(?:sold|sales|orders?)\b.{0,80}\b(?:days?|weeks?|refunded|cancelled)\b|销量|退款",q,re.I):
+            reply=answer_for("demand",payload)
+            if reply and (reply["sections"] or re.search(r"\b(?:visitors?|sessions?|visits?)\b|访客|访问",q,re.I)):
+                reply["analysisMethod"]={"name":"demand","inputBasis":"stated figures"}
+                return reply
+        if (len(OFFER_TAG.findall(q))==2 or re.search(r"\b(?:supplier|vendor|quote|offer)s?\b",q,re.I) and
+                re.search(r"\b(?:compare|cheaper|MOQ|which)\b",q,re.I)):
+            reply=answer_for("supplier",payload)
+            if reply and reply["sections"]:
+                reply["analysisMethod"]={"name":"supplier","inputBasis":"stated figures"}
+                return reply
+        return None
+    if interest_question(q) and not (previous or {}).get("marketplace"):
+        return answer_for("demand",payload)
+    if re.fullmatch(r"(?:how (?:can|do|should) (?:i|we) (?:calculate|work out|estimate) (?:my |the )?(?:profit|margin|markup)(?: (?:on|for) a product)?|"
+                    r"what(?:'s| is) (?:a |the )?(?:good|healthy|reasonable) (?:profit )?margin)[?.! ]*",q,re.I):
+        return answer_for("margin",payload)
+    if (METHOD_QUESTION.search(q) and not re.search(r"\b(?:this|that|it|them|those|these)\b|这个|这款|那件",q,re.I)
+            and not re.search(r"\b(?:shipping|freight|how much|what (?:records|evidence)|product table)\b|哪些证据|运费",q,re.I)):
+        return trained_response(payload,previous)
     return None
 
 

@@ -439,3 +439,198 @@ other	请查这款产品 today 的实际成交记录。
 other	Please translate 供应商交货条款 into French.
 other	查一下这个型号在 JD 最近七天的销量。
 other	帮我改写这封邮件，保留 margin 一词。
+# Original synthetic bilingual examples. Live supplier and retail requests belong to research.
+other	Give me five cheap AliExpress options for mini spatulas and their competitor prices.
+other	Pull prices for double wall tumblers from AliExpress and Shopify.
+other	Who sells the lowest priced lunch bags on AliExpress?
+other	List the cheapest product links for wool socks on AliExpress, including shipping.
+other	How much are the competitors asking for travel bottles?
+other	What is the lowest supplier price on AliExpress for a silicone baking mat?
+other	Check the selling price on Shopify for the same bottle brush.
+other	Get the best retail seller prices for tool organizers.
+other	Show matching competitor prices and the number of sellers for eco notebooks.
+other	Please find competing US stores selling this kit.
+other	Where can I buy the cheapest set of bamboo plates?
+other	Find a wholesale offer for this product with freight to Oregon.
+other	What are the lowest listed prices for dog leashes?
+other	Show my product price comparison table for cable clips.
+other	速卖通上最便宜的洗衣袋多少钱？
+other	帮我搜同款水壶的速卖通商品链接和价格。
+other	对比速卖通和 Shopify 上的蓝牙音箱报价。
+other	列出几家美国店铺的厨房剪刀零售价。
+other	给我三款速卖通上有货的洗脸巾，带商品价格。
+other	查找宠物碗的供货价格和竞品售价。
+other	想知道同款收纳盒在美国卖多少钱。
+other	请到平台上找最便宜的现货。
+other	帮我在速卖通找低价的旅行洗漱袋。
+other	看看这个套装的竞争对手都标价多少。
+# Compare existing supplier bids at eligible tiers and the same destination.
+supplier	What should I check before I choose the factory with the largest price break?
+supplier	Compare supplier price tiers when my first order is smaller than the quoted minimum.
+supplier	How do I compare a vendor's price for collection at its warehouse to a delivered offer?
+supplier	Which bid commits less cash when the second factory offers a lower cost per piece at a higher minimum?
+supplier	Can I rank supplier bids by unit price if their freight coverage differs?
+supplier	How should I compare a sample price, a wholesale tier and a factory minimum?
+supplier	不同工厂的阶梯报价怎样按首批采购数量核算？
+supplier	供应商报价里一个含运费一个不含，应该怎么算才可比？
+supplier	低单价但需要多订货的供应商值得选吗？
+supplier	怎么比较包送货和仓库自提的两份报价？
+supplier	最低价有起订要求，如何判断两家厂家的哪一档报价适合我？
+supplier	能只看每件价格选供应商吗，还要看哪些交付条件？
+# Gross price spread and receipts after fees are different measurements.
+margin	Is a competitor's retail price minus my supplier price my actual profit?
+margin	How much of the spread between sourcing cost and listed price remains after fees?
+margin	What costs are missing from the gap between wholesale and retail prices?
+margin	Should I use the selling price or marketplace payout as the denominator for profit margin?
+margin	How do I find the highest landed cost that still leaves my required margin after selling fees?
+margin	Does a positive price gap guarantee a profit once fulfillment and commissions apply?
+margin	供应价格和零售标价的差额能当成净利润吗？
+margin	如何从标价与采购价之间的价差算出真实利润？
+margin	平台抽成和单笔手续费都要扣，如何求还能承担的商品成本？
+margin	单件利润要扣掉哪些销售费用和履约支出？
+margin	竞品的挂单价比我的进价高就肯定有利润吗？
+margin	目标毛利率确定后，如何算出不亏的最低售价？
+# Separate finished goods from accessories and normalize pack quantities.
+comparable	Can a listing for a storage case alone be counted as a completed sale of the full tool kit?
+comparable	Can the price of the refill be compared with the complete starter kit?
+comparable	How can I compare an individual sachet price with a large box of identical sachets?
+comparable	Do two listings have the same product just because the model appears in both titles?
+comparable	What is a useful unit price comparison between two different pack sizes?
+comparable	How do I compare a sign-up coupon price with a regular store price for the same pack?
+comparable	型号相同但一个只是收纳包，能拿这个价格跟整套工具比吗？
+comparable	只有替换耗材的商品可以算作整机的成交记录吗？
+comparable	小包装与大包装的单件价格怎样换算后再比？
+comparable	同款商品容量不同，怎么对比挂牌价？
+comparable	配件的名称带主机型号，两条记录能当成同款比价吗？
+comparable	首单优惠价格可以直接拿来比较正常零售价吗？
+# Sample coverage and observed sales.
+demand	Can listing count tell me how many buyers actually placed orders?
+demand	What can a sample from one online marketplace prove about total buyer demand?
+demand	Can I estimate sales volume from the number of sellers and reviews?
+demand	Why might a rising product rank fail to reflect actual paid demand?
+demand	Can I use transaction numbers from a small group of sellers to forecast national sales?
+demand	How do I avoid counting duplicate listings as extra product demand?
+demand	单一店铺的订单数量可以推测整个市场的销量吗？
+demand	只有部分卖家的抽样成交数据，能否估算总体需求？
+demand	评论数量和排名上升就能说明销售量增加吗？
+demand	在售商品条数能不能用来计算真实订单量？
+demand	几个地区的成交样本能证明全国有同样需求吗？
+demand	如何用实际付款和退款数据判断热销排名靠不靠谱？
+# Decisions based on small paid pilots and contribution.
+validation	How should I test a new product if all I know is what competitors charge buyers?
+validation	What conditions would make me stop a small paid sales trial before scaling inventory?
+validation	Can you design a limited pilot to decide whether or not to order a larger batch?
+validation	How can I test customer willingness to pay without tying up my whole budget?
+validation	How do I decide whether to expand after a low-volume pilot?
+validation	What would justify a go or no-go decision after a paid trial batch?
+validation	哪些条件说明小批量试卖该停止？
+validation	只有竞品的标价，还没有成交数据，如何试销新品？
+validation	正式下大单前，如何先用有限预算试卖？
+validation	试卖结束时怎样判断是否继续采购？
+validation	少量试销以后如何设定追加补货的条件？
+validation	如何通过试单验证客户能接受的价格？
+# Distinguish a calculation basis from a market claim, including price promotions.
+margin	When computing markup, do I divide gross profit by what I invested or by customer receipts?
+margin	Why does gross margin divide by sales instead of the amount paid to acquire the item?
+margin	If I know what I paid and what I sold it for, how do I figure my markup?
+margin	算单件毛利率时分母应当用售价还是采购成本？
+comparable	Can a first order discount be counted alongside regular completed sale prices?
+comparable	Are sale records comparable when the device capacity or included quantities change?
+comparable	两种容量、两个不同的套装能算同款吗？
+comparable	规格相同但包装数量不一样，如何判断是否属于同款商品？
+comparable	老客户无法使用新人优惠券，应该怎么比较商品价格？
+comparable	同款促销券后价算实际成交价的证据吗？
+comparable	商品页面展示的折后价可以用来代替同款实际成交金额吗？
+comparable	型号相同但套装里附带的东西不一样，应该如何判断能不能比价？
+demand	Which evidence shows how many units of a specific product sold within a broad category?
+demand	How strong is a trending category as evidence of demand for an individual item?
+demand	整个品类的销量高能说明某一款产品卖得好吗？
+demand	某件商品成为热搜就能证明消费者真的在购买吗？
+# Original bilingual scenarios for planning, order economics and research boundaries.
+margin	I sell at $24 with a 14% fee. What can I pay per piece for a 28% margin?
+margin	What is my maximum purchase cost if fulfillment is billed separately?
+margin	What unit cost ceiling keeps the target contribution after selling fees?
+margin	After commissions and postage, how much is left from every sale?
+margin	Can you show gross margin, markup and contribution for the same sale?
+margin	Do I cover the cost of my entire order if I only sell half?
+margin	How many units must sell before the whole batch pays for itself?
+margin	If I buy 45 units and sell 27, how much cash stays in inventory?
+margin	What is the impact on margin of raising my selling price?
+margin	What if the percentage fee on sales rises to 17%?
+margin	Does my sale price still meet the target margin?
+margin	目标利润率为两成，算上销售费用，最多能付多少进货款？
+margin	确认售价和佣金以后，怎么求每件成本上限？
+margin	按这个售价卖掉货物的一半，能收回整批的进货成本吗？
+margin	已售部分的利润和剩余库存占用的资金分别怎么算？
+margin	平台费改为12%以后，单件还能赚多少钱？
+margin	这个利润率达到我设定的目标了吗？
+supplier	How should I choose between a lower factory unit price and a smaller minimum?
+supplier	Which quote tier applies if my planned purchase is below the volume break?
+supplier	Does a supplier's bulk discount justify ordering more units?
+supplier	Should I select a factory based on its volume price alone?
+supplier	How do I compare supplier price breaks when I need fewer items?
+supplier	How do I check that a deposit goes to the right company?
+supplier	What supplier checks should come before wiring the balance?
+supplier	Compare the upfront cash on two offers for the same quantity.
+supplier	采购量达不到工厂的优惠档位，该怎么核算报价？
+supplier	工厂的批量单价比小单低，选择哪档报价合适？
+supplier	如何比较两家工厂不同起订量的资金占用？
+supplier	打样以后，付订金前还要核实哪些供应商信息？
+supplier	供应商突然更换收款人，付款前怎么确认？
+validation	What should I measure in a pilot before I commit to inventory?
+validation	How could I test willingness to pay without a sales history?
+validation	Can I plan a trial batch when the market has no transaction evidence?
+validation	Should I launch based on competitors' listed prices alone?
+validation	How do I set a stop or reorder rule for my first paid pilot?
+validation	I only have asking prices. How can I test whether customers will buy?
+validation	What would a low risk validation plan for a first product launch involve?
+validation	When should I stop the product trial instead of restocking?
+validation	Can a pilot tell me if I should stock this product?
+validation	怎样设置试销预算和继续补货的条件？
+validation	只有同行标价，怎么小批量试卖验证销路？
+validation	还没有真实成交，怎么验证顾客愿意买单？
+validation	第一批新品试销，如何设置停止条件？
+validation	没有历史销量，怎么设计一次付费测款？
+demand	How do I calculate the conversion rate from visits to paid orders?
+demand	Can page views and sales from different channels measure conversion?
+demand	We had 1200 sessions and 45 orders. What is the order conversion rate?
+demand	Compare demand per day across weeks with different lengths.
+demand	My orders rose but unique buyers fell. Which measure tells me about demand?
+demand	Does more search traffic imply more paying customers?
+demand	What does my return-adjusted order count say about customer demand?
+demand	怎么用同一时段的访客数和付款人数计算转化率？
+demand	一个买家下了多单，如何衡量订单转化？
+demand	搜索量上升但是订单下降，需求真的增长了吗？
+demand	两段销售数据的天数不一样，怎么计算日均销量？
+comparable	Should I compare a per-piece cost to a bundle selling price?
+comparable	Can I use the price of a refurbished model as a comparable for a new one?
+comparable	Do delivery fees change which pack has the lowest per-item price?
+comparable	Which price comparison makes sense for different pack counts?
+comparable	Can a replacement part be the price benchmark for a full product?
+comparable	整套和单件标价不同，怎么算出可比价格？
+comparable	怎么把两种包装的价格统一成单件成本再比价？
+comparable	同款翻新机和未拆封的新机能直接比价吗？
+other	Show the current asking price for a blue kettle on Amazon.
+other	Locate a factory that sells insulated bottles to retailers.
+other	Are there any verified orders for this speaker last month?
+other	Find an actual supplier quote for a batch of canvas bags.
+other	Give me a table of retail prices for wireless doorbells.
+other	Help me word an email asking for a bulk discount.
+other	Can you check whether this specific company is registered?
+other	How do I change the margins of a printed page?
+other	What is the conversion rate of dollars into euros now?
+other	What is the market price of this specific model?
+other	哪些商家现在有这款商品的库存？
+other	请查这款背包实际卖了多少件。
+other	给我找几家卖旅行杯的厂家。
+other	把这句话翻译成英文，工厂可以接受小单吗？
+other	帮我写一封给供应商的询价邮件。
+other	请查这家工厂的工商登记情况。
+supplier	How does a factory's quantity tier change my upfront cash requirement?
+supplier	When choosing suppliers, should I use the cheapest advertised tier or request a quote for my own quantity?
+supplier	The manufacturer has five pricing tiers. How do I figure out which one I qualify for?
+supplier	厂家不同数量档的价格怎么选，才能控制首批采购资金？
+demand	整个类目的搜索量能说明某款产品的实际销量吗？
+demand	如何分清热门关键词、类目排名和真正卖出的件数？
+demand	购物平台热度高，怎么判断是不是转化成了真实购买？
+demand	Can category interest tell us the unit sales for a single listing?

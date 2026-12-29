@@ -83,6 +83,38 @@ class TradeLanePublicShipping(unittest.TestCase):
         self.assertEqual([r["recordUrl"] for r in rows[-1]["calculationInputs"]],[rows[0]["recordUrl"],lane.POLICY,lane.POLICY,lane.TAX])
         self.assertEqual(available_delivered_orders(rows,"CN_US",boundary(rows[0]["checkedAt"])),[rows[-1]])
 
+    def test_wrapped_dispatch_and_duty_labels_bind_to_the_single_live_sku(self):
+        head = self.html().partition("<strong>")[0]
+        for warehouse in (
+            "<p>📦 <span>Location of the warehouse</span>:&nbsp;<b>China</b></p>",
+            "<div>📦 <strong>Location of the warehouse:</strong><span>China</span></div>",
+            "<dl><dt>Location of the warehouse:</dt><dd>China</dd></dl>",
+        ):
+            item = (head + "<p>SKU: <span>"+self.sku+"</span></p>"
+                    "<div><i>Duties</i> &amp; Customs Fees <b>Included</b></div>" + warehouse +
+                    "<aside><p>Location of the warehouse: United States</p></aside>")
+            with self.subTest(warehouse=warehouse):
+                result = self.lookup(item=item)
+                self.assertFalse(result["reason"])
+                self.assertEqual(result["rows"][-1]["priceRole"],lane.DELIVERED)
+                self.assertEqual(result["rows"][-1]["amount"],self.offer["price"])
+
+    def test_ignore_unrelated_or_ambiguous_dispatch_and_duty_text(self):
+        head, _, tail = self.html().partition("<strong>")
+        terms = "<strong>"+tail
+        for body in (
+            "<footer>"+terms+"</footer>", "<template>"+terms+"</template>",
+            '<div class="cart-modal">'+terms+'</div>', '<section hidden>'+terms+'</section>',
+            "<p>SKU: OTHER</p>"+terms, "<p>SKU: "+self.sku+"</p>"+terms+"<p>SKU: OTHER</p>",
+            terms+"<p>Location of the warehouse: USA</p>",
+            terms.replace("China","China or USA"), terms.replace("Included","Included over $100"),
+            terms.replace("Included","Not Included"), terms+"<p>Duties &amp; Customs Fees excluded</p>",
+            "<p>Duties &amp; Customs Fees Included</p><section>More products</section>" +
+            "<p>Other</p>"*5 + "<p>Location of the warehouse: China</p>",
+        ):
+            with self.subTest(body=body):
+                self.assertFalse(self.lookup(item=head+body)["rows"])
+
     def test_package_benchmark_can_outlive_a_reviewed_price_for_the_identical_seller_sku(self):
         from reviewed_offer_records import openelab_standard_kit, reviewed_postage_basis
 
@@ -99,6 +131,41 @@ class TradeLanePublicShipping(unittest.TestCase):
         self.assertEqual(len(self.lookup(tax="No relevant tax record")["rows"]),3)
         lane._shared.clear()
         self.assertEqual(len(self.lookup(policy="Contact us for shipping rates")["rows"]),1)
+
+    def test_reseller_fallback_maps_exact_evidence_and_preserves_zero_charges(self):
+        result = self.lookup()
+        with patch.object(lane, 'openelab_lookup', return_value=result) as lookup:
+            offer, = lane.lookup_openelab(self.name, '97201', 1, 350.0)
+        lookup.assert_called_once_with(self.name, 'CN_US', quantity=1, postal_code='97201', deadline=350.0)
+        self.assertEqual(offer['manufacturerStatus'], 'reseller-declared')
+        self.assertEqual(offer['title'], self.name)
+        self.assertEqual(offer['goodsAmount'], 59.12)
+        self.assertEqual(offer['shippingAmount'], 0)
+        self.assertEqual(offer['purchaseTaxAmount'], 0)
+        self.assertEqual(offer['totalAmount'], 59.12)
+        self.assertEqual(offer['freightEvidence']['url'], lane.POLICY)
+        self.assertEqual(offer['importEvidence']['url'], lane.POLICY)
+        self.assertEqual(offer['taxEvidence']['url'], lane.TAX)
+        self.assertTrue(offer['conditional'])
+
+    def test_reseller_fallback_does_not_complete_an_unbound_total(self):
+        result = self.lookup()
+        for missing in (lane.FREIGHT, lane.PREPAID, 'merchant-purchase-local-tax', lane.DELIVERED):
+            unbound = {'rows': [{**record, 'variantId': '999'} if record['priceRole'] == missing else record
+                                for record in result['rows']]}
+            with self.subTest(missing=missing), patch.object(lane, 'openelab_lookup', return_value=unbound):
+                offer, = lane.lookup_openelab(self.name, '97201', 1, 350.0)
+                self.assertNotIn('totalAmount', offer)
+                self.assertEqual(offer['goodsAmount'], 59.12)
+
+    def test_reseller_fallback_honors_the_caller_deadline(self):
+        with patch.object(lane, '_robot', side_effect=AssertionError('Expired deadline must avoid I/O')):
+            self.assertEqual(lane.lookup_openelab(self.name, '97201', 1, 0), [])
+
+    def test_reseller_fallback_respects_offline_mode(self):
+        with patch.dict(lane.os.environ, {'AISSISTLY_OFFLINE': '1'}), patch.object(lane, 'openelab_lookup') as lookup:
+            self.assertEqual(lane.lookup_openelab(self.name, '97201', 1, 350.0), [])
+            lookup.assert_not_called()
 
     def test_reopened_standing_policy_transfers_current_offer_with_its_publication_and_review_dates(self):
         from evidence import annotate_report

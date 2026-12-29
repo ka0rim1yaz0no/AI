@@ -13,6 +13,233 @@ class ProductPromptResearch(unittest.TestCase):
     def ask(self, query, previous=None, **extra):
         return conversation.respond({"query":query,"direction":"CN_US",**extra},previous)
 
+    def test_shopping_request_keeps_catalog_name_for_chat_and_analyst(self):
+        import product_prices
+        import tradelane_research as lane
+
+        for query, name in (
+            ("find me the cheapest make up wipes on AliExpress and compare competitors", "make up wipes"),
+            ("Compare AliExpress and Shopify prices for Neutrogena wipes 25 ct", "Neutrogena wipes 25 ct"),
+            ("Check AliExpress first for packing cubes", "packing cubes"),
+            ("look up make up wipes", "make up wipes"),
+            ("give me a table for makeup wipes", "makeup wipes"),
+            ("Find me a ceramic mug", "ceramic mug"),
+            ("show me the top 5 cheapest phone cases", "phone cases"),
+            ("phone case for iPhone 15 Pro", "phone case for iPhone 15 Pro"),
+            ("Neutrogena make up wipes 25 count", "Neutrogena make up wipes 25 count"),
+            ("Can you look up the cheapest 6mm yoga mat on AliExpress?", "6mm yoga mat"),
+            ("LED strip light with competitor analysis", "LED strip light"),
+            ("ceramic mugs price", "ceramic mugs"),
+            ("Find the cheapest FNIRSI HS-02A kit to Portland 97201", "FNIRSI HS-02A kit"),
+        ):
+            with self.subTest(query=query), patch("conversation.local_reply",side_effect=AssertionError("Lost product")), \
+                    patch("conversation.interpret_name",side_effect=AssertionError("No model needed for a catalog request")):
+                self.assertEqual(conversation.market_price_subject(query),name)
+                chat = self.ask(query, _preferAliexpress=True)
+                tab = lane.analyze({"query":query,"direction":"CN_US","budget":200})["report"]
+                self.assertEqual(tab["investmentContext"]["fields"]["budget"]["amount"],"200")
+                for report in (chat,tab):
+                    product_prices.attach_search(report, query)
+                    self.assertEqual(report["priceSearch"]["query"],name)
+                    self.assertFalse(report["priceSearch"]["supplierOnly"])
+                    self.assertEqual(report["productEvidence"]["subject"],name)
+                    self.assertEqual(report["economicInputs"]["quantity"],1)
+                    self.assertEqual(report["productEvidence"]["scope"]["preferredSourcing"],"AliExpress")
+                    if "97201" in query:
+                        self.assertIn("97201",report["priceSearch"]["deliveryDestination"])
+
+    def test_price_lookups_honor_explicit_source_scope(self):
+        import product_prices
+        query = "Show me the five cheapest makeup wipes on AliExpress only"
+        with patch("conversation.product_look",side_effect=AssertionError("No fallback sellers")):
+            result = self.ask(query, _preferAliexpress=True)
+        product_prices.attach_search(result,query)
+        self.assertEqual(result["sourceScope"],"aliexpress-only")
+        self.assertEqual(result["priceSearch"],{"query":"makeup wipes","supplierOnly":True})
+
+    def test_sourcing_phrases_send_only_the_catalog_name_to_the_early_and_final_search(self):
+        import product_prices as prices
+        import tradelane_research as lane
+        for query, name in (
+            ("Find sources for packing cubes","packing cubes"),
+            ("Source ceramic mugs, prioritize AliExpress","ceramic mugs"),
+            ("Find an Ali Express supplier for a 12 oz travel mug","12 oz travel mug"),
+            ("Find suppliers on AliExpress for packing cubes and compare competitors","packing cubes"),
+            ("Find a supplier for ceramic mugs with shipping, tax and duty","ceramic mugs"),
+            ("Look for some sources for mechanical keyboards","mechanical keyboards"),
+            ("Research the product FNIRSI HS-02A kit on AliExpress first","FNIRSI HS-02A kit"),
+            ("Get product data for Neutrogena makeup wipes 25 ct","Neutrogena makeup wipes 25 ct"),
+            ("Priority Ali Express for yoga mats","yoga mats"),
+        ):
+            with self.subTest(query=query):
+                payload={"query":query,"direction":"CN_US"}
+                expected={"query":name,"supplierOnly":False}
+                self.assertEqual(prices.initial_search(payload),expected)
+                for report in (self.ask(query,_preferAliexpress=True),lane.analyze(payload)["report"]):
+                    prices.attach_search(report,query)
+                    self.assertEqual(report["priceSearch"],expected)
+                    self.assertEqual(report["productEvidence"]["subject"],name)
+                    self.assertEqual(report["productEvidence"]["scope"]["preferredSourcing"],"AliExpress")
+
+    def test_reference_preserves_the_selected_product_and_restricts_private_or_unresolved_text(self):
+        import product_prices as prices
+        for query in ("Find sources for this product", "Find the sources for it",
+                      "Source packing cubes for my account", "Find sources for mugs and yoga mats",
+                      "Source ceramic mugs at 123 Main Street", "Get data for client@example.com"):
+            with self.subTest(query=query):
+                self.assertIsNone(prices.initial_search({"query":query}))
+                report=self.ask(query,_preferAliexpress=True)
+                prices.attach_search(report,query)
+                self.assertNotIn("priceSearch",report)
+        q="Find sources for 50 units of travel mugs on Ali Express only"
+        first=self.ask(q,_preferAliexpress=True)
+        prices.attach_search(first,q)
+        self.assertEqual(first["priceSearch"],{"query":"travel mugs","supplierOnly":True,"orderQuantity":50})
+        q="Find sources for it"
+        follow=self.ask(q,first,_preferAliexpress=True)
+        prices.attach_search(follow,q,first)
+        self.assertEqual(follow["priceSearch"],first["priceSearch"])
+        self.assertEqual(follow["sourceScope"],"aliexpress-only")
+        next_query="Find other sources for it"
+        expanded=self.ask(next_query,follow,_preferAliexpress=True)
+        prices.attach_search(expanded,next_query,follow)
+        self.assertFalse(expanded["priceSearch"]["supplierOnly"])
+        self.assertEqual(expanded["priceSearch"]["query"],"travel mugs")
+        self.assertEqual(expanded["priceSearch"]["orderQuantity"],50)
+
+    def test_photo_sourcing_identifies_the_new_item_before_lookup(self):
+        import product_prices as prices
+        import tradelane_research as lane
+        old=self.ask("LED strip light",_preferAliexpress=True)
+        for query in ("Find sources for this photo","Source this item","Compare suppliers for this"):
+            with self.subTest(query=query),patch("research.inspect_product_image",return_value={"name":"coffee grinder"}) as inspect:
+                payload={"query":query,"direction":"CN_US","image":"fixture"}
+                self.assertIsNone(prices.initial_search(payload))
+                chat=self.ask(query,old,image="fixture",_preferAliexpress=True)
+                tab=lane.analyze(payload,{"kind":"tradelane","report":old})["report"]
+                self.assertEqual(inspect.call_count,2)
+                for report in (chat,tab):
+                    prices.attach_search(report,query,old)
+                    self.assertEqual(report["priceSearch"]["query"],"coffee grinder")
+                    self.assertEqual(report["priceSearch"]["photoBasis"],"visual category")
+
+    def test_shopping_query_does_not_publish_private_details_or_swallow_other_intents(self):
+        for query in (
+            "Show me the cheapest item on AliExpress",
+            "Compare Adidas Samba and Nike Air Max on AliExpress",
+            "check my AliExpress account",
+            "Find the cheapest yoga mat for someone@example.com",
+            "Check AliExpress for yoga mat\nEmail: private@example.com",
+            "What were the completed sales for yoga mat on AliExpress?",
+            "Check the price on eBay",
+            "Find cheapest yoga mat on eBay",
+            "What is AliExpress?",
+            "Show me the latest launches on AliExpress",
+            "Find me the lowest price for it on AliExpress",
+            "Show me the current price",
+            "https://www.aliexpress.com/item/1005006735806317.html",
+        ):
+            with self.subTest(query=query):
+                self.assertFalse(conversation.market_price_subject(query))
+
+    def test_photo_market_lookup_reuses_visual_category_without_claiming_exact_brand(self):
+        import product_prices
+
+        photo = {"name":"black baseball cap","mark":"","modelLabel":"","candidates":[]}
+        with patch("research.inspect_product_image",return_value=photo) as inspect:
+            initial = self.ask("Compare prices for this on AliExpress", image="data:image/png;base64,iVBORw0KGgo=",
+                               _preferAliexpress=True)
+            follow = self.ask("Find the cheapest for it on AliExpress and compare competitors",initial,_preferAliexpress=True)
+        inspect.assert_called_once()
+        for report in (initial,follow):
+            product_prices.attach_search(report,report["query"])
+            self.assertEqual(report["priceSearch"]["query"],"black baseball cap")
+            self.assertEqual(report["investmentContext"]["candidates"][0]["kind"],"photo category")
+
+    def test_photo_details_drive_search_across_both_tabs_without_changing_a_guess_into_a_sku(self):
+        import product_prices
+        import tradelane_research as lane
+
+        for query,photo,expected in (
+            ("",{"name":"travel packing cubes"},"travel packing cubes"),
+            ("How much?",{"name":"yoga mat"},"yoga mat"),
+            ("find the lowest price",{"name":"makeup wipes","brandLabel":"Neutrogena","packLabel":"25 ct"},"Neutrogena makeup wipes 25 ct"),
+            ("find similar products",{"name":"Samsung Galaxy earbuds","candidates":["Samsung Galaxy Buds"]},"earbuds"),
+            ("How much?",{"name":"white Canon EOS R5 mirrorless camera"},"white mirrorless camera"),
+            ("show me the 5 cheapest",{"name":"coffee maker","modelLabel":"KD-104"},"KD-104 coffee maker"),
+            ("phone case for iPhone 15 Pro",{"name":"phone case"},"phone case for iPhone 15 Pro"),
+        ):
+            with self.subTest(query=query),patch("research.inspect_product_image",return_value=photo) as inspect:
+                chat = self.ask(query,image="fixture",_preferAliexpress=True)
+                tab = lane.analyze({"query":query,"image":"fixture","direction":"CN_US"})["report"]
+                self.assertEqual(inspect.call_count,2)
+                for report in (chat,tab):
+                    product_prices.attach_search(report,query)
+                    self.assertEqual(report["priceSearch"]["query"],expected)
+                    self.assertEqual(report["investmentContext"]["candidates"][0]["kind"],"photo category")
+                    self.assertNotIn("unitPrice",report["economicInputs"])
+
+    def test_photo_caption_conflicts_pause_search_then_allow_numbered_confirmation(self):
+        import product_prices
+        import tradelane_research as lane
+
+        for query,photo in (
+            ("ceramic mug",{"name":"black baseball cap"}),
+            ("FNIRSI HS-02A kit",{"name":"soldering iron kit","brandLabel":"FNIRSI","modelLabel":"HS-02B"}),
+            ("Neutrogena wipes 25 ct",{"name":"makeup wipes","brandLabel":"Neutrogena","packLabel":"30 ct"}),
+        ):
+            with self.subTest(query=query),patch("research.inspect_product_image",return_value=photo) as inspect:
+                chat = self.ask(query,image="fixture",_preferAliexpress=True)
+                tab = lane.analyze({"query":query,"image":"fixture","direction":"CN_US"})["report"]
+                for report in (chat,tab):
+                    product_prices.attach_search(report,query)
+                    self.assertNotIn("priceSearch",report)
+                    self.assertTrue(report["suppressDiscovery"])
+                    self.assertIn("disagree",report["answer"])
+                    choice = report["investmentContext"]["choices"][1]["name"]
+                    follow = self.ask("2",report,_preferAliexpress=True)
+                    product_prices.attach_search(follow,"2")
+                    self.assertEqual(follow["priceSearch"]["query"],choice)
+                self.assertEqual(inspect.call_count,2)
+
+    def test_photo_exclusive_lookup_and_failed_vision_never_reuse_an_older_product(self):
+        import product_prices
+        import tradelane_research as lane
+        from sources import SourceError
+
+        prior = self.ask("ceramic mug",_preferAliexpress=True)
+        for query, failure, expected in (
+            ("Find this on AliExpress only",None,"packing cubes"),
+            ("Find this on AliExpress only",SourceError("vision offline"),None),
+            ("Neutrogena wipes 25 ct",SourceError("vision offline"),"Neutrogena wipes 25 ct"),
+        ):
+            with self.subTest(query=query),patch("research.inspect_product_image",return_value={"name":"packing cubes"},side_effect=failure) as inspect:
+                chat = self.ask(query,prior,image="fixture",_preferAliexpress=True)
+                tab = lane.analyze({"query":query,"image":"fixture","direction":"CN_US"},
+                                   {"kind":"tradelane","report":prior})["report"]
+                self.assertEqual(inspect.call_count,2)
+                for report in (chat,tab):
+                    product_prices.attach_search(report,query)
+                    self.assertEqual(report.get("priceSearch",{}).get("query"),expected)
+                    if failure:
+                        self.assertIn("vision offline",report["warnings"])
+                    if expected and "only" in query:
+                        self.assertEqual(report["sourceScope"],"aliexpress-only")
+                        self.assertTrue(report["priceSearch"]["supplierOnly"])
+
+    def test_shopping_switch_keeps_order_count_separate_from_result_count(self):
+        import product_prices
+        query = "Find the 5 cheapest offers for 20 units of Hario V60 dripper on AliExpress"
+        result = self.ask(query,_preferAliexpress=True)
+        product_prices.attach_search(result,query)
+        self.assertEqual(result["priceSearch"],{"query":"Hario V60 dripper","orderQuantity":20,"supplierOnly":False})
+        follow = self.ask("How much does it cost on AliExpress?",result,_preferAliexpress=True)
+        self.assertEqual(follow["productEvidence"]["subject"],"Hario V60 dripper")
+        self.assertEqual(follow["economicInputs"]["quantity"],20)
+        changed = self.ask("Find me the cheapest packing cubes on AliExpress",follow,_preferAliexpress=True)
+        self.assertEqual(changed["productEvidence"]["subject"],"packing cubes")
+        self.assertEqual(changed["economicInputs"]["quantity"],1)
+
     def test_bare_catalog_product_starts_estimate_with_evidence_and_context(self):
         r=self.ask("Folding laptop stand")
         self.assertEqual(r["title"],"Folding laptop stand")

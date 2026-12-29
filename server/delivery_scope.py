@@ -16,7 +16,8 @@ LOCATION = re.compile(
     r"|\b(?:ship to|delivery (?:address|location)|destination(?: address)?)\s*[:=#]\s*"
     r"|(?:送到|发往|寄到|运到|收货地\s*[:：]?)\s*", re.I,
 )
-END_LOCATION = re.compile(r"\s+(?:with|including|excluding|and|then|by|before|using|via|on|for|from|if)\s+"
+END_LOCATION = re.compile(r"\s+(?:with|including|excluding|and|then|by|before|using|via|on|for|from|if|under|below|up to)\s+"
+                           r"|[.,]?\s+AliExpress first\b"
                            r"|\s+(?:today|right now)\b|[?!;。！？；\n]|\.$", re.I)
 COUNTRIES = {"us", "u s", "usa", "u s a", "united states", "united states of america", "america",
              "mainland us", "mainland usa", "mainland united states", "contiguous us", "contiguous united states", "美国", "美國"}
@@ -58,7 +59,12 @@ def named_delivery_prompt(prompt, direction):
         return prompt, destination
     if not destination:
         destination = requested_delivery("Destination: " + match["place"])
-    return (prompt[:match.start()] + prompt[match.end():]).strip(), destination
+    # "$10.50 delivered to Portland 97201" binds "delivered" to the
+    # price ceiling. Dropping it changes the meaning to a total budget.
+    prefix = prompt[:match.start()]
+    if re.match(r"\s+delivered\s+to\b", match[0], re.I) and re.search(r"(?:\$|USD\s*)[\d,.]+(?:\s+each)?$", prefix, re.I):
+        prefix += " delivered"
+    return (prefix + prompt[match.end():]).strip(), destination
 
 
 def portland_applies(destination):

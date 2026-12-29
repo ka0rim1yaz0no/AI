@@ -24,7 +24,7 @@ from automatic_economics import is_exact_single_piece_goods
 from competitor_analysis import attach_competitor_analysis
 from delivery_scope import US_QUOTE_DESTINATION, named_delivery_prompt, portland_applies, requested_delivery
 from evidence import annotate_report
-from import_decision import build_import_decision, current_delivery, scope_matches, unique
+from import_decision import current_delivery, scope_matches, supported_figure, unique
 from site_products import boundary
 from sources import SourceError, now
 from trend_roundup import cn_date
@@ -54,8 +54,8 @@ PORTLAND_SHORTHAND = re.compile(r"(\b(?:to|into|in)\s+)Portland(\s+(?:so|and|wit
 DELIVERY_FOLLOWUP = re.compile(r"\b(?:ship(?:ping)?|freight|landed|duty(?:[- ]paid)?|import tax)\b", re.I)
 RECHECK_DELIVERY = re.compile(r"\b(?:recheck|refresh|verify again|actual delivery|actual duty[- ]paid)\b", re.I)
 ALIEXPRESS_SCOPE = re.compile(r"\s+(?:on|from|at|via)\s+AliExpress\b",re.I)
-ALIEXPRESS_RECHECK = re.compile(r"^(?:please\s+)?(?:(?:recheck|check|retry|refresh)\s+AliExpress(?:\s+(?:again|sources?|listings?))?|(?:what|how) about AliExpress)[?!.\s]*$", re.I)
-ALIEXPRESS_ONLY = re.compile(r"\b(?:AliExpress\s+only|only\s+(?:(?:on|from|use|check|search)\s+)?AliExpress)\b", re.I)
+ALIEXPRESS_RECHECK = conversation.ALIEXPRESS_RECHECK
+ALIEXPRESS_ONLY = re.compile(r"\b(?:Ali[ -]?Express(?:\s+|-)only|only\s+(?:(?:on|from|use|check|search)\s+)?Ali[ -]?Express)\b", re.I)
 ALIEXPRESS_LOOKUP = re.compile(r"^(?:please\s+)?(?:only\s+)?(?:check|search|look on|recheck|try)\s+AliExpress(?:\s+(?:only|first))?\s+for\s+", re.I)
 ALIEXPRESS_FIRST = re.compile(r"\bAliExpress\s+first\b", re.I)
 OTHER_SELLERS = re.compile(r"\b(?:(?:other|alternative) (?:(?:free|live|verified) )*(?:sites|sellers|stores|marketplaces|sources)|competitors?|eBay|Amazon|Shopify|OpenELAB|Walmart|Made-in-China)\b", re.I)
@@ -155,6 +155,9 @@ def row_citations(row, as_of):
 
 
 def row_paragraph(row, today):
+    comparison = (row.get("comparisonOnly") or row.get("comparableExample")) and row.get("status")=="sourced" and row.get("priceRole") in PRICE
+    if not supported_figure(row,allow_comparison=bool(comparison)):
+        return None
     refs = row_citations(row, today)
     if not refs or row.get("status") not in {"sourced", "calculated", "estimated"}:
         return None
@@ -165,6 +168,8 @@ def row_paragraph(row, today):
         return None
     variant = str(row.get("variant") or "")
     qualifier = "Estimate under the published assumptions. " if row.get("conditional") or row.get("status") == "estimated" else ""
+    if comparison:
+        qualifier = "Comparison only. " + qualifier
     scope = str(row.get("conditions") or row.get("formula") or "")
     subject = f" ({variant})" if variant and variant != str(value) else ""
     return {"text":f"{qualifier}{label}{subject}: {value}." + (" " + scope if scope else ""), "citations":refs}
@@ -390,7 +395,7 @@ def current_product(previous):
     return products[selected] if type(selected) is int and 0 <= selected < len(products) else None
 
 
-def aliexpress_only_report(payload, previous):
+def aliexpress_only_report(payload, previous, *, photo_product=None):
     query = payload["query"].strip()
     has_capture = bool(CAPTURE_MARKER.search(query))
     prompt = without_capture(query).removesuffix("Pasted page text").strip()
@@ -406,26 +411,34 @@ def aliexpress_only_report(payload, previous):
     capture_followup = has_capture and past_ali and re.fullmatch(r"(?:analyze this product listing[.!?]?)?",prompt,re.I)
     if not only and (has_capture and not capture_followup or OTHER_SELLERS.search(prompt)):
         return None
+    sourcing = conversation.sourcing_plan(prompt) if only or past_ali else None
+    same_scope = (past_ali and sourcing == {"query":""} and not conversation.SOURCE_LAST.search(prompt.rstrip(".?! "))
+                  and not conversation.SOURCE_FIRST.match(prompt))
     exact = next((link for raw in research.URL.findall(prompt) if (link := aliexpress_item_url(raw.rstrip(".,)")))),None)
     recheck = ALIEXPRESS_RECHECK.fullmatch(prompt)
     lookup = ALIEXPRESS_LOOKUP.match(prompt)
     scope = ALIEXPRESS_SCOPE.search(prompt)
     preferred_recheck = recheck and previous and not past_ali and (previous.get("productEvidence") or {}).get("aliexpress")
     bare_listing = exact and research.URL.fullmatch(prompt)
-    if not (only or bare_listing or (recheck and not preferred_recheck) or capture_followup):
+    if not (only or same_scope or bare_listing or (recheck and not preferred_recheck) or capture_followup):
         return None
     prior_product = current_product(previous)
     past_sourcing = ((previous or {}).get("productEvidence") or {}).get("aliexpress") or {}
     past_links = tuple(row["recordUrl"] for row in past_sourcing.get("candidates", []) if aliexpress_item_url(row.get("recordUrl")))
-    if exact:
+    if photo_product:
+        product = photo_product
+    elif exact:
         name = prior_product["name"] if prior_product and exact in past_links else "AliExpress item " + ITEM_PATH.fullmatch(urlsplit(exact).path)[1]
         product = {"name":name,"kind":"user-supplied listing link","productUrl":exact}
-    elif recheck or capture_followup:
+    elif recheck or capture_followup or sourcing == {"query":""}:
         product = prior_product
+    elif sourcing == {}:
+        product = None
     else:
         text = (prompt[lookup.end():] if lookup else prompt[:scope.start()] if scope else ALIEXPRESS_ONLY.sub("", prompt)).strip(" ,:;.-")
         text = re.sub(r"^(?:for|use)\s+", "", text, flags=re.I)
-        name = conversation.named_command_subject(text) or conversation.catalog_subject(ALIEXPRESS_PRICE_LEAD.sub("",text))
+        name = (conversation.market_price_subject(prompt) or conversation.named_command_subject(text)
+                or conversation.catalog_subject(ALIEXPRESS_PRICE_LEAD.sub("",text)))
         if not name or re.fullmatch(r"(?:it|this|that)(?: (?:product|item|model))?|(?:on|from|use|check|test|search|recheck)",name,re.I):
             product = prior_product
         else:
@@ -717,6 +730,8 @@ def local_report(payload, previous, photo_hint, external_photo):
     budget_line = f"\nBudget: USD {budget:g}" if isinstance(budget,(float,int)) and not isinstance(budget,bool) and math.isfinite(budget) and budget > 0 else ""
     scenario = {**payload,"query":query+budget_line} if budget_line else payload
     if payload.get("image"):
+        if not external_photo and (form:=conversation.photo_specification_report(scenario)):
+            return form
         if external_photo:
             if photo_hint:
                 photo = {"name":photo_hint, "mark":"", "modelLabel":"", "candidates":[], "question":""}
@@ -726,18 +741,31 @@ def local_report(payload, previous, photo_hint, external_photo):
         # One local identification, followed by category-appropriate free market research.
         if doc := conversation.practice_response(payload):
             return doc
+        warnings = []
         try:
             photo = research.inspect_product_image(payload["image"],question=query)
         except (SourceError, ValueError) as exc:
-            return {"kind":"general","title":"Product photo","answer":"","checkedAt":now(),"sources":[],
-                    "warnings":[str(exc),"The photo did not establish the model. A close-up of its label would narrow the search."]}
-        photo["name"] = product_investment.observed_photo_type(photo)
+            if not product_investment.photo_caption(query):
+                return {"kind":"general","title":"Product photo","answer":"","checkedAt":now(),"sources":[],"suppressDiscovery":True,
+                        "warnings":[str(exc),"The photo did not establish the model. A close-up of its label would narrow the search."]}
+            warnings.append(str(exc))
+            photo = {"name":"","candidates":[]}
+        photo = product_investment.prepare_photo(photo, query)
         state = conversation.estimate_state(scenario,None)
         state.update(photoIdentification=photo,choices=[{"name":name,"kind":"photo candidate"} for name in photo.get("candidates",[])])
-        return product_investment.photo_reply(scenario,state,{},photo,False)
+        result = product_investment.photo_reply(scenario,state,{},photo,conversation.marketplace.chinese(query))
+        result.setdefault("warnings",[]).extend(warnings)
+        return result
     if manufacturer_releases.is_request(query):
         if launch := research.launch_report(payload,previous):
             return launch
+    if plan:=conversation.product_plan_reply(payload,previous,budget_line=budget_line,include_bare=True):
+        return plan
+    if market := conversation.market_price_reply(payload, previous, budget_line=budget_line):
+        return market
+    from product_prices import price_subject
+    if name := price_subject(query):
+        return conversation.product_look(scenario, previous, {"name":name, "kind":"user-named"})
     subject_prompt, delivery = named_delivery_prompt(query,payload["direction"])
     if delivery and not requested_delivery(query):
         scenario = {**scenario,"query":scenario["query"] + "\nDestination: " + delivery}
@@ -817,21 +845,50 @@ def local_report(payload, previous, photo_hint, external_photo):
     return result
 
 
+def answer_sections(report, today):
+    """Preserve a direct answer and any supporting guidance without a purchase verdict."""
+    refs=[ref for record in report.get("sources",[]) if (ref:=citation(
+        {**record, "recordUrl":record.get("recordUrl") or record.get("url"),
+         "sourceName":record.get("sourceName") or record.get("title")},today))]
+    paragraphs=[{"text":part.strip(),"citations":[]} for part in report["answer"].split("\n\n") if part.strip()]
+    if paragraphs: paragraphs[-1]["citations"]=refs
+    return [{"title":("分析结果" if conversation.marketplace.chinese(report.get("query","")) else "Analysis"),
+             "text":report["answer"],"paragraphs":paragraphs,"citations":refs}]
+
+
 def build_sections(report, extracts, today):
+    if report.get("answer") and (report.get("analystMethod") or report.get("knowledgeRecords")
+                                 or report.get("kind")=="general" and not any(report.get(key) for key in
+                                    ("investmentContext","trendRoundup","websiteScan","marketplace","launchResearch","productEvidence"))):
+        return None,answer_sections(report,today)
+    if ((report.get("investmentContext") or {}).get("photoIdentification") or {}).get("conflictingCaption"):
+        return None,[{"title":HEADINGS[0],"paragraphs":[{"text":report["answer"],"citations":[]}],
+                      "text":report["answer"],"citations":[]}]
     rows = figures(report)
     decision = report.get("importDecision") or {}
     status = decision.get("status")
+    unresolved = any(item.get("material") for item in report.get("evidenceConflicts",[]))
     # A modeled gain using an asking price or benchmark alone cannot justify a Go.
     firm_net = any(r.get("priceRole") == "completed-resale-projected-net" and row_paragraph(r,today)
                    and not any(c["old"] for c in row_citations(r,today)) for r in decision.get("figures",[]))
-    verdict = "Go" if status == "modeled-profit" and firm_net else "Avoid" if status in ("modeled-loss","break-even") else "Test small"
+    verdict = ("Pending verification" if unresolved else
+               "Go" if status == "modeled-profit" and firm_net else
+               "Avoid" if status in ("modeled-loss","break-even","over-cost-limit") else
+               "Pending verification" if (not status or status=="pending") and not decision.get("figures")
+               and not any(r.get("status")=="calculated" and r.get("source")=="Scenario calculation" and supported_figure(r) for r in rows)
+               else "Test small")
     paragraphs = {label:[] for label in HEADINGS}
     def add(label, text, refs=None):
         paragraphs[label].append({"text":text,"citations":refs or []})
     decision_sources = [c for row in decision.get("figures",[]) for c in row_citations(row,today)]
-    add(HEADINGS[0], f"{verdict}. " + (decision.get("headline") or
-        "Confirm the exact variant, a delivered acquisition price and a destination sale before committing a budget.") +
-        (" Test a cost scenario before placing an order." if status in (None,"pending") else ""), decision_sources[:8])
+    headline=decision.get("headline") or "Confirm the exact variant, a delivered acquisition price and a destination sale before committing a budget."
+    if decision.get("figures"):
+        main=decision["figures"][-1]
+        if main.get("value") and main.get("label") and (main.get("source")=="Scenario calculation" or row_paragraph(main,today)):
+            headline=f"{headline.rstrip('.')}. {main['label']} · {main['value']}."
+    if decision.get("nextStep") and status in ("pending","over-cost-limit"):
+        headline+=" "+decision["nextStep"]
+    add(HEADINGS[0], f"{verdict}. " + headline, decision_sources[:8])
     picks = product_investment.candidate_rows(report)
     shortlist = report.get("categoryShortlist") or {}
     if shortlist:
@@ -878,7 +935,7 @@ def build_sections(report, extracts, today):
             if group.get("title") == "Quoted scenario inputs" and row.get("status") == "user-provided":
                 section = HEADINGS[2] if "price" in row["label"].lower() or "cost per purchased" in row["label"].lower() else HEADINGS[3]
                 add(section, f"{row['value']} (your supplied assumption, {report['checkedAt'][:10]}).")
-            elif group.get("title") == "Scenario calculations" and row.get("status") == "calculated":
+            elif group.get("title") == "Scenario calculations" and row.get("status") == "calculated" and supported_figure(row):
                 add(HEADINGS[3], f"{row['label']}: {row['value']}. From your supplied inputs, {report['checkedAt'][:10]}. "
                     + str(row.get("formula") or ""))
     comp = report.get("competitorAnalysis") or {}
@@ -922,6 +979,8 @@ def build_sections(report, extracts, today):
 
 
 def analyze(payload, previous=None, *, phase=None, cancelled=None, cache_owner=None):
+    from analyst_model import direct_analysis
+    from trade_knowledge import knowledge_answer
     from tradelane_index import select_sources
     def checkpoint(label):
         if cancelled and cancelled():
@@ -932,12 +991,33 @@ def analyze(payload, previous=None, *, phase=None, cancelled=None, cache_owner=N
     prior = (previous or {}).get("report") if (previous or {}).get("kind") == "tradelane" else None
     if prior and prior.get("direction") != payload["direction"]:
         prior = None
-    if report := aliexpress_only_report(payload, prior):
+    if not payload.get("image"):
+        direct=knowledge_answer(payload) or direct_analysis(payload,prior)
+        if direct:
+            today=day(direct["checkedAt"])
+            return {"kind":"tradelane","title":direct["title"],"query":payload["query"],"direction":payload["direction"],
+                    "checkedAt":direct["checkedAt"],"recommendation":None,"report":direct,
+                    "sections":answer_sections(direct,today),"calculatorInputs":None,"sourceChecks":source_checks(direct,today),
+                    "warnings":direct.get("warnings",[]),"modelProvider":"local-analysis","cached":False}
+    # Identify the pictured product first. A generic "find this" must never
+    # run a marketplace lookup against an unrelated item from an earlier turn.
+    photo_only = payload.get("image") and ALIEXPRESS_ONLY.search(payload["query"])
+    if photo_only:
+        with openai_provider.request_scope({"allowExternalAi":False}):
+            report = local_report({**payload,"allowExternalAi":False},None,"",False)
+        report.setdefault("sourceScope","aliexpress-only")
+        report.setdefault("direction",payload["direction"])
+    else:
+        report = aliexpress_only_report(payload, prior) if not payload.get("image") else None
+    if report and report.get("sourceScope") == "aliexpress-only":
         checkpoint("research")
+        sections = []
+        if report.get("suppressDiscovery") and report.get("answer"):
+            sections = [{"title":HEADINGS[0],"paragraphs":[{"text":report["answer"],"citations":[]}]}]
         return {"kind":"tradelane","title":report["title"],"query":payload["query"],"direction":report["direction"],
-                "checkedAt":report["checkedAt"],"sourceScope":report["sourceScope"],"sections":[],"report":report,
+                "checkedAt":report["checkedAt"],"sourceScope":report["sourceScope"],"sections":sections,"report":report,
                 "calculatorInputs":None,"sourceChecks":source_checks(report,day(report["checkedAt"])),
-                "warnings":[],"modelProvider":"free-sources","cached":False}
+                "warnings":report.get("warnings",[]),"modelProvider":"free-sources","cached":False}
     wants_ai = enabled() and payload.get("allowExternalAi") is True
     clock = datetime.now(timezone.utc)
     # Market-day results expire at local midnight in China and the US.
@@ -991,8 +1071,7 @@ def analyze(payload, previous=None, *, phase=None, cancelled=None, cache_owner=N
         supplement_delivery(report)
         annotate_report(report,as_of=boundary(report["checkedAt"]) if launch_scope else None)
         attach_sourcing_comparison(report)
-        if decision := build_import_decision(report):
-            report["importDecision"] = decision
+        product_investment.apply_import_decision(report)
     if launch_scope:
         today = manufacturer_releases.local_day(launch_scope["targetMarket"],report["checkedAt"],launch_scope.get("timezone"))
     else:

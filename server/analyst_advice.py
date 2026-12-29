@@ -1,8 +1,10 @@
 """Bilingual explanations and auditable arithmetic for the analyst intent router."""
 import re
 import unicodedata
-from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, localcontext
 
+from analyst_scenarios import (AMBIGUOUS_UNIT, CEILING, FEES_EXCLUDED, conversion, order_counts,
+                               order_summary, sold_answer, unassigned_number)
 from product_grounding import ACCESSORY, capacities, result, supplied
 from offer_language import same_freight_coverage, segment_offers
 from sources import now
@@ -10,9 +12,10 @@ from sources import now
 
 LABELS = {"margin", "supplier", "validation", "demand", "comparable"}
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+PERCENTAGE = re.compile(rf"({NUMBER})\s*(?:%|percent\b)",re.I)
 CODE = r"(?:US\$|USD|CNY|RMB|EUR|GBP|美元|美金|人民币|欧元|英镑|[$€£])"
 MONEY = re.compile(rf"(?P<symbol>{CODE})\s*(?P<n>{NUMBER})(?!\d|\.\d)|(?P<m>{NUMBER})\s*(?P<suffix>{CODE}|元)", re.I)
-AMOUNT_END = re.compile(r"\s*(?:(?:is|are|was|were|of|at|for|to|equals?|is set at|would be|changes? to|increases? to|drops? to)\s+|(?:调整为|变为|改为|改成|调到|调至|涨到|降到|[:=为是约])\s*)*$", re.I)
+AMOUNT_END = re.compile(r"\s*(?:(?:is|are|was|were|of|at|for|to|equals?|is set at|would be|changes? to|increases? to|drops? to|goes (?:up|down) to|rises? to|falls? to|should be|is now)\s+|(?:调整为|变为|改为|改成|调到|调至|涨到|降到|[:=为是约])\s*)*$", re.I)
 FEES = r"(?:marketplace|platform|referral|payment|commission|transaction|selling|variable)\s*(?:rate|fee|commission)s?|commission|fees?|平台费率?|佣金率?|手续费率?|费率"
 CURRENCY = {"美金":"USD","美元":"USD","US$":"USD","人民币":"CNY","元":"CNY","RMB":"CNY","欧元":"EUR","英镑":"GBP","€":"EUR","£":"GBP"}
 HUNDRED = Decimal(100)
@@ -59,7 +62,7 @@ def labels_before(query, matches):
         "fixed":r"(?:total |monthly |annual |order )?fixed (?:costs?|overhead)|固定成本|固定费用",
         "sale":r"\b(?:sell(?:ing|s)?|sold)(?:\s+(?:it|them|one|each|price|price per (?:unit|item)))?|\bsales? price|\bretail(?:s| price)?|零售价|售价|销售价格|卖价|卖",
         "cost":r"\b(?:all[- ]in|landed|variable|unit|purchase|supplier|product|wholesale|production|total per[- ]unit) (?:(?:unit|inventory) )?(?:cost|price)s?|\bcost(?:s|ing)?(?:\s+(?:me|per (?:unit|item)|each))?|\b(?:buy|bought|pay|paid|purchase)(?:\s+(?:it|them|each))?|\b(?:fully )?landed|单件成本|单价成本|单位变动成本|落地成本|到岸成本|采购价|进价|成本",
-        "extra":r"\b(?:fulfil(?:l)?ment|pick[- ]and[- ]pack|packaging|shipping|handling|flat|per[- ]item) (?:cost|fee|charge)s?|履约费|包装费|每件运费|每单固定费|仓配费",
+        "extra":r"\b(?:fulfil(?:l)?ment|pick[- ]and[- ]pack|packaging|shipping|handling|flat|per[- ]item)(?: (?:cost|fee|charge)s?)?|履约费|包装费|每件运费|每单固定费|仓配费",
     }
     for match, amount, _ in matches:
         left=query[:match.start()]
@@ -68,12 +71,24 @@ def labels_before(query, matches):
         tail=left[:end].rstrip()
         labeled=re.search(named,tail,re.I) or re.search(predicate,tail,re.I)
         label=next((name for name,pattern in patterns.items() if re.search(r"(?:"+pattern+r")$",tail,re.I)),None)
+        if label is None and contains(r"(?:^|[,;.]|\band)\s*(?:my |the )?price$",tail) and contains(
+                r"\b(?:unit cost|landed cost|cost per unit|(?:my|the|variable) cost)\b|(?:^|[,;.]|\band)\s*cost\b",query):
+            label="sale"
+        amount_role=re.search(r"\b(buy|bought|purchased|ordered|sell|sold|selling)\s+(?:only\s+)?\d[\d,]*\s+(?:units?|pieces?|items?)$",tail,re.I)
+        if amount_role and contains(r"(?:\bat|@)\s*$",left) and contains(r"^\s*(?:each|apiece|per (?:unit|piece|item))\b",right):
+            label="sale" if amount_role[1].casefold() in {"sell","sold","selling"} else "cost"
+        if contains(r"(?:\b(?:fulfil(?:l)?ment|packaging|shipping|handling) (?:cost|fee|charge)s?|每件运费)$",tail):
+            label="extra"
+        if label=="extra" and not (contains(r"(?:per[- ](?:item|unit|sale|piece)|each|每件|每个).{0,26}$",tail)
+                                   or contains(r"^\s*(?:per[- ](?:item|unit|sale|piece)|each|每件|每个)",right)):
+            return None
         if contains(r"\b(?:gross (?:sale price|proceeds|receipts)|buyer pays|customer pays|sale brings in|gross selling price)(?: per (?:unit|item|piece|sale))?$|每件成交价$|每件销售收入$",tail):
             label="sale"
         if contains(r"\b(?:COGS|cost of goods sold)(?: per (?:unit|item|piece))?$",tail):
             label="cost"
         unit=r"(?:per[- /]?(?:unit|piece|item|sale)|a (?:piece|unit)|each|每件|每个|每售一[件个把套])"
-        explicit_extra=contains(r"^\s*(?:fulfil(?:l)?ment|handling|pick[- ]and[- ]pack)(?: fee| cost| charge)?\s+"+unit+r"\b|^\s*(?:仓配费|履约费)",right)
+        explicit_extra=contains(r"^\s*(?:fulfil(?:l)?ment|handling|shipping|packaging|pick[- ]and[- ]pack)(?: fee| cost| charge)?\s+"+unit+r"\b|^\s*(?:仓配费|履约费)",right)
+        explicit_extra|=contains(r"^\s*"+unit+r"\s+(?:for )?(?:fulfil(?:l)?ment|shipping|handling|packaging)\b",right)
         if explicit_extra: label="extra"
         selling_flat=contains(r"(?:flat (?:selling |platform |marketplace )?(?:charge|fee)|(?:platform|selling|marketplace|processing) (?:flat )?fee|flat "+unit+r" (?:charge|fee)|每件固定(?:手续费|平台费|佣金)|固定服务费)$",tail)
         attached_unit=contains(r"^\s*(?:(?:flat )?(?:fee|charge)\s*)?"+unit,right)
@@ -84,7 +99,7 @@ def labels_before(query, matches):
             if not (attached_unit or contains(unit+r".{0,30}$",tail) or contains(r"^\s*(?:flat|fixed|selling|platform|processing|fee|charge|\s){1,32}"+unit,right)):
                 return None
             label="sellingFlat"
-        if labeled:
+        if labeled and label not in ("extra","sellingFlat"):
             role=labeled["role"].casefold()
             label="sale" if re.match(r"sell|sold|sale|retail",role) else "cost"
             subject=labeled["item"].casefold()
@@ -105,16 +120,15 @@ def labels_before(query, matches):
 
 def percentage_inputs(q):
     rates={}
-    matches=list(re.finditer(rf"({NUMBER})\s*%",q))
-    for match in matches:
+    for match in PERCENTAGE.finditer(q):
         left=q[max(0,match.start()-65):match.start()]
         right=q[match.end():match.end()+60]
-        guard=r"\s*(?:(?:is|of|at|to|a|an|the|on|my|desired|gross|contribution|profit|target|changes? to)\s+|(?:调整为|变为|改为|改成|调到|调至|[:=为是的率])\s*)*"
+        guard=r"\s*(?:(?:is|of|at|to|a|an|the|on|my|desired|gross|contribution|profit|target|changes? to|goes (?:up|down) to|drops? to|rises? to|increases? to|falls? to|is now)\s+|(?:调整为|变为|改为|改成|调到|调至|涨到|降到|[:=为是的率])\s*)*"
         def tagged(label):
             return contains(r"(?:"+label+r")"+guard+"$",left) or contains("^"+guard+r"(?:"+label+r")",right)
         gross=contains(r"^\s*(?:of|on)\s+(?:(?:the|my|each|gross|actual|item)\s+)*(?:gross proceeds|proceeds|sales?|receipts|selling price|sale price)\b",right) or contains(r"(?:on|of)\s+(?:the )?gross (?:sale price|sales|proceeds|receipts)\b.{0,48}$",left)
         charged=contains(r"\b(?:platform|marketplace|site|channel|processor|fee|commission)\b.{0,45}(?:takes?|keeps?|withholds?|charges?|deducts?|is|of|at|:)?\s*$",left)
-        if tagged(FEES) or (gross and charged): key="fee"
+        if tagged(FEES) or (gross and charged) or contains(r"\b(?:platform|marketplace|processor)\s+(?:takes?|charges?|keeps?)\s*$",left): key="fee"
         elif tagged(r"(?:target|desired|gross|profit|contribution)\s*margin|margin|目标毛利率|毛利率|利润率"): key="target"
         elif tagged(r"mark[- ]?up|加价率"): key="markup"
         else: return None
@@ -129,21 +143,107 @@ FIELD_NAMES={"cost":("unit cost","单位成本"),"sale":("selling price","售价
              "markup":("target markup","目标加价率")}
 
 
+REVISION = re.compile(
+    r"\b(?:what if|instead|same scenario|as before|holding .* constant|(?:change|raise|lower|update|increase|decrease) (?:my |the )?(?:unit cost|selling price|marketplace fee|fee rate|cost|fee))\b"
+    r"|^(?:(?:my |the )?(?:unit cost|selling price|cost|fee|commission) is now |add (?:an? )?\d+(?:\.\d+)?\s*% (?:selling |platform |marketplace )?(?:fee|commission)\b)"
+    r"|^(?:and (?:if|what|with)|how about|what about|correction|actually|now (?:assume|use)|recalculate|use |make (?:it|the)|"
+    r"how much (?:would|could|will|do) (?:i|we) (?:earn|make|keep) if|"
+    r"(?:what|which) (?:selling )?price (?:do|would|should)|(?:what(?:'s| is) (?:my |the )?|show (?:me )?(?:my |the )?)(?:break[- ]?even|markup|margin|contribution))"
+    r"|如果|改为|改成|保持不变|按上次|变为|调整为|调至|调到|降到|涨到|那如果|再算|保本价呢",re.I)
+
+
 def carry_basis(previous,q,direction):
     if (not isinstance(previous,dict) or previous.get("analystMethod")!="margin" or previous.get("direction")!=direction
             or previous.get("details") or previous.get("economics") or previous.get("evidenceConflicts")):
         return {}
-    if not contains(r"\b(?:what if|instead|same scenario|as before|holding .* constant|(?:change|raise|lower|update|increase|decrease) (?:my |the )?(?:unit cost|selling price|marketplace fee|fee rate|cost))\b|如果|改为|改成|保持不变|按上次|变为|调整为|调至|调到|降到|涨到",q):
-        return {}
-    if contains(r"(?:another|different|new) (?:item|product|model|sku|variant|scenario)|switch to|换一款|另一[款个种]|新方案|新产品|不同型号",q):
+    if contains(r"(?:another|different|new|separate) (?:item|product|model|sku|variant|scenario|order)|switch to|换一款|另一[款个种]|新方案|新产品|不同型号"
+                r"|\b(?:sell|buy|sold|bought|for) (?:an?|the) (?!same\b|target\b|fee\b|selling\b|new price\b)[a-z]",q):
         return {}
     basis=previous.get("analystMarginBasis")
     if not isinstance(basis,dict) or basis.get("currency") not in {"USD","CNY","EUR","GBP","$"}:
         return {}
+    counts=basis.get("counts",{})
+    if not isinstance(counts,dict) or not all(k in {"sold","ordered"} and type(v) is int and 0<=v<10**9 for k,v in counts.items()):
+        return {}
+    if not REVISION.search(q) and not FEES_EXCLUDED.search(q) and sold_answer(q,basis) is None:
+        if not basis.get("awaiting"):return {}
+        amounts=figures(q)
+        if len(amounts)!=1:return {}
+        labeled=labels_before(q,amounts)
+        if q.strip(" .!?。？")!=amounts[0][0].group() and not (labeled and set(labeled)=={basis["awaiting"]}):return {}
     raw=basis.get("fields")
     if not isinstance(raw,dict) or not raw or not all(k in FIELD_NAMES and isinstance(v,str) and re.fullmatch(r"\d{1,12}(?:\.\d{1,12})?",v) for k,v in raw.items()):
         return {}
     return basis
+
+
+def margin_question(payload, previous=None):
+    """Explain an unresolved scenario without sending a fragment to product search."""
+    q=unicodedata.normalize("NFKC",payload["query"]).strip()
+    prior=carry_basis(previous,q,payload["direction"])
+    matches=figures(q)
+    currencies={unit for _,_,unit in matches}
+    if prior: currencies.add(prior["currency"])
+    zh=contains(r"[\u3400-\u9fff]",q)
+    fields=labels_before(q,matches)
+    rates=percentage_inputs(q)
+    pending=None
+    if len(currencies)>1:
+        message=(f"金额使用了 {'、'.join(sorted(currencies))}。请统一币种，或提供适用的汇率和日期，再计算利润率。" if zh else
+                 f"The amounts use {' and '.join(sorted(currencies))}. Restate them in one currency, or provide the applicable exchange rate and date before comparing them.")
+    elif AMBIGUOUS_UNIT.search(q) or contains(r"\bper (?:kilogram|gram|kg|g|lb|oz|ml|liter|litre)\b|每(?:公斤|千克|克|升)",q):
+        message=("成本与售价必须对应同一数量。请给出每包件数以及折算到同一件或同一包的成本和售价。" if zh else
+                 "Which quantity does each price cover? Give the pack count and the cost and selling price for the same unit or pack.")
+    elif order_counts(q,prior) is None:
+        message=("请分别给出这批货的采购件数、销售件数和单件价格，销量不能超过本批采购量。" if zh else
+                 "Give the units purchased, units sold and prices per unit for one batch. Units sold cannot exceed that batch’s quantity.")
+    elif rates and rates.get("fee",0)+rates.get("target",0)>=1:
+        message=("目标利润率与费率合计达到或超过100%，无法覆盖正的单位成本。请降低目标或费率。" if zh else
+                 "The target margin and fee rate use at least 100% of revenue. No selling price can cover a positive unit cost under those terms. Lower the target or the fee.")
+    elif rates and "target" in rates and "markup" in rates:
+        message=("请确认目标是按售价计算的利润率，还是按成本计算的加价率。" if zh else
+                 "Which target should set the price, margin on revenue or markup on cost?")
+    elif BREAK_EVEN_VOLUME.search(q) and (not fields or "fixed" not in fields):
+        message=("要计算保本销量，需要这段期间的固定成本总额。固定成本是多少？" if zh else
+                 "How much are the fixed costs for this period? Break-even volume is fixed costs divided by positive contribution per unit, rounded up.")
+    elif fields and fields.get("sale")==0:
+        message=("售价为零，利润率无定义。请确认实际售价。" if zh else
+                 "Margin is undefined at a zero selling price. What selling price should I use?")
+    elif contains(r"[-−–]\s*(?:[$€£]|\d)|[$€£]\s*[-−]|between\b|\brange\b|区间",q):
+        message=("请确认本次计算使用的单个非负成本和正的售价。" if zh else
+                 "Which single nonnegative cost and positive selling price should I use for this scenario?")
+    elif contains(r"\b(?:shipping|freight|packaging|fulfillment|handling)\b|运费|包装费|履约费",q):
+        message=("请注明这笔费用的币种，以及它是每件费用还是整批费用。如果是整批费用，请说明分摊的件数。" if zh else
+                 "What currency is the charge in, and is it per unit or for the whole order? For a total, give the number of units it covers.")
+    elif prior and not matches and not rates:
+        message=("请指明要修改的数值，例如单件成本、售价或销售费率。" if zh else
+                 "Which input should change, the unit cost, selling price or selling fee rate?")
+    elif (not prior and fields and set(fields) in ({"cost"},{"sale"}) and rates is not None and not BREAK_EVEN_VOLUME.search(q) and
+          not set(rates)-{"fee"} and len(matches)==1 and len(re.findall(NUMBER,q))==1+len(rates)
+          and not contains(r"\b(?:total|fixed|discount|refund|tax|VAT|shipping|freight|per set|included|net of|thousand)\b"
+                           r"|[¥￥]|\d\s*[km]\b|总价|运费|退货|优惠|含税|万|千|佣金.{0,4}成本",q)
+          and (not contains(r"\b(?:fees?|commission)\b|费率|佣金|平台费",q) or "fee" in rates)
+          and not contains(r"\b(?:fee|commission|%)\s*(?:of|on)\s*(?:the )?(?:net|cost|profit|margin)",q)):
+        need="sale" if "cost" in fields else "cost"
+        field=next(iter(fields))
+        ccy=matches[0][2]
+        given=money(fields[field],ccy)
+        message=(f"已知{FIELD_NAMES[field][1]}为 {given}。同一件商品的{FIELD_NAMES[need][1]}是多少？请注明币种。" if zh else
+                 f"I have a {FIELD_NAMES[field][0]} of {given}. What is the {FIELD_NAMES[need][0]} for that same unit, including the currency?")
+        pending={"currency":ccy,"unit":"per unit","awaiting":need,
+                 "fields":{k:format(v,"f") for k,v in {**fields,**rates}.items()}}
+    elif contains(r"\b(?:fee|commission).{0,22}\b(?:cost|included|profit|net)\b|\bnet of\b|按成本|已含",q):
+        message=("请确认费用基数及已包含的费用，避免重复扣费。" if zh else
+                 "What is the fee charged on, and is it already included in your cost? I need that basis to avoid counting it twice.")
+    else:
+        message=("请分别注明同一件商品的成本、售价和币种。请列明按售价收取的费率和每件固定费用。" if zh else
+                 "Give the unit cost and selling price for the same item in one currency. Label any percentage of sales and flat charge per item separately.")
+    report=result(payload,"请确认计算条件" if zh else "Check the margin inputs",message,[],now(),message)
+    report.update(analystMethod="margin",clarifications=[message],suppressDiscovery=True)
+    if pending: report["analystMarginBasis"]=pending
+    elif prior and currencies=={prior["currency"]}:
+        report["analystMarginBasis"]=prior
+    return report
 
 
 def is_margin_followup(payload,previous=None):
@@ -156,8 +256,18 @@ def is_margin_followup(payload,previous=None):
     return bool(prior and cost_calculation(q,contains(r"[\u3400-\u9fff]",q),now(),prior))
 
 
+BREAK_EVEN_VOLUME=re.compile(r"\b(?:how many|what (?:sales )?volume|number of units).{0,60}(?:break[- ]?even|cover (?:my |the )?fixed)|"
+                              r"\bbreak[- ]?even (?:quantity|volume|unit count)|保本销量|卖出?多少件.{0,8}(?:保本|回本)",re.I)
+
+
 def cost_calculation(q, zh, stamp, prior=None):
-    prior=prior or {}
+    # Keep cents reliable even for large orders with sub-cent costs.
+    with localcontext() as ctx:
+        ctx.prec = 64
+        return _cost_calculation(q,zh,stamp,prior or {})
+
+
+def _cost_calculation(q, zh, stamp, prior):
     matches=figures(q)
     if not matches and not prior: return None
     currency=matches[0][2] if matches else prior["currency"]
@@ -165,9 +275,22 @@ def cost_calculation(q, zh, stamp, prior=None):
     if (len({x[2] for x in matches})>1 or (prior and prior["currency"]!=currency) or
             contains(r"(?:[-−–]\s*(?:[$€£]|USD|CNY|\d)|(?:[$€£]|USD|CNY)\s*[-−]|between\s+[$€£]|range of|per carton|per box|每箱|整箱|区间|total (?:cost|revenue)|order total|整单成本|总成本|\d\s*(?:k|m|million|thousand|万|千)(?![a-z]))",q)):
         return None
+    if contains(r"[$€£]\s*\.\d|(?:USD|CNY|EUR|GBP)\s*\.\d|(?<!\d)\.\d+\s*%|[¥￥]|(?:CAD|AUD|HKD|JPY|SGD|INR)\b|[$€£]\s*\d+(?:,\d{3})*,\d{1,2}(?!\d)",q):
+        return None
+    counts=order_counts(q,prior)
+    if counts is None: return None
+    if unassigned_number(PERCENTAGE.sub(" ", MONEY.sub(" ",q)),prior): return None
     values=labels_before(q,matches)
     rates=percentage_inputs(q)
-    if values is None or rates is None or not (values or rates): return None
+    if prior.get("awaiting") in ("sale","cost") and len(matches)==1 and q.strip(" .!?。？")==matches[0][0].group():
+        values={prior["awaiting"]:matches[0][1]}
+    fees_excluded=bool(FEES_EXCLUDED.search(q))
+    if values is None or rates is None or (fees_excluded and ("fee" in rates or "sellingFlat" in values)): return None
+    if prior.get("awaiting") in ("sale","cost") and prior["awaiting"] not in values: return None
+    if not (values or rates or prior and (counts or fees_excluded or contains(r"break[- ]?even|markup|margin|保本|加价|毛利",q))):
+        return None
+    # Do not apply an old value to a requested change we could not bind.
+    if prior and re.search(r"\d",q) and not (values or rates) and counts==prior.get("counts",{}): return None
     if contains(r"(?:\bper\b|/)\s*(?:\d|kg\b|g\b|lb\b|oz\b|lit[er]|m[l²]?\b|kilo|gram|pound|ounce|gallon|met[er]|pack|case|pallet|batch|dozen|order)|每(?:公斤|千克|克|磅|升|毫升|米|打|托|单)|/\s*(?:箱|盒|包|千克|公斤|克|升)",q):
         return None
     current={**values,**rates}
@@ -175,6 +298,8 @@ def cost_calculation(q, zh, stamp, prior=None):
     rows=[]
     for field,value in prior.get("fields",{}).items():
         if field in current: continue
+        if fees_excluded and field in ("fee","sellingFlat"): continue
+        if field=="target" and "markup" in current or field=="markup" and "target" in current: continue
         amount=Decimal(value)
         key=FIELD_NAMES[field][int(zh)]
         is_rate=field in {"fee","target","markup"}
@@ -185,21 +310,23 @@ def cost_calculation(q, zh, stamp, prior=None):
                         unit="%" if is_rate else None,currency=None if is_rate else currency)
         record["source"]="前一条消息中的假设" if zh else "Earlier user-supplied scenario"
         rows.append(record)
-    fee_only="cost" not in values
+    ceiling=bool(CEILING.search(q) and "sale" in values and "target" in rates)
+    fee_only="cost" not in values and not ceiling
     if fee_only and ("sale" not in values or "fee" not in rates or "fixed" in values or "target" in rates or "markup" in rates or contains(r"break[- ]?even|保本|盈亏平衡",q)):return None
     if contains(r"\b(?:refunds?|returns?|VAT|tax(?:es)?|rebates?|discounts?|coupon|shipping surcharge)\b|退货|优惠|折扣|增值税|含税",q): return None
     if contains(r"fee.{0,25}(?:included|embedded|already counted).{0,20}cost|cost.{0,24}includes?.{0,30}(?:fee|commission)|net of fees|成本(?:已)?包?含.{0,12}(?:佣金|手续费)",q):return None
-    fees_excluded=contains(r"\b(?:ignore|exclude|leave out)\s+(?:any |all |the )?(?:(?:channel|selling|platform|marketplace|sales)\s+)?(?:fees?|commissions?)\b|假设不计(?:平台费|销售费|佣金)",q)
-    if not fees_excluded and contains(r"\b(?:markup|margin)\b|毛利|加价",q) and contains(r"fee|commission|手续费|佣金",q) and "fee" not in rates and "extra" not in values and "sellingFlat" not in values:
+    if not fees_excluded and contains(r"\b(?:markup|margin|profit|contribution|break[- ]?even)\b|毛利|加价|利润|保本",q) and contains(r"fee|commission|手续费|佣金|平台费",q) and "fee" not in rates and "extra" not in values and "sellingFlat" not in values:
         return None
+    if BREAK_EVEN_VOLUME.search(q) and "fixed" not in values:return None
     # A fee on COGS or payouts is a different formula.
-    if contains(r"(?:fee|commission|%)(?:\s+(?:fee|commission))?\s*(?:of|on)\s*(?:the\s+)?(?:net|landed|purchase|cost|profit|margin)|按(?:成本|利润|净额)收取",q): return None
-    if "extra" in current and not contains(r"per[- ](?:item|unit|sale)|each|每件|每单|每(?:卖|售)一[件个把套]",q): return None
+    if contains(r"(?:fee|commission|%|percent)(?:\s+(?:fee|commission))?\s*(?:of|on)\s*(?:the\s+)?(?:net|landed|purchase|cost|profit|margin)|按(?:成本|利润|净额)收取",q): return None
+    if "extra" in current and not contains(r"per[- ](?:item|unit|sale|piece)|each|每件|每个|每单|每(?:卖|售)一[件个把套]",q): return None
     sets=[contains(r"^\s*(?:per set|/set\b|每套)",q[match.end():]) for match,_,_ in matches]
     if any(sets) and not all(sets):return None
     as_set=any(sets) or prior.get("unit")=="per set"
     if prior and as_set!=(prior.get("unit")=="per set"):return None
     if as_set and contains(r"\bper (?:piece|unit|item)\b|每件|每个",q):return None
+    if counts and (as_set or "fixed" in values or "cost" not in values or "sale" not in values):return None
     unit_name="per set" if as_set else "per unit"
     if "fixed" in values and ("sale" not in values or not contains(r"break[- ]?even|cover (?:my |the )?fixed|盈亏平衡|回本|保本",q)): return None
     if "fixed" in values and contains(r"break[- ]?even (?:selling )?price|what price|保本(?:售)?价",q): return None
@@ -209,7 +336,7 @@ def cost_calculation(q, zh, stamp, prior=None):
     flat=values.get("sellingFlat",Decimal(0))
     fee=rates.get("fee",Decimal(0))
     if fee>=1 or rates.get("target",0)>=1 or ("target" in rates and "markup" in rates): return None
-    basis=None if fee_only else cost+extra+flat
+    basis=None if cost is None else cost+extra+flat
     for field,(match,amount,_) in zip(current,matches):
         rows.append(supplied(FIELD_NAMES[field][int(zh)],fmt(amount),stamp,q[max(0,match.start()-42):match.end()],currency=currency))
     for field,rate in rates.items():
@@ -219,7 +346,8 @@ def cost_calculation(q, zh, stamp, prior=None):
     def add(label, value, formula, unit=unit_name):
         statements.append(f"{label}{'：' if zh else ': '}{formula} = {value}{'。' if zh else '.'}")
         rows.append({"label":label,"value":value,"conditions":formula,"checkedAt":stamp,"status":"calculated",
-                     "source":"用户给定数值" if zh else "User-supplied figures","unit":unit,"currency":currency if unit==unit_name else None})
+                     "source":"用户给定数值" if zh else "User-supplied figures","unit":unit,"currency":currency if unit in (unit_name,"order") else None})
+    summary=[]
     price=values.get("sale")
     if price is not None and price<=0:return None
     if price is not None and "fee" in rates:
@@ -237,25 +365,56 @@ def cost_calculation(q, zh, stamp, prior=None):
         elif contains(r"markup|加价率",q):
             statements.append("成本为零，加价率没有定义。" if zh else "Markup is undefined with zero cost.")
         contribution=price*(ONE-fee)-basis
+        unit_margin=percent(contribution/price*HUNDRED)
+        if counts:
+            for field,count in counts.items():
+                label=(("采购件数" if zh else "Units purchased") if field=="ordered" else ("销售件数" if zh else "Units sold"))
+                source=("沿用上次给定的数量" if zh else "Quantity retained from the previous scenario") if prior.get("counts",{}).get(field)==count else q
+                rows.append(supplied(label,count,stamp,source,unit="units"))
+            summary.append(order_summary(counts,price,cost,price*fee+extra+flat,fmt,add,zh))
+        elif "fixed" not in values and not CEILING.search(q):
+            summary.append((f"每{'套' if as_set else '件'}贡献为 {fmt(contribution)}，贡献利润率为 {unit_margin}。" if zh else
+                            f"At {fmt(price)} {unit_name}, your contribution is {fmt(contribution)} ({unit_margin}) after the stated costs."))
         if fee or extra or flat:
             add("已知变动成本后的单件贡献" if zh else "Contribution per unit after the stated variable charges",fmt(contribution),f"{fmt(price)} × (1 − {percent(fee*HUNDRED)}) − {fmt(basis)}")
             add("单件贡献利润率" if zh else "Contribution margin",percent(contribution/price*HUNDRED),f"{fmt(contribution)} ÷ {fmt(price)} × 100","%")
         if "fixed" in values:
-            if contribution<=0:
-                statements.append("单件贡献不为正，增加销量无法弥补正的固定成本。" if zh else "A nonpositive unit contribution cannot cover positive fixed costs through additional sales.")
+            if not values["fixed"]:
+                summary.append("固定成本为零，无需销售即可覆盖固定成本。" if zh else "There are no fixed costs to recover. Zero sales cover them.")
+            elif contribution<=0:
+                summary.append("单件贡献不为正，增加销量无法弥补正的固定成本。" if zh else "A nonpositive unit contribution cannot cover positive fixed costs through additional sales.")
             else:
                 count=(values["fixed"]/contribution).to_integral_value(rounding=ROUND_CEILING)
+                summary.append(f"按每件贡献 {fmt(contribution)} 计算，需卖出 {count:,} 件才能覆盖固定成本。" if zh else
+                               f"You need to sell {count:,} {'unit' if count==1 else 'units'} to cover fixed costs at {fmt(contribution)} contribution per unit.")
                 add("覆盖固定成本所需销量" if zh else "Whole units to cover fixed costs",f"{count}","⌈"+fmt(values["fixed"])+" ÷ "+fmt(contribution)+"⌉","units")
-    if contains(r"break[- ]?even|保本|盈亏平衡",q) and "fixed" not in values:
+    if contains(r"break[- ]?even|保本|盈亏平衡",q) and "fixed" not in values and basis is not None:
         floor_price=(basis/(ONE-fee)).quantize(Decimal(".01"),rounding=ROUND_CEILING)
+        summary.insert(0,f"按已给成本计算，保本售价为 {fmt(floor_price)}。" if zh else
+                       f"Your break-even price is {fmt(floor_price)} {unit_name} on the stated costs.")
         formula=f"⌈100 × {fmt(basis)} ÷ (1 − {percent(fee*HUNDRED)})⌉ ÷ 100"
         add("按已知变动成本计算的保本价，向上取至分" if zh else "Break-even price rounded up to cents",fmt(floor_price),formula)
     if "target" in rates:
         denominator=ONE-fee-rates["target"]
         if denominator<=0: return None
-        floor_price=(basis/denominator).quantize(Decimal(".01"),rounding=ROUND_CEILING)
-        formula=f"⌈100 × {fmt(basis)} ÷ (1 − {percent(fee*HUNDRED)} − {percent(rates['target']*HUNDRED)})⌉ ÷ 100"
-        add("达到目标利润率的每件售价，向上取至分" if zh else "Selling price for the target margin rounded up to cents",fmt(floor_price),formula)
+        goal=percent(rates["target"]*HUNDRED)
+        if ceiling:
+            limit=(price*denominator-extra-flat).quantize(Decimal(".01"),rounding=ROUND_FLOOR)
+            if limit<0:return None
+            formula=f"⌊100 × ({fmt(price)} × (1 − {percent(fee*HUNDRED)} − {goal}) − {fmt(extra+flat)})⌋ ÷ 100"
+            add("单位成本上限，向下取至分" if zh else "Maximum unit cost rounded down to cents",fmt(limit),formula)
+            summary.append(f"要达到 {goal} 的贡献利润率，单位成本最多为 {fmt(limit)}。" if zh else
+                           f"Keep the cost at or below {fmt(limit)} {unit_name} for a {goal} contribution margin.")
+        if basis is not None:
+            floor_price=(basis/denominator).quantize(Decimal(".01"),rounding=ROUND_CEILING)
+            formula=f"⌈100 × {fmt(basis)} ÷ (1 − {percent(fee*HUNDRED)} − {goal})⌉ ÷ 100"
+            add("达到目标利润率的每件售价，向上取至分" if zh else "Selling price for the target margin rounded up to cents",fmt(floor_price),formula)
+            if price is not None:
+                meets=price*denominator>=basis
+                summary.append((f"当前售价{'达到' if meets else '低于'} {goal} 的目标。最低售价为 {fmt(floor_price)}。" if zh else
+                                f"This {'meets' if meets else 'falls short of'} your {goal} target. The minimum cent price is {fmt(floor_price)}."))
+            elif not basis:
+                return None
         share=percent(denominator*HUNDRED)
         statements.append(f"扣除目标利润和给定费率后，售价的 {share} 用于覆盖成本。" if zh else
                           f"The stated cost can use {share} of the selling price ({denominator.normalize():f} × the price) after the target margin and selling fee.")
@@ -263,6 +422,7 @@ def cost_calculation(q, zh, stamp, prior=None):
         add("按目标加价率计算的售价" if zh else "Selling price at target markup",fmt(cost*(ONE+rates["markup"])),f"{fmt(cost)} × (1 + {percent(rates['markup']*HUNDRED)})")
     if not statements: return None
     if retained: statements.insert(0,("沿用之前给定的数值：" if zh else "Retained from your earlier scenario: ")+", ".join(retained)+("。" if zh else "."))
+    if summary: statements.insert(0,(" " if not zh else "").join(summary)+"\n")
     if "fee" in rates:
         statements.append("上述费率按实际售价计收。" if zh else "The percentage fee is applied to the selling price "+unit_name+".")
     elif fees_excluded:
@@ -270,6 +430,12 @@ def cost_calculation(q, zh, stamp, prior=None):
     statements.append("以上仅计入已给出的成本。请补充未计入的运费、履约费、退货损耗和固定开支，再判断净利润。" if zh else
                       "This uses the stated costs only. Account for any missing freight, fulfillment, returns and overhead before treating the result as net profit.")
     basis_record={"currency":currency,"unit":unit_name,"fields":{k:format(v,"f") for k,v in {**values,**rates}.items()}}
+    if counts:
+        basis_record["counts"]=counts
+        if "sold" not in counts: basis_record["awaiting"]="sold"
+    if fee_only and contains(r"\b(?:margin|markup|profit|contribution)\b|利润|毛利|加价率",q):
+        basis_record["awaiting"]="cost"
+        statements.append("每件的成本是多少？请注明币种。" if zh else "What is the unit cost, including the currency?")
     return "\n".join(statements),rows,basis_record
 
 
@@ -303,7 +469,26 @@ def named_pack_counts(q,amounts):
     return [(m,n) for m,n,_ in counts] if len(counts)==2 and counts[0][2]==counts[1][2] else []
 
 
+def single_fee(q):
+    """A single explicitly priced transaction, independent of any previous scenario."""
+    amounts=figures(q)
+    rates=PERCENTAGE.findall(q)
+    if len(amounts)!=1 or len(rates)!=1:
+        return None
+    text=PERCENTAGE.sub("@",MONEY.sub("#",q))
+    if not re.fullmatch(
+            r"(?:(?:what(?:'s| is)|how much is|calculate|work out|how much would) )?(?:(?:the|a|an) )?"
+            r"(?:@ (?:transaction |selling |processing |platform )?(?:fee|commission) (?:on|for|of) #"
+            r"|(?:transaction |selling |processing |platform )?(?:fee|commission) (?:on|for) # (?:at|of) @)"
+            r"(?: be)?[.!? ]*",text,re.I):
+        return None
+    return amounts[0][1],amounts[0][2],number(rates[0])/HUNDRED
+
+
 def checkout_fee(q,zh,stamp):
+    if single:=single_fee(q):
+        gross,ccy,rate=single
+        return checkout_result(gross,ccy,rate,Decimal(0),zh,stamp)
     amounts=figures(q)
     if len(amounts)!=2 or amounts[0][2]!=amounts[1][2] or contains(r"refund|returns?|discount|VAT|tax|coupon|退货|含税|优惠",q):
         return None
@@ -317,10 +502,14 @@ def checkout_fee(q,zh,stamp):
                    r")\s*%\s*(?:(?:of|on) (?:the )?(?:basket|cart|order(?: amount| total)?|transaction(?: amount| total)?|total)\s*)?(?:plus|\+|加)\s*$",between,re.I)
     if not rate or contains(r"^\s*(?:per (?:item|unit|piece)|每件|每个|/)\b",q[last.end():]) or len(re.findall(r"%",q))!=1:return None
     fee_rate=number(rate[1])/HUNDRED
+    return checkout_result(gross,ccy,fee_rate,flat,zh,stamp)
+
+
+def checkout_result(gross,ccy,fee_rate,flat,zh,stamp):
     if fee_rate>=1 or gross<=0:return None
     fee=(gross*fee_rate+flat).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
     payout=gross-fee
-    fee_formula=f"{money(gross,ccy)} × {percent(fee_rate*HUNDRED)} + {money(flat,ccy)}"
+    fee_formula=f"{money(gross,ccy)} × {percent(fee_rate*HUNDRED)}"+(f" + {money(flat,ccy)}" if flat else "")
     payout_formula=f"{money(gross,ccy)} − {money(fee,ccy)}"
     figures_out=[("每单费用" if zh else "Processing fee per order",fee,fee_formula),
                  ("扣除该费用后每单入账" if zh else "Payout per order after the stated fee",payout,payout_formula)]
@@ -694,6 +883,12 @@ def supplier_cash(q,zh,stamp):
     wanted=re.search(r"(?:\b(?:for|need|(?:want|plan) to (?:buy|order)|(?:only|cannot) take (?:more than )?)\s*"+QTY+
                      r"\s+([a-z][a-z\s-]{1,60}?)(?=[,.;]|$)|(?:打算买|想订|打算订|打算采购|只想订|采购|共)\s*"+QTY+r"\s*(?:把|个|件|只|套|支|台|枚))",preamble,re.I)
     desired=int((wanted[1] or wanted[3]).replace(",","")) if wanted else None
+    # "Compare A ... vs B ... for 100 units" is one request. Never transfer a
+    # quantity specific to B to A when either quote has its own tier or count.
+    if not desired and contains(r"^\s*(?:please )?compare\b|\b(?:which|compare) (?:quote|offer|supplier)",q):
+        shared=re.search(r"\bfor\s+"+QTY+r"\s+(?:units?|pieces?|items?)\s*[.?!]*$",q,re.I)
+        if shared and not contains(r"\b(?:MOQ|minimum|tier)\b|\d\s*(?:\+|units?\b|pieces?\b|items?\b)",q[:shared.start()]):
+            desired=int(shared[1].replace(",",""))
     noun=wanted[2].strip().split()[-1] if wanted and wanted[2] else ""
     if noun.lower().endswith("s") and not noun.lower().endswith("ss"):noun=noun[:-1]
     analyses=[read_offer(unicodedata.normalize("NFKC",quote),desired,noun) for _,quote in parts]
@@ -802,6 +997,9 @@ def supplier_cash(q,zh,stamp):
     elif offers[0]["terms"]!=offers[1]["terms"] or offers[0]["included"]!=offers[1]["included"]:
         lines.append("两份报价涵盖的交付范围不同，无法据此比较纯货款或落地成本。" if zh else
                      "The quoted delivery scopes differ. These subtotals cannot determine which supplier has lower goods-only or landed cost.")
+    elif any(charge_types) and charge_types[0]==charge_types[1] and not any(o["unclear"] for o in offers):
+        # A separate winner on the goods alone would contradict the combined subtotal.
+        pass
     elif totals[0]!=totals[1]:
         index=int(totals[1]<totals[0])
         diff=money(abs(totals[0]-totals[1]),cca)
@@ -816,8 +1014,17 @@ def supplier_cash(q,zh,stamp):
         elif inclusive[0]!=inclusive[1]:
             lower=int(inclusive[1]<inclusive[0])
             difference=money(abs(inclusive[0]-inclusive[1]),cca)
-            lines.append((f"计入两份报价均列出的费用后，{keys[lower]} 按其报价订量少占用 {difference}。" if zh else
+            lines.insert(0,(f"计入两份报价均列出的费用后，{keys[lower]} 按其报价订量少占用 {difference}。" if zh else
                          f"Including the charge types stated on both quotes, {keys[lower]} requires {difference} less at its quoted quantity."))
+        if offers[0]["qty"]==offers[1]["qty"]:
+            for label,total in zip(keys,inclusive):
+                qty=offers[0]["qty"]
+                amount=money(total/qty,cca)
+                line=f"{label} · {money(total,cca)} ÷ {qty:,} ≈ {amount}"
+                lines.append(line+(" 每件，含已列费用。" if zh else " per unit including the listed charges."))
+                rows.append({"label":label+(" · 单件小计" if zh else " · subtotal per unit"),"value":amount,
+                             "currency":cca,"unit":"per unit","status":"calculated","checkedAt":stamp,
+                             "source":offers[keys.index(label)]["text"],"conditions":line})
         else:lines.append("计入共同列明的费用，两份报价小计相同。" if zh else "The subtotals tie after the stated matching charges.")
     if offers[0]["qty"]!=offers[1]["qty"]:
         lines.append("订量不同，以上为各自订单的资金占用。比较同一采购量时，需核对对应单价档位。" if zh else
@@ -844,9 +1051,30 @@ def supplier_cash(q,zh,stamp):
     return "\n".join(lines),rows
 
 
+def interest_question(q):
+    """Recognize conceptual questions about proxies without inferring a sales count."""
+    return (not contains(r"\d",q)
+            and contains(r"\b(?:search(?:es| volume| interest| trends?)|(?:page )?views?|clicks?|impressions?|likes?)\b|热搜|搜索量|搜索热度|浏览量|点击量|点赞|曝光量",q)
+            and contains(r"\b(?:sales|units sold|purchases|orders|buyers|sold)\b|销量|实际卖出|售出|成交|订单|购买量",q)
+            and contains(r"\b(?:prove|predict|represent|translate into|mean|tell (?:me|us)|show|indicate|infer|estimate|equal|imply|convert into)\b|代表|说明|推算|预测|等于|证明|判断|反映",q))
+
+
 def explain_demand(q, zh, stamp):
+    if ratio:=conversion(q,zh,stamp,percent):return ratio
     daily=daily_sales(q,zh,stamp)
     if daily:return daily
+    if interest_question(q):
+        return (("不能单凭关注度推算某款商品的销量。同一个人可能多次搜索或浏览，比价后还可能购买别的型号。"
+                 "请核对同一渠道、地区和日期内该型号的已付款件数，扣除取消和退货。要算转化率，还要匹配同一批访客和买家。" if zh else
+                 "Interest alone cannot tell you how many units sold. A shopper can search or click several times, compare models, and buy a different one. "
+                 "Count paid units for the exact variant, channel, market and dates, then subtract cancellations and returns. "
+                 "For buyer conversion, match the buyers to the same group of visitors."),[])
+    if contains(r"\b(?:asking|list(?:ed)?|advertised|sticker) prices?\b|标价|挂牌价|要价",q) and not contains(r"\d",q):
+        return (("挂牌价说明卖家想收多少钱。付款成交才说明有人愿意按实际成交价购买。"
+                 "一笔成交只代表一位买家的决定。判断需求是否稳定，还要看同款商品在相同渠道和时段的多笔成交、折扣和退款。" if zh else
+                 "An asking price tells you what a seller hopes to get. A paid sale shows what a buyer was willing to spend. "
+                 "One sale is still just one decision. Look for repeated purchases of the same variant on the same channel, "
+                 "and check the amounts buyers actually paid after discounts and refunds."),[])
     text=("搜索表示兴趣，刊登数量表示供给，类目排名只表示相对位置。以实际成交件数、成交价和退货作为销量证据。"
           "对齐站点、地区、类目、型号和等长时间窗。观察多个周期，并检查促销、缺货和重复刊登。"
           "没有同一批访问或买家及归因窗口，不能用搜索量和成交量推算转化率。" if zh else
@@ -854,6 +1082,10 @@ def explain_demand(q, zh, stamp):
           "For realized demand, use completed sales with units, transaction price and returns. "
           "Match the marketplace, geography, category, variant and equal-length periods. Check promotions, stockouts and duplicate listings. "
           "A conversion rate needs purchases linked to the same visitors or sessions over a stated attribution window.")
+    if contains(r"\b(?:sample|sampled|nationwide|whole market|entire market|number of sellers)\b|抽样|样本|全国|全网|整个市场",q):
+        text=(("抽样结果只代表所查卖家、时间和商品。覆盖范围不明时，不能据此推算全市场销量。" if zh else
+               "The sample covers only the sellers, products and dates checked. Its size alone cannot establish total market sales. ")
+              +text)
     # Two explicit observations of the same named series support arithmetic within that series.
     metric=r"units sold|completed sales|sales volume|searches|search volume|active listings|销量|成交件数|搜索量|在售刊登数"
     change=re.search(rf"(?P<metric>{metric})\s*(?:(?:went|rose|grew|fell|dropped|increased|changed|moved|declined)\s+)?(?:from|从|由)\s*(?P<start>{NUMBER})\s*(?:to|到|至)\s*(?P<end>{NUMBER})",q,re.I)
@@ -956,7 +1188,9 @@ def evidence_gap(payload):
     if (contains(r"\b(?:views|page views|searches|new(?:ly posted)? listings|listings were posted|newly posted.{0,50}listings)\b|浏览量|搜索量|在售刊登|新刊登",q)
             and contains(r"\b(?:prove|conclude|bought|purchased|buyers? paid|real demand)\b|证明|推断|成交|购买",q)
             and not contains(r"\b(?:units sold (?:from|to)|completed sales (?:from|to))\b",q)):
-        metric="Views measure attention." if contains(r"\bviews\b",q) else "No. New listings count offers posted. To know how many were bought, check transactions."
+        metric=("Views measure attention." if contains(r"\bviews\b",q) else
+                "Searches measure interest. One person can search more than once." if contains(r"\bsearches\b",q) else
+                "No. New listings count offers posted. To know how many were bought, check transactions.")
         message=("该指标反映关注度或在售供给。核实购买量需要相同商品、市场和时段的已完成付款订单、成交件数及退款。" if zh else
                  metric+" Verify purchases with completed sales or paid orders for the same product, marketplace and dates, accounting for cancellations and returns.")
         if contains(r"\b(?:trial|pilot|first order)\b|试单|试卖",q):
@@ -1018,6 +1252,62 @@ COPY={
 }
 
 
+def sourcing_method(intent,q,zh):
+    """Answer method questions about offer evidence without suggesting a supplier has been checked."""
+    if intent=="margin" and contains(r"\b(?:healthy|good|reasonable|ideal) (?:profit |gross )?margin\b|利润率多少合适",q):
+        return (("如何设置利润率目标", "先按实际成交价扣除落地成本、履约费、佣金及预计退货损耗。"
+                 "按保守销量分摊固定费用，再看剩下的金额能否覆盖目标利润。", "用更低售价和更高退货率再测一次，确认能承受多大波动。") if zh else
+                ("Choosing a margin target",
+                 "A useful target depends on your costs and realistic sales volume. Start with the price buyers actually pay and subtract landed cost, fees, fulfillment and expected returns. "
+                 "Divide fixed costs plus your desired earnings by a conservative sales volume to find the contribution each sale needs.",
+                 "Check whether the plan still covers those costs if prices fall or returns increase."))
+    if intent=="supplier" and contains(r"\b(?:payee|deposit|bank account|wire|before paying|verify a supplier|beneficiary)\b|收款|付款前|订金|定金|汇款",q):
+        return (("核实供应商与收款人", "先核对合同、营业登记、发票和收款账户上的公司名称。用事先核实的联系方式确认收款人和任何变更。"
+                 "确认样品、验货条件及退款条款，再约定分阶段付款。", "若收款人不一致，先暂停付款，向签约公司独立核实。") if zh else
+                ("Supplier and payee checks",
+                 "Match the legal entity on the registration, contract and invoice to the bank beneficiary. Confirm account changes through a contact you already verified. "
+                 "Check a representative sample, inspection terms and refund terms before agreeing to payment milestones.",
+                 "If the payee differs, pause payment until the contracting company independently confirms the arrangement."))
+    if intent=="validation" and contains(r"\b(?:asking prices?|no paid orders?|no sales|only listings|listed prices?)\b|只有.{0,10}(?:标价|挂牌)|还没.{0,8}成交",q):
+        return (("没有成交记录时的试销", "挂牌价只能说明卖家要价。先用样品在目标渠道测试一个型号和一个价格，限定可承受的总支出。"
+                 "记录访问、付款订单、退款和实际履约成本。", "只有可重复的付费需求和正的单件贡献同时成立，再评估补货。") if zh else
+                ("Testing a price before stocking up",
+                 "Asking prices show what sellers request. Test one variant at one price with a sample and a capped pilot budget. "
+                 "Track qualified visits, paid orders, cancellations, refunds and the actual cost of fulfillment.",
+                 "Before reordering, check that paid demand repeats and contribution stays positive after fees and returns."))
+    if intent=="margin" and contains(
+            r"\b(?:price (?:gap|spread)|(?:gap|spread|difference) between .{0,50}(?:wholesale|supplier|retail|sourcing|asking) prices?|"
+            r"(?:wholesale|supplier) price.{0,35}retail price|retail price.{0,35}(?:wholesale|supplier) price)\b"
+            r"|价差|差价|价格差|批发价.{0,12}利润|进价.{0,10}利润",q):
+        return (("供货价与零售标价的差额", "两者相减只能得出标价差。先核对同款、同包装数量、优惠条件和币种。"
+                 "用实际成交收入扣除可售商品的落地成本、平台与支付费用、履约、广告和退货成本，得到单件贡献。"
+                 "计算净利润时还应扣除应分摊的固定费用和其他适用支出。", "只有挂牌价时，可做情景测算，不能确认实际利润。")
+                if zh else
+                ("Supplier and retail price gap",
+                 "The difference is a price gap. First match the model, pack, currency and promotion terms. "
+                 "To estimate contribution, start with the amount a buyer actually paid, then deduct landed cost per sellable unit, "
+                 "marketplace and payment fees, fulfillment, ads and return costs. Deduct allocated overhead and remaining applicable expenses to estimate net profit.",
+                 "With asking prices alone, treat the result as a scenario. A matched completed sale establishes what a buyer paid."))
+    if intent=="margin" and contains(
+            r"\b(?:highest|maximum|max|most)\b.{0,22}\b(?:cost|pay|spend)\b|成本上限|最多能支付|还能承担",q):
+        return (("单件落地成本上限", "如果平台按销售额抽成，用单件售价乘以（一减平台费率再减目标贡献率），"
+                 "然后扣除每单固定费、履约、广告和退货等单件变动支出。", "再减去尚未计入的运费和进口费用，得到采购单价上限。")
+                if zh else
+                ("Maximum landed cost per sellable unit",
+                 "When fees and the target contribution are percentages of the selling price, multiply that price by "
+                 "(1 − fee rate − target contribution rate). Subtract flat fees, fulfillment, ads and return costs per sale.",
+                 "For a purchase price ceiling, also subtract freight and import costs per sellable unit. Count each charge once."))
+    if intent=="supplier" and contains(r"\b(?:tiers?|price breaks?|minimum buy|minimum order|MOQ)\b|阶梯价|起订|最低订量",q):
+        return (("按起订量比较工厂报价", "只用达到起订量且符合订购数量的价格档。分别计算每家工厂的起订货款，再加上到同一地点尚未包含的费用。"
+                 "按实际可售件数折算单件落地成本，同时比较首单资金占用。", "先核对交付地点、币种、付款条件和报价有效期，再决定是否采购。")
+                if zh else
+                ("Compare factory minimums",
+                 "Use only a price tier the order qualifies for. At each factory’s MOQ, multiply the eligible price by its minimum quantity. "
+                 "Add the charges still payable to reach the same delivery point. Compare both the cash required and the landed cost per sellable unit.",
+                 "Check the variant, currency, payment schedule, freight coverage and quote expiry before deciding."))
+    return None
+
+
 def answer_for(intent,payload,previous=None):
     """Accept a router label, preserve quoted scope, and abstain on live/unsupported requests."""
     if not isinstance(intent,str) or intent not in LABELS or not isinstance(payload,dict) or payload.get("direction") not in {"CN_US","US_CN"}:
@@ -1050,6 +1340,7 @@ def answer_for(intent,payload,previous=None):
             next_step=(("请确认总支出是否包含运费、进口费用及处理不可售品的费用。" if zh else "Confirm whether the spend includes freight, import charges and handling of unsellable stock.") if rows else answer)
         elif math:
             answer,rows,basis=math
+            next_step=answer.splitlines()[-1]
         elif re.search(r"\d",q):
             # A partial arithmetic answer can look complete even when it parsed the wrong basis.
             return None
@@ -1060,6 +1351,8 @@ def answer_for(intent,payload,previous=None):
             answer=math+"\n\n"+answer
     elif intent=="demand":
         answer,rows=cancelled_orders(q,zh,stamp) or explain_demand(q,zh,stamp)
+        if rows and rows[0].get("unit")=="%":
+            next_step="请核对订单和访客是否来自同一渠道和时段。" if zh else "Check that the traffic and purchases share the same attribution window."
     elif intent=="supplier":
         comparison=supplier_cash(raw,zh,stamp)
         if comparison:
@@ -1071,6 +1364,9 @@ def answer_for(intent,payload,previous=None):
             scope=" / ".join(incoterms)
             answer=(f"{scope} 的报价覆盖不同的交付范围，需要指定地点和逐项费用后才能排序。" if zh else
                     f"The {scope} quotes cover different delivery obligations. Reconcile the named places and cost inclusions before ranking them.")+"\n\n"+answer
+    if (answer==COPY[intent][int(zh)][1] and not rows and not re.search(r"\d",q)
+            and (specific:=sourcing_method(intent,q,zh))):
+        title,answer,next_step=specific
     if isinstance(previous,dict) and previous.get("direction")==payload["direction"] and previous.get("kind")=="trade":
         name=previous.get("title")
         if isinstance(name,str) and len(name.strip())<=90 and name.strip() and contains(r"\b(?:this product|this item|this variant|this same model)\b|这款(?:产品|商品)|这个(?:产品|型号)",q):
@@ -1078,7 +1374,7 @@ def answer_for(intent,payload,previous=None):
     section={"title":"已给数值与计算" if zh else "Supplied figures and calculations","items":rows}
     final_answer=answer if answer.endswith(next_step) else answer+"\n\n"+next_step
     report=result(payload,title,final_answer,[section] if rows else [],stamp,next_step)
-    report.update(analystMethod=intent,blockedUrl=False)
+    report.update(analystMethod=intent,blockedUrl=False,suppressDiscovery=True)
     if basis: report["analystMarginBasis"]=basis
     if zh:
         report["decision"]["risk"]="缺少与实际订单匹配的证据，可能改变判断。"

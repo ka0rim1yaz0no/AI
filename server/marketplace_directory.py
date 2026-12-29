@@ -75,7 +75,7 @@ def access_mode(platform):
     if platform == "WooCommerce":
         from woo_products import stores
         return "Configured public Store API" if stores() else "Store API available with a configured merchant"
-    if platform == MIC:
+    if platform in (MIC, "Alibaba.com"):
         return "Supplier link discovery and authorized quotes"
     if platform == "Shopify":
         return "Eligible independent storefronts and authorized exports"
@@ -106,6 +106,10 @@ def operating_scope(platform, rows):
         operations.update(pagination="First three search results per configured store. Open one matching product detail.",
                           limits="Up to two stores per destination per lookup, two public GETs per store, six seconds per store.",
                           freshness="Exact product price observed at retrieval. Eligibility and stock checked on the detail record.")
+    elif platform == "Alibaba.com":
+        operations.update(pagination="Up to five public product or supplier links from the search index.",
+                          limits="Three bounded index searches. No automated requests for quotes.",
+                          freshness="Index check time only. Price, MOQ and shipping need a dated supplier record.")
     elif platform == MIC:
         operations.update(pagination="First page of public search results. Keep up to three candidate product links.",
                           limits="One discovery search. The official keyword and supplier directory links are always available.",
@@ -157,7 +161,7 @@ def select(product, direction, query="", budget=None):
     wholesale = bool(TOPIC.search(query))
     dropship = bool(DROPSHIP.search(query))
     china_source = direction == "CN_US"
-    sourcing = [MIC, "Alibaba.com", "1688 (阿里巴巴)"] if china_source else ["Thomasnet", "Faire", "Wholesale Central"]
+    sourcing = ["Alibaba.com", MIC, "1688 (阿里巴巴)"] if china_source else ["Thomasnet", "Faire", "Wholesale Central"]
     market = ["eBay", "Amazon"] if china_source else ["JD.com (京东)", "Taobao", "Tmall"]
     specific = next((names for rule,names in CATEGORY_MARKETS if re.search(rule, product,re.I)), []) if china_source else []
     if dropship:
@@ -165,7 +169,7 @@ def select(product, direction, query="", budget=None):
     elif wholesale:
         candidates = sourcing
     else:
-        candidates = [*specific, *market, *sourcing[:1], "WooCommerce"]
+        candidates = [*specific, *market, *sourcing[:2 if china_source else 1], "WooCommerce"]
     topic = "supplier" if wholesale or dropship else "selling-price"
     selected = []
     for name in dict.fromkeys([*explicit, *candidates]):
@@ -199,12 +203,12 @@ def supplier_listing(value):
     return safe
 
 
-def supplier_links(term, discover, *, refresh=False):
+def supplier_links(term, discover, *, refresh=False, until=None, finished_goods=False):
     """Retain only addresses returned by public search. Never retrieve seller data from MIC."""
     from sources import SourceError, now
     term = supplier_keyword(term)
     language = "zh-CN" if re.search(r"[\u3400-\u9fff]", term) else "en-US"
-    cache_key = (discover, term.casefold(), language)
+    cache_key = (discover, term.casefold(), language, finished_goods)
     with _LEAD_LOCK:
         hit = _LEAD_CACHE.get(cache_key)
         if hit and not refresh and time.monotonic() < hit[0]:
@@ -212,18 +216,20 @@ def supplier_links(term, discover, *, refresh=False):
     if not _LEAD_SLOTS.acquire(blocking=False):
         raise SourceError("Supplier link discovery is busy. The official supplier search remains available.")
     try:
-        urls = discover("site:made-in-china.com/product/ " + term, language, limit=12, accept=supplier_listing)
+        timing = {"until":until} if until is not None else {}
+        urls = discover("site:made-in-china.com/product/ " + term, language, limit=12, accept=supplier_listing, **timing)
     finally:
         _LEAD_SLOTS.release()
-    accepted = [safe for raw in urls if (safe := supplier_listing(raw))]
-    if WIPE_QUERY.search(term):
-        # Only a title naming the makeup-removal product is a usable lead.
-        accepted = [url for url in accepted if (slug := unquote(MIC_PRODUCT.fullmatch(urlsplit(url).path)[1]).replace('-', ' '))
-                    and (WIPE_QUERY.search(slug) or re.search(r"卸妆湿巾|\b(?:wipe|wipes|towelettes)\b.{0,35}\bmakeup removal\b", slug, re.I))]
+    from manufacturer_search import matches_finished_product
+    accepted = {}
+    for raw in urls:
+        if safe := supplier_listing(raw):
+            title = unquote(MIC_PRODUCT.fullmatch(urlsplit(safe).path)[1]).replace("-", " ")
+            if not finished_goods or matches_finished_product(term, title):
+                accepted[safe] = title[:250]
     checked = now()
     rows = [{"url":url, "status":"discovery-only", "platform":MIC, "discoveredAt":checked,
-             "title":unquote(MIC_PRODUCT.fullmatch(urlsplit(url).path)[1]).replace('-', ' ')[:145]}
-            for url in list(dict.fromkeys(accepted))[:3]]
+             "title":title} for url,title in list(accepted.items())[:5]]
     with _LEAD_LOCK:
         _LEAD_CACHE[cache_key] = (time.monotonic()+(600 if rows else 60), rows)
         _LEAD_CACHE.move_to_end(cache_key)

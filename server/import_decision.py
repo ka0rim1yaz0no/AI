@@ -14,7 +14,7 @@ from site_products import amount_key, boundary
 
 
 TRADE_FIELDS = {"quantity", "target", "budget"}
-PRICE_SCENARIO_FIELDS = TRADE_FIELDS | {"sellingPrice", "sellable", "allSold"}
+PRICE_SCENARIO_FIELDS = TRADE_FIELDS | {"sellingPrice", "sellable", "allSold", "sellingFee", "flatFee", "fulfillment"}
 MODELED_ROWS = ("Projected landed cash cost", "Projected order contribution")
 MONEY = re.compile(r"(USD|CNY) (-?\d+(?:,\d{3})*(?:\.\d+)?)\Z")
 
@@ -29,8 +29,23 @@ def scope_matches(row, product):
     shared = {key for key in identity if row.get(key)}
     if identity and not shared:
         return False
-    scope = shared | {key for key in ("packQuantity", "condition") if product.get(key) and row.get(key)}
+    scope = shared | {key for key in ("packQuantity", "condition", "color", "size", "capacity")
+                      if product.get(key) and row.get(key)}
     return all(str(row[key]).strip().casefold() == str(product[key]).strip().casefold() for key in scope)
+
+
+def usable_evidence(row, *, allow_comparison=False):
+    """A derived value cannot lift restrictions on its underlying records."""
+    quality=(row.get("quality") or {}).get("status")
+    return (quality not in {"unverified","expired","future","stale","directory","missing","conflicting","disputed"}
+            and row.get("status") not in {"unverified","missing","expired","conflicting"}
+            and not any(row.get(key) for key in ("conflict","disputed","priceConflict","previousVersion","alternativeBundle"))
+            and (allow_comparison or not (row.get("comparisonOnly") or row.get("comparableExample"))))
+
+
+def supported_figure(row, *, allow_comparison=False):
+    return usable_evidence(row,allow_comparison=allow_comparison) and all(
+        isinstance(item,dict) and usable_evidence(item) for item in row.get("calculationInputs") or [])
 
 
 def unique(rows):
@@ -87,8 +102,17 @@ def bound_acquisition(rows, figure, route, product, checked):
     key = figure.get("acquisitionRecordUrl"), figure.get("acquisitionRecordLocator")
     if not all(key):
         return None
-    return current_delivery((row for row in rows if (row.get("recordUrl"), row.get("recordLocator")) == key
-                             and row.get("currency") == figure.get("currency")), DELIVERED, route, product, checked)
+    acquisition=current_delivery((row for row in rows if (row.get("recordUrl"), row.get("recordLocator")) == key
+                                  and row.get("currency") == figure.get("currency")), DELIVERED, route, product, checked)
+    if not acquisition:
+        return None
+    # A benchmark may omit identifiers, but any identifiers present must agree.
+    for field in ("sku","mpn","gtin","packQuantity","size","color","capacity","condition"):
+        actual=figure.get(field)
+        expected=acquisition.get(field)
+        if actual and expected and str(actual).strip().casefold()!=str(expected).strip().casefold():
+            return None
+    return acquisition
 
 
 def resale_records(rows, market, channel, product, checked):
@@ -138,12 +162,24 @@ def user_price_headroom(cost, fields, goal, *, delivered):
             or percent is None or percent >= 100 or (target and target.get("currency") != "%")
             or ("sellable" in fields and amount_key(fields["sellable"].get("amount")) != 1)):
         return None
+    deductions=[]
+    for field,name in (("sellingFee","Selling fee"),("fulfillment","Fulfillment"),("flatFee","Flat selling fee")):
+        if field not in fields:continue
+        entry=fields[field]
+        value=amount_key(entry.get("amount"))
+        rate=field=="sellingFee"
+        if value is None or entry.get("currency")!=("%" if rate else currency) or rate and value>=100:
+            return None
+        deductions.append((name,value,rate))
     with localcontext() as context:
-        context.prec = max(context.prec, len(percent.as_tuple().digits) + len(price.as_tuple().digits) + 8)
-        room = (price * (1 - percent / 100) - known).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        context.prec = max(64, len(percent.as_tuple().digits) + len(price.as_tuple().digits) + 8)
+        stated=sum(price*value/100 if rate else value for _,value,rate in deductions)
+        room = (price * (1 - percent / 100) - known - stated).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
     label = "Remaining cost allowance at your target margin" if target else "Remaining cost allowance before break-even"
-    basis = "delivered purchase" if delivered else "goods"
+    freight_known = cost.get("priceRole")==BEFORE_DUTIES
+    basis = "delivered purchase" if delivered else "goods and freight" if freight_known else "goods"
     charges = ("selling fees, outbound fulfillment, local purchase tax, and other selling charges" if delivered else
+               "import duty, tax, clearance, selling fees, and fulfillment" if freight_known else
                "freight, import duty, tax, clearance, selling fees, and fulfillment")
     inputs = [*cost.get("calculationInputs", [evidence_input(cost)]),
               {"label": "Your expected sale price", "value": cash(currency, price), "currency": currency,
@@ -153,6 +189,14 @@ def user_price_headroom(cost, fields, goal, *, delivered):
                        "status": "user-provided", "recordLocator": "Scenario input · target margin"})
     result = cash(currency, room)
     cap = f"{cash(currency, price)} × (1 − {percent:f}%)" if target else cash(currency, price)
+    for name,value,rate in deductions:
+        display=f"{value:f}%" if rate else cash(currency,value)
+        inputs.append({"label":name,"value":display,"unit":"% of item revenue" if rate else "per unit sold",
+                       "status":"user-provided","recordLocator":"Scenario input · "+name.lower()})
+        cap+=f" − ({cash(currency,price)} × {display})" if rate else f" − {display}"
+    if deductions:
+        charges="any remaining costs after the stated selling charges, including applicable " + (
+            "local purchase tax" if delivered else "import charges" if freight_known else "freight and import charges")
     return {**evidence_input(cost), "label": label, "priceRole": "one-unit-remaining-cost-allowance", "status": "calculated",
             "amount": str(room), "value": result, "unit": currency + " per unit sold", "calculationInputs": inputs,
             "formula": f"{cap} − {cash(currency, known)} {basis} = {result}",
@@ -185,7 +229,7 @@ def build_import_decision(report):
                         "Review the flagged inputs in the product data and confirm the amount, unit, and applicable terms.")
 
     product = products[selected]
-    rows = [row for group in report.get("sections", []) for row in group.get("items", [])]
+    rows = [row for group in report.get("sections", []) for row in group.get("items", []) if supported_figure(row)]
     goal = state.get("goal")
     user_landed, user_net = modeled_user_order(report, rows, checked)
     if user_net and goal != "landed-cost":
@@ -203,7 +247,7 @@ def build_import_decision(report):
     if quantity != 1:
         return decision("pending", "The order-size costs are still unresolved.",
                         f"Confirm the supplier’s price tier and the delivery and entry charges for {quantity:f} units.")
-    if set(fields) - PRICE_SCENARIO_FIELDS:
+    if set(fields) - PRICE_SCENARIO_FIELDS or ("sellingPrice" not in fields and set(fields) & {"sellingFee","fulfillment","flatFee"}):
         return decision("pending", "The entered order terms leave cost or profit unresolved.",
                         "Reconcile the missing or conflicting charges for this exact one-unit order.")
     market = ROUTES[route][1]
@@ -211,10 +255,10 @@ def build_import_decision(report):
     before_duties = current_delivery(rows, BEFORE_DUTIES, route, product, checked)
     goods = before_duties or (unique(row for row in rows if is_exact_single_piece_goods(row, checked)
                                    and scope_matches(row, product)) if route == "CN_US" else None)
-    benchmark = next((row for row in rows if row.get("priceRole") == BENCHMARK_CEILING and row.get("conditional")
-                      and row.get("calculationInputs") and exact_amount(row, checked)), None)
-    resale_floor = next((row for row in rows if row.get("priceRole") == BENCHMARK_RESALE_FLOOR
-                         and row.get("calculationInputs") and exact_amount(row, checked) and scope_matches(row, product)), None)
+    benchmark = unique(row for row in rows if row.get("priceRole") == BENCHMARK_CEILING and row.get("conditional")
+                       and row.get("calculationInputs") and exact_amount(row, checked) and country_matches(row,market))
+    resale_floor = unique(row for row in rows if row.get("priceRole") == BENCHMARK_RESALE_FLOOR
+                          and row.get("calculationInputs") and exact_amount(row, checked) and scope_matches(row, product))
     sale = None
     if goal != "landed-cost" and not set(fields) - TRADE_FIELDS:
         net, spread, sale = resale_records(rows, market, state.get("channel"), product, checked)
@@ -224,11 +268,11 @@ def build_import_decision(report):
                             "Check that the purchase terms and selling costs still apply to your order.",
                             (checkpoint("resale", "Completed sale", "The comparison uses the matched condition, pack, and payment records."),),
                             [net])
-        scenario_net, scenario_landed = next(((row, acquisition) for row in rows
+        scenario_net = unique(row for row in rows
             if row.get("priceRole") == BENCHMARK_NET and row.get("conditional") and row.get("calculationInputs")
-            and exact_amount(row, checked) and (acquisition := bound_acquisition(rows, row, route, product, checked))),
-            (None, None))
+            and country_matches(row,market) and exact_amount(row, checked) and bound_acquisition(rows, row, route, product, checked))
         if scenario_net:
+            scenario_landed=bound_acquisition(rows, scenario_net, route, product, checked)
             asking = scenario_net.get("marketBasis") == "matching U.S. asking price"
             auction = scenario_net.get("marketBasis") == AUCTION_PRICE_BASIS
             channel_name = scenario_net.get("marketplaceName")
@@ -284,15 +328,20 @@ def build_import_decision(report):
         next_step = ("Verify duties, taxes, and clearance for the exact shipment." if before_duties else
                      "Get the seller’s delivery charge for one unit to your address and verify the import charges for that shipment.")
         status = "pending"
+        if before_duties:
+            headline = "Goods and freight are priced. Import charges still need verification."
+        room = user_price_headroom(goods, fields, goal, delivered=False)
+        if room:
+            figures.append(room)
+            if calculated_amount(room) < 0:
+                status = "over-cost-limit"
+                headline = ("Goods and freight exceed your scenario’s cost limit." if before_duties else
+                            "The goods price alone exceeds your scenario’s cost limit.")
+            else:
+                next_step = ("Check whether import charges and selling expenses fit the remaining allowance." if before_duties else
+                             "Check whether delivery, import charges, and selling expenses together fit the remaining allowance.")
         if not before_duties:
-            room = user_price_headroom(goods, fields, goal, delivered=False)
-            if room:
-                figures.append(room)
-                if calculated_amount(room) < 0:
-                    status, headline = "over-cost-limit", "The goods price alone exceeds your scenario’s cost limit."
-                else:
-                    next_step = "Check whether delivery, import charges, and selling expenses together fit the remaining allowance."
-            elif goal != "landed-cost":
+            if not room and goal != "landed-cost":
                 figures.extend(row for row in rows if row.get("label") == GOODS_TARGET_MINIMUM
                                and row.get("recordUrl") == goods["recordUrl"]
                                and row.get("recordLocator") == goods["recordLocator"]
