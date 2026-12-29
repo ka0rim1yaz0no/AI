@@ -1584,6 +1584,15 @@ def search_prices(query, *, refresh=False, supplier_only=False, direction="CN_US
             supplier["supplierOnly"]=True
         if online:
             supplier["lookupMode"]="automatic"
+        # A name-only search with no direct offer still needs the maker's
+        # delivery records. Start the existing bounded job while the other
+        # catalogs are running, so a slow index cannot consume its deadline.
+        early_catalog = None
+        index_enabled = bool(os.getenv("AISSISTLY_SEARXNG_URL","").strip())
+        if (market is not None and index_enabled and postal_code and not automatic
+                and not any(supplier.get(k) for k in ("listings","liveOptions","storefrontOffers"))):
+            early_catalog = POOL.submit(factory_alternatives, name, quantity=quantity or 1,
+                                        destination=destination, refresh=refresh)
         import factory_markets
         import china_stores
         if factories is not None and "shopify" in tasks:
@@ -1764,7 +1773,6 @@ def search_prices(query, *, refresh=False, supplier_only=False, direction="CN_US
                 us_customs.prepare_state_rule(output,scope,references)
             full_source = {**supplier, "listings":all_listings}
             supplier["chinaSourcing"] = classify(full_source, references, scope, quantity)
-            index_enabled = bool(os.getenv("AISSISTLY_SEARXNG_URL","").strip())
             more_market = market is not None and (found.get("items") or supplier.get("optionRecords") or index_enabled or competing)
             has_quote = any(row.get("total") for row in supplier["chinaSourcing"]["offers"])
             recheck_ids = (not supplier_only and index_enabled
@@ -1775,7 +1783,7 @@ def search_prices(query, *, refresh=False, supplier_only=False, direction="CN_US
                 # Only the interactive pass can expand into new factory searches.
                 extra = None
                 if more_market and not has_quote:
-                    extra = POOL.submit(factory_alternatives, name, quantity=quantity or 1,
+                    extra = early_catalog or POOL.submit(factory_alternatives, name, quantity=quantity or 1,
                                         destination=destination, refresh=refresh)
                 review_end=min(deadline+14,time.monotonic()+12) if competing else min(deadline+11,time.monotonic()+8.4)
                 expand_delivery(output,term,scope,quantity,all_listings,references,market,extra,

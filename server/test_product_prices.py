@@ -482,6 +482,34 @@ class ProductPrices(unittest.TestCase):
                 prices.search_prices("packing cubes",supplier_only=True)
             lookup.assert_not_called()
 
+    def test_empty_public_search_starts_one_catalog_before_collecting_sku_results(self):
+        import threading
+        started=threading.Event()
+        def manufacturer(*args,**options):
+            started.set()
+            return {"delivery":{"postalCode":"97201"},"searchesCompleted":3,"pagesAttempted":4}
+        def source(key,*args):
+            return {"name":prices.NAMES[key],"status":"no match","cached":False,"listings":[]}
+        def collect(*args,**options):
+            self.assertTrue(started.wait(2),"The factory search should overlap the public SKU search")
+            return []
+        self.enterContext(patch.dict(os.environ,AISSISTLY_SEARXNG_URL="https://index.example"))
+        self.enterContext(patch.object(prices,"source_result",side_effect=source))
+        extra=self.enterContext(patch.object(prices,"factory_alternatives",side_effect=manufacturer))
+        for field,empty in (("ali_reference_prices.start",[True]),("affiliate_export.option_directory",[]),
+                            ("china_stores.start",None),("china_stores.finish",{}),("us_customs.start",None),
+                            ("us_customs.finish",None),("ali_regular.compare",None),("free_sold.lookup_free_sales",{}),
+                            ("sale_evidence.sales_for_offers",{}),("alibaba_search.start",None),
+                            ("ali_reference_prices.remember_leads",None),("ali_route_policy.start",None),
+                            ("ali_reference_prices.more_sellers",{"options":[],"candidates":[],"summary":{}})):
+            self.enterContext(patch(field,return_value=empty))
+        with patch("ali_reference_prices.finish",side_effect=collect) as finish:
+            data=prices.search_prices("packing cubes",quantity=1,refresh=True)
+        extra.assert_called_once()
+        finish.assert_called_once()
+        self.assertEqual(data["supplier"]["deliverySearch"]["catalogPagesAttempted"],4)
+        self.assertFalse(data["supplier"]["deliverySearch"]["catalogInterrupted"])
+
     def test_scheduled_refresh_resolves_known_sku_without_new_market_or_factory_expansion(self):
         from test_ali_dispatch import DDP, ITEM, MAKER, NAME, PAGE, PRODUCT, STAMP, refs
         sku="12000000000000001"
