@@ -484,8 +484,13 @@ class ProductPrices(unittest.TestCase):
 
     def test_empty_public_search_starts_one_catalog_before_collecting_sku_results(self):
         import threading
+        primary_done=threading.Event()
         started=threading.Event()
+        def primary(*args,**options):
+            primary_done.set()
+            return {"status":"no matches","offers":[],"leads":[]}
         def manufacturer(*args,**options):
+            self.assertTrue(primary_done.is_set())
             started.set()
             return {"delivery":{"postalCode":"97201"},"searchesCompleted":3,"pagesAttempted":4}
         def source(key,*args):
@@ -495,6 +500,7 @@ class ProductPrices(unittest.TestCase):
             return []
         self.enterContext(patch.dict(os.environ,AISSISTLY_SEARXNG_URL="https://index.example"))
         self.enterContext(patch.object(prices,"source_result",side_effect=source))
+        self.enterContext(patch.object(manufacturer_search,"search_manufacturers",side_effect=primary))
         extra=self.enterContext(patch.object(prices,"factory_alternatives",side_effect=manufacturer))
         for field,empty in (("ali_reference_prices.start",[True]),("affiliate_export.option_directory",[]),
                             ("china_stores.start",None),("china_stores.finish",{}),("us_customs.start",None),

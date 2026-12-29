@@ -1584,15 +1584,6 @@ def search_prices(query, *, refresh=False, supplier_only=False, direction="CN_US
             supplier["supplierOnly"]=True
         if online:
             supplier["lookupMode"]="automatic"
-        # A name-only search with no direct offer still needs the maker's
-        # delivery records. Start the existing bounded job while the other
-        # catalogs are running, so a slow index cannot consume its deadline.
-        early_catalog = None
-        index_enabled = bool(os.getenv("AISSISTLY_SEARXNG_URL","").strip())
-        if (market is not None and index_enabled and postal_code and not automatic
-                and not any(supplier.get(k) for k in ("listings","liveOptions","storefrontOffers"))):
-            early_catalog = POOL.submit(factory_alternatives, name, quantity=quantity or 1,
-                                        destination=destination, refresh=refresh)
         import factory_markets
         import china_stores
         if factories is not None and "shopify" in tasks:
@@ -1669,6 +1660,15 @@ def search_prices(query, *, refresh=False, supplier_only=False, direction="CN_US
         if supplier.get("storefrontOffers"):
             supplier["storefrontOffers"] = [r for r in supplier["storefrontOffers"]
                 if checks.get(r["url"],{}).get("linkStatus") not in ("invalid","dead")]
+        # The primary manufacturer pass also uses the public search pool.
+        # Collect it first, then overlap the follow-up with SKU verification.
+        # Starting both at once can starve the independent seller queries.
+        early_catalog = None
+        index_enabled = bool(os.getenv("AISSISTLY_SEARXNG_URL","").strip())
+        if (market is not None and index_enabled and postal_code and not automatic
+                and not references and not any(supplier.get(k) for k in ("listings","liveOptions","storefrontOffers"))):
+            early_catalog = POOL.submit(factory_alternatives, name, quantity=quantity or 1,
+                                        destination=destination, refresh=refresh)
         competing=None
         if catalog_tasks:
             # Give linked item IDs time to resolve while the other sources are still running.

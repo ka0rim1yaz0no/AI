@@ -583,7 +583,8 @@ def search_alternatives(name, *, quantity=1, postal_code=None, refresh=False, se
     # in structured data, with neither term in the index. Keep one of the
     # four searches free of logistics keywords and read the original offer.
     if postal_code and safe_catalog_label(name) and os.getenv("AISSISTLY_SEARXNG_URL","").strip():
-        queries[1 if broaden else 2]=(family if broaden else name,"official store")
+        del queries[1 if broaden else 2]
+        queries.insert(0,(family if broaden else name,"official store"))
     tasks = [POOL.submit(indexed_factory_pages, phrase, cutoff, catalog_terms=suffix) for phrase,suffix in queries
              if time.monotonic() < cutoff]
     wait(tasks, timeout=max(0, cutoff-time.monotonic()))
