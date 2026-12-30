@@ -35,6 +35,8 @@
 .ali-minimum small {margin-top:.15rem;color:var(--mp-muted,var(--tl-muted,inherit))}
 .ali-minimum strong {display:block;font-size:1.45rem;font-variant-numeric:tabular-nums}
 .ali-minimum>a {justify-self:end;font-size:.8rem;font-weight:650}
+.ali-coupon {margin:.45rem 0 .3rem;padding-top:.35rem;border-top:1px solid color-mix(in srgb,currentColor 16%,transparent)}
+.ali-coupon summary {cursor:pointer;font-size:.8rem;font-weight:650;line-height:1.45;overflow-wrap:anywhere}
 .product-data .ali-minimum {margin:0 0 .8rem}
 @media(max-width:760px){
   .ali-minimum {grid-template-columns:minmax(0,1fr)}

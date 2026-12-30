@@ -102,7 +102,7 @@ def _nested_route(graph, product, offer, clock):
     region, _ = _field(chain,"shippingDestination")
     targets = list(graph.related(region))
     if (not isinstance(origin,dict) or len(values(region))!=1 or len(targets)!=1
-            or targets[0].keys()-meta-{"addressCountry","postalCode","postalCodeRange"}
+            or targets[0].keys()-meta-{"addressCountry","postalCode","postalCodeRange","postalCodePrefix"}
             or not 1<=len(_postal_ranges(graph,region))<=8):
         return ()
     if "postalCodeRange" in targets[0]:

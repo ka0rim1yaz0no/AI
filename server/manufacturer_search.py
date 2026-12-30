@@ -1,12 +1,14 @@
 """Find factory offers and wholesale leads without using marketplace snippets as prices."""
 
 from collections import Counter, OrderedDict
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor, wait
 from decimal import Decimal, InvalidOperation
 from itertools import zip_longest
 import os
 import http.client
 import re
+import sqlite3
 import threading
 import time
 from threading import BoundedSemaphore
@@ -530,6 +532,35 @@ def search_manufacturers(name, *, quantity=None, refresh=False, seconds=8, posta
     return _assemble(key, search, postal_code, pages, leads, result_rows(wholesale), single_delivery=at_minimum)
 
 
+def _catalog_history(name, fresh):
+    """Remember only public page locations, never offers, query text or buyer details."""
+    from ali_reference_prices import _IDENTITY_DB, _lead_key
+    from ali_seller_search import safe_catalog_label
+    from marketplace_directory import record_restriction
+    if not _IDENTITY_DB or not safe_catalog_label(name):
+        return []
+    def public(url):
+        return (isinstance(url,str) and len(url)<=512 and not any(c in url for c in ("?","#","@"))
+                and direct_product_url(url)==url and url and not record_restriction(url))
+    key=_lead_key("manufacturer pages "+name)
+    stamp=int(time.time())
+    try:
+        with closing(sqlite3.connect(_IDENTITY_DB,timeout=.12)) as db,db:
+            db.execute("""CREATE TABLE IF NOT EXISTS catalog_discovery (
+                product BLOB, url TEXT, seen INTEGER, PRIMARY KEY (product,url))""")
+            previous=db.execute("""SELECT url FROM catalog_discovery WHERE product=? AND seen>?
+                AND seen<=? ORDER BY seen DESC,rowid LIMIT 8""",(key,stamp-86400,stamp)).fetchall()
+            entries=[(key,url,stamp) for url in fresh[:8] if public(url)]
+            if entries:
+                db.executemany("INSERT OR REPLACE INTO catalog_discovery VALUES(?,?,?)",entries)
+                db.execute("""DELETE FROM catalog_discovery WHERE seen<=? OR rowid IN
+                    (SELECT rowid FROM catalog_discovery ORDER BY seen DESC,rowid DESC LIMIT -1 OFFSET 2048)""",
+                    (stamp-86400,))
+        return [url for url, in previous if public(url) and url not in fresh]
+    except (sqlite3.Error,OSError,ValueError,TypeError):
+        return []
+
+
 def search_alternatives(name, *, quantity=1, postal_code=None, refresh=False, seconds=8):
     """Look beyond the initial catalog results at the same product, order and destination.
 
@@ -619,11 +650,21 @@ def search_alternatives(name, *, quantity=1, postal_code=None, refresh=False, se
             else:
                 remaining.append(url)
         reads.extend(remaining)
-    checks = [POOL.submit(read_factory_page, name, url, deadline) for url in reads[:8]
-              if deadline-time.monotonic() > .1]
+    # Search engines may temporarily return fewer sellers, or no results at
+    # all. Reopen previously indexed pages in unused slots under the same
+    # deadline. Never redate a stored link just because it was read again.
+    saved=_catalog_history(name,reads) if tasks and time.monotonic()+.25<deadline else []
+    checks=[]
+    reopened=0
+    for url in [*reads,*(url for url in saved if url not in known)][:8]:
+        if deadline-time.monotonic()<=.1:
+            break
+        checks.append(POOL.submit(read_factory_page,name,url,deadline))
+        reopened += int(url in saved)
     wait(checks, timeout=max(0, deadline-time.monotonic()))
     pages = [result_rows(task, ((), ())) for task in checks]
-    progress = {"searchesAttempted":len(tasks), "searchesCompleted":len(results), "pagesAttempted":len(checks)}
+    progress = {"searchesAttempted":len(tasks), "searchesCompleted":len(results), "pagesAttempted":len(checks),
+                "priorPagesAttempted":reopened}
     visible=leads.values()
     if broaden:
         progress["familySearchTerm"]=family

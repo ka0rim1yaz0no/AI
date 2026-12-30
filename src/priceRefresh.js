@@ -95,6 +95,10 @@ export function nextPriceCheck(result,receivedAt=Date.now()) {
   const ends=[...retail,...(result.webOffers||[]).map(r=>Date.parse(r.checkedAt)+300000)]
     .filter(end=>end>receivedAt)
   for(const r of supplier.skuChecks||[]){
+    for(const at of [r.couponScenario?.startsAt,r.couponScenario?.expiresAt]){
+      const boundary=Date.parse(at)
+      if(boundary>receivedAt)ends.push(boundary)
+    }
     const end=Math.min(Date.parse(r.checkedAt)+hour,Date.parse(r.trackedAt)+7*24*hour,
       Date.parse(r.trackedUntil+'T00:00:00Z')+24*hour)
     if(end>receivedAt)ends.push(end)

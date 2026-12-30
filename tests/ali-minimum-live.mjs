@@ -71,6 +71,22 @@ try{
         assert.equal(selected.sourceMethod,'ChartBuy')
         await expect(table).toContainText(selected.variant)
         await expect(table).toContainText('checkout total unconfirmed')
+        const promo=selected.couponScenario
+        if(promo&&Date.parse(promo.expiresAt)>Date.now()){
+          const details=table.locator('.ali-coupon')
+          await expect(details).toBeVisible()
+          const future=Date.parse(promo.startsAt)>Date.now()
+          await expect(details.locator('summary')).toContainText(future?'Upcoming US coupon':'US coupon to check')
+          await details.locator('summary').click()
+          await expect(details).toContainText(promo.code)
+          await expect(details).toContainText(usd.format(promo.itemPrice))
+          assert.equal(promo.sku,selected.sku)
+          assert.equal(Math.round(selected.price*100),Math.round(promo.itemPrice*100)+Math.round(promo.discount*100))
+          await expect(table.locator('strong')).toHaveText(usd.format(selected.price))
+          console.log(JSON.stringify({phase,coupon:promo.code,starts:promo.startsAt,ends:promo.expiresAt,future,
+            regular:selected.price,conditional:promo.itemPrice}))
+          await lead.screenshot({path:'test-results/coupon-'+i+'-'+phase+'.png'})
+        }
         if(quote?.sku===selected.sku&&quote?.withDuty!=null){
           await expect(table).toContainText(usd.format(quote.withDuty))
           await expect(table).toContainText(usd.format(quote.beforeSeparateDuty))
@@ -110,6 +126,10 @@ try{
           const summary=wholesale.locator('.seller-checks summary')
           await expect(summary).toBeVisible()
           await summary.click()
+          if(scan.catalogSearchesAttempted>0){
+            await expect(wholesale.locator('[data-catalog-coverage]')).toContainText(
+              scan.catalogSearches+' of '+scan.catalogSearchesAttempted+' searches completed')
+          }
           const leads=scan.sellerLeads||[]
           if(leads.length){
             const matches=wholesale.locator('.wholesale-leads a')
@@ -139,9 +159,12 @@ try{
       await page.getByLabel('Product or question',{exact:true}).fill(name)
       const ready=watch()
       await page.getByRole('button',{name:'Analyze',exact:true}).click()
-      await check(await ready,'open')
+      const prices=await ready
+      // The research job replaces the provisional price row with the saved
+      // report. Capture that final table even when prices arrived first.
+      await expect(page.getByLabel('Follow-up question',{exact:true})).toBeVisible({timeout:95000})
+      await check(prices,'open')
       if(i===0&&process.env.CHECK_RELOAD==='1'){
-        await expect(page.getByLabel('Follow-up question',{exact:true})).toBeVisible({timeout:95000})
         const next=watch()
         await page.reload()
         await check(await next,'reloaded')

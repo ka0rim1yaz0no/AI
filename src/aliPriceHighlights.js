@@ -192,6 +192,23 @@ export function selectedAliPrice(prices,url){
 
 // A country-level observation is never a delivered quote. Only show the
 // conditional customs calculation attached to this exact price and SKU.
+// This is a dated shopping lead only. Never substitute it for an observed
+// price or treat promotional eligibility as part of a delivered quote.
+export function trackedCoupon(row,quantity=1,now=Date.now()){
+  const c=row?.couponScenario
+  if(!c||quantity!==1||!row.variant||!row.trackedRegular||!row.comparisonOnly||row.sourceMethod!=='ChartBuy'||
+    !current(row.checkedAt,now,3600000)||row.conflict||row.newShopper||row.conditionalPrice||
+    c.sku!==row.sku||c.listingId!==row.listingId||row.currency!=='USD'||c.currency!=='USD'||c.country!=='US'||
+    !/^https:\/\/www\.chartbuy\.com\/products\/[a-z0-9-]+$/.test(row.referenceUrl)||
+    !row.referenceUrl.endsWith('-'+row.listingId+'-'+row.sku)||!/^[A-Z0-9_-]{3,28}$/.test(c.code)||
+    ![row.price,c.minimum,c.discount,c.itemPrice].every(n=>Number.isFinite(n)&&n>0&&n===cents(n)/100)||
+    c.minimum>row.price||cents(row.price)-cents(c.discount)!==cents(c.itemPrice))return
+  const start=Date.parse(c.startsAt),end=Date.parse(c.expiresAt)
+  const validUntil=Date.parse(row.trackedUntil+'T23:59:59Z')
+  if(!(start<end&&end>now&&start<=now+14*86400000&&start<=validUntil&&now<=validUntil))return
+  return {...c,upcoming:start>now}
+}
+
 export function trackedCharges(row,customs,postal,now=Date.now()){
   const shipping=row?.shippingCountry==='US'&&amount(row.countryShipping)?row.countryShipping:null
   const q=customs?.tracked

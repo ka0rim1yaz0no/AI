@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -78,6 +79,31 @@ class ExactChart(unittest.TestCase):
             row, = self.lookup(refresh=True)
             self.assertTrue(row["trackedRegular"])
             self.assertNotIn("countryShipping",row)
+
+    def test_coupon_schedule_is_optional_and_cannot_change_regular_sku_price(self):
+        promo=dict(code="SAVE3",countries="US",minSpendUsd="20.00",discountUsd="3.00",
+                   startsAt="$D2026-04-25T05:00:00Z",expiresAt="$D2026-04-27T05:00:00Z",isActive=True)
+        def page(extra=None,**changes):
+            record=dict(marketplace="aliexpress",productId="1005001234567890",skuId=ANCHOR["sku"],
+                        isOutOfStock=False,currentPriceUsd=24.95,bestPromo={**promo,**changes})
+            record.update(extra or {})
+            script=json.dumps([1,"42:"+json.dumps(["$","$L39",None,record])+"\n"],separators=(",",":"))
+            return tracked()+'<div>Final Est. Price: $21.95 ( with code SAVE3 )</div><script>self.__next_f.push('+script+')</script>'
+        self.pages[ITEM]=page()
+        row,=self.lookup()
+        self.assertEqual(row["price"],24.95)
+        self.assertEqual(row["couponScenario"]["itemPrice"],21.95)
+        self.assertEqual(row["couponScenario"]["startsAt"],"2026-04-25T05:00:00+00:00")
+        self.assertNotIn("total",row)
+        for bad in (page({"skuId":"12000000000000002"}),page({"currentPriceUsd":24.99}),
+                    page({"storeCoupon":{"discountUsd":"1.00"}}),page(isActive=False),page(code="OTHER"),
+                    page(countries="CA"),page(discountUsd="2.00"),page(minSpendUsd="25.00"),
+                    page(startsAt="yesterday"),page(expiresAt="$D2026-04-20T04:00:00Z"),
+                    page(startsAt="$D2026-04-29T00:00:00Z"),page()+page()):
+            self.pages[ITEM]=bad
+            rows=self.lookup(refresh=True)
+            self.assertFalse(any(r.get("couponScenario") for r in rows))
+            self.assertTrue(all(r["price"]==24.95 for r in rows))
 
     def test_expanded_navigation_and_independent_seller_badge(self):
         nav='<div>$1.00</div><div>Navigation · Tariff Calculator</div>'+''.join(

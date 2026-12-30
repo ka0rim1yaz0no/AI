@@ -83,7 +83,7 @@ export function alternativeServices(result,prices,now=Date.now()){
 // Keep separate order bases even on restored reports, where a supplier's
 // price may have expired since the report was saved.
 export function wholesaleGroups(result,now=Date.now()){
-  const {quantity}=order(result)
+  const {quantity,postalCode}=order(result)
   const groups={order:[],bulk:[],reference:[],unavailable:[]}
   for(const r of result.alibaba?.offers||[]){
     if(!r)continue
@@ -93,6 +93,8 @@ export function wholesaleGroups(result,now=Date.now()){
       (r.scope==='range'||(Number.isFinite(r.unitPrice)&&r.unitPrice>0&&amount(r.goodsTotal)&&r.goodsTotal>0&&
         new Decimal(r.unitPrice).times(r.quantity).toDecimalPlaces(2,Decimal.ROUND_HALF_UP).eq(r.goodsTotal))) &&
       (r.scope!=='delivered'||complete(r,now)) &&
+      (r.checkoutVerified!==true||r.scope==='delivered'&&r.postalCode===postalCode&&
+        result.alibaba.postalCode===postalCode&&(result.alibaba.quantity??1)===quantity&&r.quantity===quantity) &&
       requested(result,r.variant?r:{...r,variant:r.title})
     if(r.available===false||r.inStock===false||r.stock===0)groups.unavailable.push(r)
     else if(!eligible)groups.reference.push(r)
@@ -106,8 +108,27 @@ export function wholesaleGroups(result,now=Date.now()){
   return groups
 }
 
-export const verifiedCheckout=r=>r?.checkoutVerified===true||(r?.kind==='checkout'&&r?.scope!=='delivered')
 const alibabaId=url=>typeof url==='string'&&url.match(/^https:\/\/(?:www\.)?alibaba\.com\/product-(?:detail|introduction)\/[\w.~-]*_(\d{6,22})\.html\/?$/)?.[1]
+
+// Restored reports may outlive the receipt even when the listing is still
+// current. Require the exact record emitted by alibaba_prices._checkout.
+function receiptMatches(r,now){
+  const [proof]=Array.isArray(r.deliveryEvidence)?r.deliveryEvidence:[]
+  const item=alibabaId(r.url)
+  const prefix='Alibaba.com checkout · SKU '+r.sku+' · '
+  return !!proof && r.deliveryEvidence.length===1 && !!item && item===String(r.listingId) &&
+    alibabaId(proof.url)===item && typeof r.sku==='string' && /^\d+$/.test(r.sku) &&
+    typeof proof.locator==='string' && proof.locator.startsWith(prefix) && !!proof.locator.slice(prefix.length).trim() &&
+    typeof r.postalCode==='string' && /^\d{5}$/.test(r.postalCode) && r.shippingPostalCode===r.postalCode &&
+    proof.checkedAt===r.checkedAt && Date.parse(r.checkedAt)<=now && current(proof,now,LIFETIME/60000) &&
+    current(r,now,LIFETIME/60000) && Date.parse(r.expiresAt)>now && !r.shippingIncluded && !r.taxIncluded &&
+    typeof r.dutyIncluded==='boolean' && amount(r.duty) && !(r.tariffFlag&&r.duty>0)
+}
+
+export function verifiedCheckout(r,now=Date.now()){
+  if(r?.scope==='delivered')return r.checkoutVerified===true && complete(r,now)
+  return r?.kind==='checkout' && current(r,now,LIFETIME/60000)
+}
 
 // Compare commercial identifiers, never marketplace-local SKU numbers or
 // the query itself. A common spec such as USB3 or IP67 is not a model.
@@ -172,6 +193,7 @@ function makerBundle(r,now){
 
 function complete(r,now){
   if(r.scope!=='delivered'||!text(r.variant)||r.conflictingFreight!=null||!amount(r.total))return false
+  if(r.checkoutVerified===true&&!receiptMatches(r,now))return false
   if(r.shippingIncluded){
     // Bundled charges are covered by the stated total. Do not infer
     // zero-priced individual services or re-add the goods subtotal.
@@ -209,7 +231,7 @@ function paidOrder(options,quotes,scope,now){
     (r.kind==='checkout'?!!r.sku&&current(r,now,LIFETIME/60000):reconciles(r,scope,now)))
   const b=quotes.find(r=>{
     if(!eligible(r)||r.shippingPostalCode!==scope.postalCode||!Array.isArray(r.deliveryEvidence))return false
-    const checkout=verifiedCheckout(r)
+    const checkout=verifiedCheckout(r,now)
     const required=checkout?1:r.shippingIncluded?4:3
     return (!checkout||!!r.sku)&&r.deliveryEvidence.length===required&&
       r.deliveryEvidence.every(e=>text(e?.locator)&&/^https:\/\//i.test(e.url)&&
@@ -263,7 +285,8 @@ export function wholesaleComparison(result,aliPrices,now=Date.now()){
   options.sort((a,b)=>a.total-b.total)
   const quotes=alibabaRows(result,scope,now).filter(r=>complete(r,now)).sort((a,b)=>a.total-b.total)
   const source=selection(result)
-  const checkout=paired(options.filter(verifiedCheckout),quotes.filter(verifiedCheckout),source)
+  const checked=r=>verifiedCheckout(r,now)
+  const checkout=paired(options.filter(checked),quotes.filter(checked),source)
   const count=rows=>new Set(rows.map(r=>text(r.seller).replace(/[^\p{L}\p{N}]+/gu,''))).size
   const verifiedStores={ali:count(options),alibaba:count(quotes)}
   const dutyPaid=paidOrder(options,quotes,scope,now)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {aliPriceHighlights,sameVariantOffers,routeAgreement,selectedAliPrice,trackedCharges,listingComparison} from '../src/aliPriceHighlights.js'
+import {aliPriceHighlights,sameVariantOffers,routeAgreement,selectedAliPrice,trackedCharges,trackedCoupon,listingComparison} from '../src/aliPriceHighlights.js'
 import {nextPriceCheck} from '../src/priceRefresh.js'
 import {wholesaleComparison} from '../src/wholesaleComparison.js'
 import {dutyDetails,offerCsv} from '../src/aliOfferExport.js'
@@ -596,6 +596,26 @@ const tracked={...ad(1,19),store:'Shop 1',sourceMethod:'ChartBuy',trackedRegular
   variant:'Navy 35L',referenceUrl:'https://www.chartbuy.com/products/bag-1005001234567890-12000011122233344'}
 const keyless={chinaSourcing:scope,variantQuery:'Navy 35L backpack',skuChecks:[tracked],
   marketListings:[ad(1,9),ad(2,8)]}
+
+test('scheduled savings stay separate from price, delivery and verified seller rankings',()=>{
+  const couponScenario={sku:tracked.sku,listingId:tracked.listingId,country:'US',currency:'USD',code:'A3OFF',
+    minimum:15,discount:3,itemPrice:16,startsAt:stamp(8),expiresAt:stamp(20)}
+  const record={...tracked,couponScenario}
+  const supplier={...keyless,skuChecks:[record]}
+  assert.equal(trackedCoupon(record,1,now).upcoming,true)
+  assert.equal(nextPriceCheck({supplier},now),Date.parse(stamp(8)))
+  assert.equal(trackedCoupon(record,1,Date.parse(stamp(9))).upcoming,false)
+  assert.equal(nextPriceCheck({supplier},Date.parse(stamp(9))),Date.parse(stamp(20)))
+  assert.equal(trackedCoupon(record,1,Date.parse(stamp(20))),undefined)
+  assert.equal(trackedCoupon(record,2,now),undefined)
+  for(const invalid of [{sku:'000'},{listingId:'000'},{country:'GB'},{code:'invalid text'},{minimum:24},
+      {itemPrice:15},{discount:4},{expiresAt:stamp(7)},{startsAt:'invalid'}]){
+    assert.equal(trackedCoupon({...record,couponScenario:{...couponScenario,...invalid}},1,now),undefined)
+  }
+  const prices=highlights(supplier)
+  assert.equal(selectedAliPrice(prices).primary.price,19)
+  assert.equal(prices.delivery,undefined)
+})
 
 test('an exact public SKU beats an unbound ad, with country charges kept out of checkout',()=>{
   const record={...tracked,shippingCountry:'US',countryShipping:0}

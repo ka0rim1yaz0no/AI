@@ -7,8 +7,10 @@ seller location, duty and sales evidence.
 """
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
+import json
 import math
 import os
 import re
@@ -198,6 +200,64 @@ def _tracked_terms(product, page, row):
     return fields
 
 
+def _coupon_scenario(body,page,row):
+    """Cross-check a visible US coupon with its SKU's published schedule.
+
+    The tracker can say 'Applied' before the event starts. Never update the
+    base price or compute freight, duties or profit from this conditional lead.
+    """
+    visible=[m for text in _offer_header(page) if (m:=re.fullmatch(
+        r"Final Est\. Price:\s*\$(\d{1,8}\.\d{2})\s*\(\s*with code ([A-Z0-9_-]{3,28})\s*\)",text))]
+    if len(visible)!=1:
+        return
+    price,code=visible[0].groups()
+    # Decode data only. Do not execute any script or follow an affiliate URL.
+    options=[]
+    for script in re.finditer(r'<script\b[^>]*>\s*self\.__next_f\.push\((\[1,.*?\])\)\s*;?\s*</script>',
+                              body, re.S):
+        data=script[1]
+        if len(data)>160000 or 'bestPromo' not in data:
+            continue
+        try:
+            block=json.loads(data)[1]
+            if not isinstance(block,str):
+                continue
+            record=json.loads(block.partition(":")[2])
+            if not isinstance(record,list) or len(record)!=4 or not isinstance(record[3],dict):
+                continue
+            fields=record[3]
+        except (ValueError,RecursionError,IndexError):
+            continue
+        if (fields.get("marketplace")=="aliexpress" and fields.get("productId")==row["listingId"]
+                and fields.get("skuId")==row["sku"]):
+            options.append(fields)
+    if len(options)!=1:
+        return
+    fields=options[0]
+    promo=fields.get("bestPromo")
+    if (fields.get("currentPriceUsd")!=row["price"] or fields.get("isOutOfStock") is not False
+            or fields.get("storeCoupon") or fields.get("activeReplacement")
+            or not isinstance(promo,dict) or promo.get("code")!=code or promo.get("countries")!="US"
+            or promo.get("isActive") is not True or RESTRICTED_PRICE.search(str(promo.get("campaignName","")))
+            or any(not re.fullmatch(r"\d{1,8}\.\d{2}",str(promo.get(k))) for k in ("minSpendUsd","discountUsd"))):
+        return
+    minimum,discount=Decimal(str(promo["minSpendUsd"])),Decimal(str(promo["discountUsd"]))
+    base=Decimal(str(row["price"]))
+    if not (0<minimum<=base and 0<discount<base and base-discount==Decimal(price)):
+        return
+    try:
+        start,end,checked=(datetime.fromisoformat(t.replace("Z","+00:00")) for t in (
+            promo["startsAt"].removeprefix("$D"),promo["expiresAt"].removeprefix("$D"),row["checkedAt"]))
+        if (not all(d.tzinfo for d in (start,end,checked)) or start>=end or end<=checked or
+                start>checked+timedelta(days=14) or start.date()>date.fromisoformat(row["_tracked"]["trackedUntil"])):
+            return
+    except (KeyError,AttributeError,ValueError,TypeError,OverflowError):
+        return
+    return {"sku":row["sku"],"listingId":row["listingId"],"code":code,"minimum":float(minimum),
+            "discount":float(discount),"itemPrice":float(price),"startsAt":start.isoformat(),
+            "expiresAt":end.isoformat(),"country":"US","currency":"USD"}
+
+
 def _selected_option(product, page):
     """Explicit selected option for this SKU, never an inferred model from the title.
 
@@ -279,6 +339,8 @@ def _product(path, body, page, checked):
     if terms := _tracked_terms(product,page,row):
         terms["_option"] = _selected_option(product, page)
         row["_tracked"] = terms
+        if scenario:=_coupon_scenario(body,page,row):
+            terms["couponScenario"]=scenario
     return row
 
 

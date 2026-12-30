@@ -3,7 +3,7 @@ import test from 'node:test'
 import {aliPriceHighlights,routeAgreement} from '../src/aliPriceHighlights.js'
 import {checkoutTargets} from '../src/checkoutTargets.js'
 import {rememberCheckout,forgetCheckout} from '../src/checkoutMemory.js'
-import {alternativeServices,wholesaleComparison,wholesaleEstimates,wholesaleGroups} from '../src/wholesaleComparison.js'
+import {alternativeServices,verifiedCheckout,wholesaleComparison,wholesaleEstimates,wholesaleGroups} from '../src/wholesaleComparison.js'
 
 const now=Date.parse('2026-12-10T12:00:00Z')
 const stamp=minutes=>new Date(now+minutes*60000).toISOString()
@@ -47,8 +47,8 @@ const offer={...product,postalCode:'97201',quantity:1,available:true,shipsFrom:'
   unit:'piece',packQuantity:1,moq:1,unitPrice:14,goodsTotal:14,shipping:4,tax:0,dutyIncluded:true,
   total:18,scope:'delivered'}
 const result={supplier,alibaba:{...scope,offers:[offer]}}
-const receipt={...offer,sku:'647512',shippingPostalCode:'97201',checkoutVerified:true,
-  deliveryEvidence:[{url:offer.url,locator:'Checkout · SKU 647512',checkedAt:stamp(-1)}]}
+const receipt={...offer,sku:'647512',shippingPostalCode:'97201',checkoutVerified:true,duty:0,expiresAt:stamp(14),
+  deliveryEvidence:[{url:offer.url,locator:'Alibaba.com checkout · SKU 647512 · Parcel',checkedAt:stamp(-1)}]}
 test('lowest duty-paid order survives a lower separate-duty invoice or a cheaper indication',()=>{
   const separate={...offer,shipping:1,dutyIncluded:false,duty:1,total:16}
   const paid={...prices.delivery,dutyIncluded:true}
@@ -237,16 +237,52 @@ test('keeps the lowest verified total for each platform alongside any comparable
 })
 
 test('a checkout winner requires checkouts on both sides, separate from published delivery',()=>{
-  const checked={...offer,checkoutVerified:true,shipping:10,total:24}
-  const receipt={...prices.delivery,kind:'checkout'}
-  const both=wholesaleComparison({...result,alibaba:{...scope,offers:[checked,offer]}},{delivery:receipt},now)
+  const checked={...receipt,shipping:10,total:24}
+  const aliCheckout={...prices.delivery,kind:'checkout'}
+  const both=wholesaleComparison({...result,alibaba:{...scope,offers:[checked,offer]}},{delivery:aliCheckout},now)
   assert.equal(both.checkout.winner,'AliExpress')
   assert.equal(both.checkout.savings,2)
   assert.equal(both.checkout.alibaba.total,24)
   assert.equal(both.lowest.alibaba.total,18)
   assert.equal(compare({checkoutVerified:true}).checkout.winner,null)
   assert.equal(compare({},{kind:'checkout'}).checkout.winner,null)
-  assert.equal(compare({checkoutVerified:true},{kind:'checkout',checkedAt:stamp(-16)}).checkout.winner,null)
+  assert.equal(compare(receipt,{kind:'checkout',checkedAt:stamp(-16)}).checkout.winner,null)
+})
+
+test('restored Alibaba checkouts require fresh evidence for the same SKU, listing and destination in every ranking',()=>{
+  const [ev]=receipt.deliveryEvidence
+  const view=row=>({...result,alibaba:{...scope,offers:[row]}})
+  const ali={delivery:{...prices.delivery,kind:'checkout'}}
+  const record=diff=>({deliveryEvidence:[{...ev,...diff}]})
+  const valid=wholesaleComparison(view(receipt),ali,now)
+  assert.equal(valid.checkout.winner,'Alibaba.com')
+  assert.equal(valid.verifiedStores.alibaba,1)
+  assert.equal(valid.dutyPaid.offer,receipt)
+  assert.equal(verifiedCheckout(receipt,now),true)
+  for(const change of [{deliveryEvidence:undefined},{deliveryEvidence:[ev,ev]},{deliveryEvidence:[null]},
+      {sku:null},{sku:'64751'},{shippingPostalCode:undefined},{shippingPostalCode:'97202'},
+      {duty:undefined},{dutyIncluded:undefined},{total:8},{tariffFlag:true,dutyIncluded:false,duty:1,total:19},
+      {checkedAt:stamp(-15),expiresAt:stamp(59),...record({checkedAt:stamp(-15)})},
+      {checkedAt:stamp(0.5),...record({checkedAt:stamp(0.5)})},
+      record({checkedAt:stamp(-16)}),record({checkedAt:stamp(-2)}),record({locator:''}),
+      record({locator:'Alibaba.com checkout · SKU 647512 · '}),
+      record({url:offer.url.replace('0897','0898')}),record({url:'https://third-party.example/'})]){
+    const row={...receipt,...change}
+    const data=view(row),match=wholesaleComparison(data,ali,now)
+    assert.equal(verifiedCheckout(row,now),false,JSON.stringify(change))
+    assert.equal(match.winner,null)
+    assert.equal(match.checkout.winner,null)
+    assert.equal(match.lowest.alibaba,null)
+    assert.equal(match.verifiedStores.alibaba,0)
+    assert.equal(match.dutyPaid,null)
+    assert.deepEqual(wholesaleGroups(data,now).reference,[row])
+  }
+  const separate={...receipt,dutyIncluded:false,duty:1,total:19}
+  const checked=wholesaleComparison(view(separate),ali,now)
+  assert.equal(checked.checkout.winner,'Alibaba.com')
+  assert.equal(checked.dutyPaid,null)
+  const moved={...receipt,postalCode:'97202',shippingPostalCode:'97202'}
+  assert.deepEqual(wholesaleGroups(view(moved),now).reference,[moved])
 })
 
 test('a requested plug must be selected explicitly, even when discovery used just a model',()=>{

@@ -83,7 +83,7 @@ def _direct_route(graph, detail):
     if not destinations or len(destinations)!=len(values(detail.get("shippingDestination"))):
         return False
     for region in destinations:
-        if region.keys()-_META-{"addressCountry","postalCode","postalCodeRange"}:
+        if region.keys()-_META-{"addressCountry","postalCode","postalCodeRange","postalCodePrefix"}:
             return False
         if any(r.keys()-_META-{"postalCodeBegin","postalCodeEnd"} for r in graph.related(region.get("postalCodeRange"))):
             return False

@@ -7,11 +7,13 @@ from decimal import Decimal
 from delivered_offers import BUYER_EXCEPTION, DDP, SELLER_PAID, current_offer, same_publisher
 from delivery_scope import PORTLAND_ZIP, portland_applies
 from factory_bundled_ddp import bundled_ddp_option
-from site_products import amount_key, boundary, exact_count, exact_text, human, types
+from site_products import END_FIELDS, START_FIELDS, amount_key, boundary, exact_count, exact_text, human, types, values
 from sources import now
 
 
 ZIP_CODE = re.compile(r"[0-9]{5}")
+ZIP_PREFIX = re.compile(r"[0-9]{3,4}")
+PREFIX_FIELDS = {"@type", "@id", "addressCountry", "postalCodePrefix", *START_FIELDS, *END_FIELDS}
 ORDER_ZIP = re.compile(r"\b([0-9]{5})(?:-[0-9]{4})?\b")
 SALES_TAX_INCLUDED = re.compile(r"\b(?:all applicable )?(?:U\.?S\.? |state and local )?(?:sales|purchase) tax(?:es)? (?:are |is )?included\b", re.I)
 QUOTE_ONLY_SHIPPING = re.compile(r"\b(?:subject to (?:a )?quot(?:e|ation)|quot(?:e|ation) (?:required|only)|"
@@ -29,12 +31,29 @@ def destination_zip(destination):
 
 
 def _postal_ranges(graph, destinations):
-    """Resolve only exact ZIP codes or publisher-declared, bounded ZIP ranges."""
+    """Resolve exact ZIPs, explicit textual prefixes and bounded ZIP ranges."""
     result = set()
-    for region in graph.related(destinations):
+    regions = list(graph.related(destinations))
+    if any("postalCodePrefix" in r for r in regions):
+        # A postalCodePrefix denotes a common text prefix. Keep leading
+        # zeros and disjoint zones intact, and never infer one from a ZIP,
+        # a state, a wildcard or a nationwide shipping policy.
+        from manufacturer_public import _current
+        if len(regions) != 1 or len(values(destinations)) != 1:
+            return []
+        region = regions[0]
+        prefixes = values(region["postalCodePrefix"])
+        clock = boundary(graph.stamp)
+        if (region.keys() - PREFIX_FIELDS or exact_text(region.get("addressCountry")).upper() != "US"
+                or "@type" in region and types(region) != {"DefinedRegion"}
+                or not clock or not _current(region, clock) or not 1 <= len(prefixes) <= 8
+                or not all(isinstance(p, str) and ZIP_PREFIX.fullmatch(p) for p in prefixes)):
+            return []
+        return sorted({(prefix.ljust(5, "0"), prefix.ljust(5, "9")) for prefix in prefixes})
+    for region in regions:
         if human(region.get("addressCountry")).upper() not in {"US", "USA", "UNITED STATES"}:
             continue
-        if "postalCodePrefix" in region or "postalCode" in region and "postalCodeRange" in region:
+        if "postalCode" in region and "postalCodeRange" in region:
             continue
         # An enumerated set of ZIP codes is not a range. Preserve the
         # gaps, including in exclusions, and reject mixed wildcard lists.

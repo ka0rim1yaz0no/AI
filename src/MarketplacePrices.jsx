@@ -5,7 +5,7 @@ import {aliExpressItem,listingChecks} from './storeOffers.js'
 import {aliVariants,regularComparison} from './aliVariants.js'
 import {supplierBoard} from './priceBoard.js'
 import {retailPriceDisplay} from './retailSample.js'
-import {aliPriceHighlights,selectedAliPrice,trackedCharges,listingComparison} from './aliPriceHighlights.js'
+import {aliPriceHighlights,selectedAliPrice,trackedCharges,trackedCoupon,listingComparison} from './aliPriceHighlights.js'
 export {aliExpressItem}
 import {api} from './store.js'
 import {nextPriceCheck,retryPriceCheck,retainMarketListings,recentSellerItems,withRecentItems} from './priceRefresh.js'
@@ -391,6 +391,7 @@ export function AliMinimum({inline=false}) {
   if(tracked){
     const zip=result?.supplier?.chinaSourcing?.postalCode||result?.customs?.postalCode
     const {shipping,scenario:q}=trackedCharges(tracked,result?.customs,zip)
+    const coupon=trackedCoupon(tracked,result?.supplier?.chinaSourcing?.quantity??result?.quantity??1)
     const ad=aliPrices.advertised
     const second=listingComparison(result?.supplier,tracked)
     return <div className="ali-minimum" data-price-kind="tracked">
@@ -409,6 +410,12 @@ export function AliMinimum({inline=false}) {
           {' · '}{money(q.withDuty)} before entry or carrier fees.</small>}
         <small>Duty coverage and {zip?zip+' ':''}checkout total unconfirmed. Checked <Checked at={tracked.checkedAt}/></small>
         {tracked.recheckDeferred&&<small>Source temporarily busy. Showing the last check.</small>}
+        {coupon&&<details className="ali-coupon">
+          <summary>{coupon.upcoming?'Upcoming US coupon':'US coupon to check'} · Save {money(coupon.discount)} if eligible</summary>
+          <small>Code <b>{coupon.code}</b> · {money(coupon.minimum)} minimum · Estimated item price {money(coupon.itemPrice)} if accepted.</small>
+          <small><RecordLink url={tracked.referenceUrl}>ChartBuy schedule</RecordLink> · <Checked at={coupon.startsAt}/> to <Checked at={coupon.expiresAt}/></small>
+          <small>Checkout eligibility can vary. Totals use the regular price.</small>
+        </details>}
         {second&&<small><RecordLink url={second.referenceUrl}>DipScout · {recordDate(second.observedAt)}</RecordLink>
           {' · '}US listing {money(second.price)} · No SKU specified</small>}
         {ad&&ad.price<tracked.price&&<small><RecordLink url={ad.url}>{money(ad.price)} advertised</RecordLink> · Option unconfirmed</small>}

@@ -449,7 +449,7 @@ def expand_delivery(output,term,postal,quantity,listings,references,market,extra
             extra.cancel()
     elif not batch["candidates"]:
         return
-    if more.get("delivery") and more.get("searchesCompleted"):
+    if more.get("delivery") and (more.get("searchesCompleted") or more.get("priorPagesAttempted")):
         output["additionalManufacturers"]=more
     # Work on copies because caches are shared by other products and destinations.
     refs=exclude_conflicts([dict(ref) for ref in [*references,*more.get("aliexpressReferences",())]])
@@ -492,7 +492,7 @@ def expand_delivery(output,term,postal,quantity,listings,references,market,extra
             more=extra.result(timeout=max(0,deadline-time.monotonic()))
         except Exception:
             extra.cancel()
-        if more.get("delivery") and more.get("searchesCompleted"):
+        if more.get("delivery") and (more.get("searchesCompleted") or more.get("priorPagesAttempted")):
             output["additionalManufacturers"]=more
         if more.get("aliexpressReferences"):
             refs=exclude_conflicts([*refs,*(dict(ref) for ref in more["aliexpressReferences"])])
@@ -516,6 +516,8 @@ def expand_delivery(output,term,postal,quantity,listings,references,market,extra
     supplier["deliverySearch"]={**batch["summary"],"additionalAds":others,
         "familySearchTerm":more.get("familySearchTerm"),
         "catalogPagesAttempted":more.get("pagesAttempted",0),
+        "catalogPriorPagesAttempted":more.get("priorPagesAttempted",0),
+        "catalogSearchesAttempted":more.get("searchesAttempted",0),
         "catalogSearches":more.get("searchesCompleted",0),
         "catalogInterrupted":extra is not None and not more.get("searchesCompleted"),
         "aliRecords":len({r["url"] for r in refs}),

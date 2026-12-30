@@ -146,7 +146,7 @@ function SellerChecks({result,verifiedStores}){
   const itemCount=scan.itemIdsSearched||0
   const b2bCount=published.itemIdsSearched||0
   const recent=published.recentIds||0
-  const publicSearch=itemCount>0||b2bCount>0||recent>0||discovery.listingsFound>0
+  const publicSearch=itemCount>0||b2bCount>0||recent>0||discovery.listingsFound>0||scan.catalogSearchesAttempted>0
   const targeted=[['AliExpress',supplier.ddpSearch],['Alibaba.com',alibaba.ddpSearch]].filter(([,s])=>s)
   if(!count(ali)&&!count(b2b)&&!publicSearch)return null
   const details=[
@@ -188,11 +188,15 @@ function SellerChecks({result,verifiedStores}){
     {targeted.length>0 && <small>Search matches are leads. Only a seller quote or checkout covering this order can confirm prepaid duty.</small>}
     {scan.skuIdsSearched>0 && <small>AliExpress · Public indexes searched for {scan.skuIdsSearched-(scan.skuIdsIncomplete||0)} of {amount(scan.skuIdsSearched,'SKU')}.</small>}
     {scan.familySearchTerm && <small>Also searched for {scan.familySearchTerm} delivery terms. Only quotes for the requested variant qualify.</small>}
+    {scan.catalogSearchesAttempted>0&&<small data-catalog-coverage>
+      Seller catalogs · {scan.catalogSearches} of {scan.catalogSearchesAttempted} searches completed · {amount(scan.catalogPagesAttempted,'page')} requested.
+      {scan.catalogPriorPagesAttempted>0&&' Retried '+amount(scan.catalogPriorPagesAttempted,'link')+' found in the last 24 hours. Each price needs a fresh record.'}
+    </small>}
     {b2bCount>0 && <small data-search-ids="alibaba">Alibaba.com delivery terms searched for {amount(b2bCount,'item ID')}.</small>}
     {recent>0 && <small>Alibaba.com · {amount(recent,'recent lookup')} reused or still running.</small>}
     {discovery.priorListings>0 && <small>Alibaba.com · {amount(discovery.priorListings,'listing')} from the last 24 hours retained for a fresh delivery search.</small>}
     {publicSearch&&<small>Only a matching seller quote or checkout can confirm prepaid duty. A search result alone cannot.</small>}
-    {(scan.alternativeInterrupted||scan.optionSearchInterrupted||alibaba.pricingIncomplete||
+    {(scan.catalogInterrupted||scan.alternativeInterrupted||scan.optionSearchInterrupted||alibaba.pricingIncomplete||
       discovery.interrupted||published.interrupted||scan.termsSearchCompleted===false||
       scan.itemSearchesCompleted<Math.ceil(itemCount/5)||scan.skuSearchesCompleted<Math.ceil(scan.skuIdsSearched/5))&&
       <small>Some additional supplier checks could not finish.</small>}
